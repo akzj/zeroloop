@@ -362,7 +362,7 @@
   <aside aria-label="Tools and jobs" class="order-2 lg:order-none border-l border-[#2a3140] bg-[#161a22] min-w-0 overflow-y-auto p-3 space-y-5">
     <section>
       <h2 class="text-[10px] uppercase tracking-widest text-[#8b93a7] mb-2">Tool calls &amp; activity</h2>
-      <div class="space-y-1">
+      <div class="space-y-1 lg:max-h-[36vh] lg:overflow-y-auto">
         <template x-for="entry in activities.slice().reverse()" :key="entry.key">
           <div class="rounded-md bg-[#12161f] border border-[#2a3140] px-2 py-1.5 font-mono text-[11px] leading-snug"
                :tabindex="entry.kind === 'tool_call' || entry.kind === 'tool_result' || entry.jobId ? 0 : null"

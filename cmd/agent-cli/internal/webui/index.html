@@ -42,58 +42,89 @@
   .msg-sys  { font-family: ui-monospace, monospace; font-size: .75rem; color: #8b93a7; }
   .msg-err  { font-family: ui-monospace, monospace; font-size: .75rem; color: #ff6b6b; }
 
+  /* Workspace and Agents share the left dock. */
+  .dock-toggle {
+    display: grid; place-items: center; flex: none; width: 1.875rem; height: 1.875rem;
+    color: #a3aec2; border-radius: 6px;
+  }
+  .dock-toggle:hover, .dock-toggle[aria-expanded="true"] { color: #e8eaef; background: #243044; }
+  .dock-toggle:focus-visible, .workspace-list button:focus-visible { outline: 2px solid #83b7ff; outline-offset: -2px; }
+  .left-dock {
+    position: absolute; z-index: 25; inset: 0 auto 0 0; flex: none;
+    width: min(220px, calc(100% - 1.5rem)); overflow: auto; overscroll-behavior: contain;
+    box-shadow: 10px 0 24px #080a10a0;
+  }
+  @media (min-width: 1024px) {
+    .left-dock[data-pinned="true"] { position: relative; box-shadow: none; }
+  }
+  .left-dock[x-cloak], .left-dock[hidden], .left-dock [hidden],
+  .dock-edge[x-cloak], .dock-edge[hidden], .dock-scrim[x-cloak], .dock-scrim[hidden] { display: none; }
+  .dock-edge { position: absolute; z-index: 24; inset: 0 auto 0 0; width: .625rem; }
+  .dock-edge::after { content: ''; position: absolute; top: 50%; left: 1px; width: 2px; height: 2rem; background: #34425a; border-radius: 2px; }
+  @media (hover: none) { .dock-edge { display: none; } }
+  .dock-scrim { display: none; }
+  @media (max-width: 1023px) { .dock-scrim { display: block; position: absolute; z-index: 24; inset: 0; background: #05081175; } }
+  .workspace-list button[aria-current="true"] { color: #c8e0ff; background: #24344e; }
+
   /* Agent context usage report */
   .context-panel {
+    --context-line: #2a3140;
+    --context-muted: #9ca7ba;
     position: fixed; z-index: 50; box-sizing: border-box;
     width: min(21rem, calc(100% - 16px)); max-height: calc(100dvh - 16px);
     padding: .875rem; overflow: auto; overscroll-behavior: contain;
-    color: #eee; background: #1b1b1b; border: 1px solid #383838; border-radius: 12px;
-    box-shadow: 0 12px 36px #0008; font-size: .8125rem; line-height: 1.4;
+    color: #e8eaef; background: #161a22; border: 1px solid #333e50; border-radius: 10px;
+    box-shadow: 0 12px 34px #070a11a6; font-size: .75rem; line-height: 1.45;
   }
   .context-panel[x-cloak], .context-panel[hidden], .context-panel [hidden] { display: none; }
   .context-panel:focus { outline: none; }
   .context-head { display: flex; align-items: flex-start; justify-content: space-between; gap: .625rem; }
   .context-head > div { min-width: 0; }
   .context-head h2 { margin: 0; font-size: .875rem; font-weight: 600; }
-  .context-model { margin: .15rem 0 0; color: #aaa; font-size: .6875rem; overflow-wrap: anywhere; }
+  .context-model { margin: .125rem 0 0; color: var(--context-muted); font-size: .6875rem; overflow-wrap: anywhere; }
   .context-close {
-    flex: none; width: 1.5rem; height: 1.5rem; display: grid; place-items: center;
-    border: 0; border-radius: 5px; color: #aaa; background: transparent;
+    flex: none; width: 1.5rem; height: 1.5rem; margin-top: -.125rem; display: grid; place-items: center;
+    border: 0; border-radius: 5px; color: var(--context-muted); background: transparent;
   }
-  .context-close:hover { color: #fff; background: #303030; }
-  .context-panel button:focus-visible { outline: 2px solid #b9a1ff; outline-offset: 2px; }
+  .context-close:hover { color: #e8eaef; background: #243044; }
+  .context-panel button:focus-visible { outline: 2px solid #83b7ff; outline-offset: 1px; }
   .context-usage {
     display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
-    gap: .125rem .75rem; margin-top: .875rem; color: #bdbdbd; font-variant-numeric: tabular-nums;
+    gap: .125rem .75rem; margin-top: .75rem; color: var(--context-muted); font-variant-numeric: tabular-nums;
   }
-  .context-percent strong { color: #eee; font-weight: 600; }
-  .context-percent[data-level="near"] strong { color: #ffaf79; }
-  .context-percent[data-level="full"] strong { color: #ff8e87; }
-  .context-meter { display: flex; height: 5px; margin-top: .375rem; overflow: hidden; border-radius: 999px; background: #333; }
+  .context-percent strong { margin-right: .25rem; color: var(--context-accent); font-size: .875rem; font-weight: 650; }
+  .context-meter { display: flex; height: 5px; margin-top: .375rem; overflow: hidden; border-radius: 999px; background: var(--context-line); }
   .context-meter span { flex: 0 0 auto; height: 100%; background: var(--context-color); }
-  .context-panel [data-kind="cached"] { --context-color: #ecc17a; }
-  .context-panel [data-kind="input"] { --context-color: #ff8665; }
-  .context-panel [data-kind="output"] { --context-color: #b9a1ff; }
-  .context-panel [data-kind="other"] { --context-color: #aaa; }
-  .context-breakdown { display: grid; gap: .5rem; margin: .875rem 0 0; }
-  .context-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .125rem .75rem; }
-  .context-row dt { display: flex; align-items: center; gap: .5rem; }
-  .context-swatch { width: .625rem; height: .625rem; flex: none; border-radius: 3px; background: var(--context-color); }
-  .context-row dd { margin: 0; color: #c8c8c8; text-align: right; font-variant-numeric: tabular-nums; }
-  .context-row dd.context-detail { grid-column: 1 / -1; padding-left: 1.125rem; color: #aaa; text-align: left; font-size: .6875rem; }
-  .context-settings { margin-top: .75rem; padding-top: .625rem; border-top: 1px solid #363636; }
+  .context-panel [data-kind="cached"] { --context-color: #83b7ff; }
+  .context-panel [data-kind="input"] { --context-color: #63c3bb; }
+  .context-panel [data-kind="output"] { --context-color: #b6a3eb; }
+  .context-panel [data-kind="other"] { --context-color: #8996ad; }
+  .context-breakdown { display: grid; grid-template-columns: max-content minmax(0, 1fr) auto; margin: .5rem 0 0; }
+  .context-row {
+    display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; align-items: baseline;
+    column-gap: .5rem; padding-block: .25rem;
+  }
+  .context-row dt { display: flex; align-items: center; gap: .4rem; }
+  .context-swatch { width: .375rem; height: .375rem; flex: none; border-radius: 50%; background: var(--context-color); }
+  .context-row dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .context-row .context-detail { grid-column: 2; color: var(--context-muted); font-size: .6875rem; }
+  .context-row .context-value { grid-column: 3; text-align: right; }
+  .context-settings { margin-top: .625rem; padding-top: .625rem; border-top: 1px solid var(--context-line); }
   .context-settings-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .125rem .5rem; }
   .context-settings-head h3 { margin: 0; font-size: .75rem; font-weight: 600; }
-  .context-auto-state { color: #aaa; font-size: .6875rem; }
-  .context-tiers { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .375rem; }
-  .context-tier {
-    flex: 1 0 auto; padding: .225rem .45rem; border: 1px solid #3b3b3b; border-radius: 5px;
-    background: #242424; color: #ccc; font-size: .6875rem; font-variant-numeric: tabular-nums;
+  .context-auto-state { color: var(--context-muted); font-size: .6875rem; }
+  .context-tiers {
+    display: flex; flex-wrap: wrap; gap: .125rem; margin-top: .375rem; padding: .1875rem;
+    border: 1px solid var(--context-line); border-radius: 7px; background: #12161f;
   }
-  .context-tier:hover:not(:disabled) { background: #303030; border-color: #656565; }
-  .context-tier[aria-pressed="true"] { background: #3a3530; border-color: #93765e; color: #ffe4ce; font-weight: 600; }
+  .context-tier {
+    flex: 1 0 auto; padding: .225rem .4rem; border: 1px solid transparent; border-radius: 5px;
+    background: transparent; color: #aeb9cb; font-size: .6875rem; font-variant-numeric: tabular-nums;
+  }
+  .context-tier:hover:not(:disabled):not([aria-pressed="true"]) { background: #202938; color: #e8eaef; }
+  .context-tier[aria-pressed="true"] { background: #253650; border-color: #405b83; color: #cde2ff; font-weight: 600; }
   .context-tier:disabled { opacity: .6; cursor: not-allowed; }
-  .context-note { margin: .5rem 0 0; color: #aaa; font-size: .6875rem; }
+  .context-note { margin: .5rem 0 0; color: var(--context-muted); font-size: .6875rem; }
 
   /* Cursor-like compacting status in the chat stream */
   .compact-status {
@@ -121,10 +152,18 @@
 <body class="bg-[#0f1117] text-[#e8eaef] text-sm h-screen flex flex-col" x-data="app">
 
 <!-- ================= Header ================= -->
-<header class="flex items-center gap-3 px-4 py-3 border-b border-[#2a3140] bg-gradient-to-b from-[#171c28] to-[#0f1117]">
+<header class="flex flex-wrap items-center gap-2 px-4 py-3 border-b border-[#2a3140] bg-gradient-to-b from-[#171c28] to-[#0f1117]">
+  <button type="button" class="dock-toggle" x-ref="leftDockToggle" aria-controls="left-dock"
+          :aria-expanded="leftDockOpen" :aria-label="leftDockPinned ? '收起左栏' : leftDockPeek ? '固定左栏' : '打开左栏'"
+          :title="leftDockPinned ? '收起左栏' : leftDockPeek ? '固定左栏' : '打开左栏'"
+          @click="toggleLeftDock($event.detail === 0)">
+    <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>
+    </svg>
+  </button>
   <h1 class="font-semibold tracking-wide text-base">zeroloop</h1>
   <span class="px-2.5 py-1 rounded-full border border-[#2a3140] bg-[#12161f] text-xs text-[#8b93a7] font-mono">
-    <b class="text-[#e8eaef]" x-text="agent">—</b> · <span x-text="llm">—</span>
+    <b class="text-[#e8eaef]" x-text="agent || '—'">—</b> · <span x-text="llm">—</span>
   </span>
   <span class="px-2.5 py-1 rounded-full border border-[#2a3140] bg-[#12161f] text-xs text-[#8b93a7] font-mono inline-flex items-center gap-1.5">
     <span class="w-2 h-2 rounded-full" :class="stateDotClass"
@@ -136,14 +175,55 @@
 </header>
 
 <!-- ================= Main ================= -->
-<div class="flex-1 min-h-0 grid grid-cols-1 grid-rows-[minmax(22rem,1fr)_auto_auto] overflow-y-auto lg:grid-cols-[220px_minmax(0,1fr)_300px] lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden">
+<div class="relative flex flex-1 min-h-0">
+  <div class="dock-edge" x-cloak :hidden="leftDockOpen" aria-hidden="true"
+       @pointerenter="peekLeftDock($event)" @pointerleave="scheduleLeftDockClose()"></div>
+  <div class="dock-scrim" x-cloak :hidden="!leftDockOpen" aria-hidden="true" @click="closeLeftDock(true)"></div>
+  <aside id="left-dock" class="left-dock border-r border-[#2a3140] bg-[#161a22] p-3 space-y-5"
+         x-ref="leftDock" x-cloak :hidden="!leftDockOpen" :data-pinned="String(leftDockPinned)" aria-label="Workspace and Agents"
+         @pointerenter="keepLeftDockOpen()" @pointerleave="scheduleLeftDockClose()"
+         @focusin="keepLeftDockOpen()" @focusout="if (!$el.contains($event.relatedTarget)) scheduleLeftDockClose()"
+         @keydown.escape.stop="closeLeftDock(true)">
+    <section class="workspace-list" aria-labelledby="workspace-title">
+      <div class="flex items-center gap-2">
+        <h2 id="workspace-title" class="flex-1 min-w-0">
+          <button type="button" class="flex w-full min-w-0 items-center gap-1 rounded px-1 py-1 text-left hover:bg-[#202b3d]"
+                  aria-controls="workspace-list-body" :aria-expanded="workspaceExpanded" @click="toggleWorkspaceList()">
+            <svg aria-hidden="true" class="shrink-0 text-[#a3aec2]" width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+              <path :d="workspaceExpanded ? 'M3 4.5 6 7.5 9 4.5' : 'M4.5 3 7.5 6 4.5 9'"/>
+            </svg>
+            <span class="text-[10px] uppercase tracking-widest text-[#a3aec2]">Workspace</span>
+            <span class="min-w-0 truncate text-[10px] text-[#c8e0ff] font-mono"
+                  :hidden="workspaceExpanded" :title="workspace" x-text="workspace"></span>
+          </button>
+        </h2>
+        <button type="button" x-ref="workspaceAdd" class="shrink-0 text-[11px] px-2 py-0.5 rounded border border-[#2a3140] hover:border-[#6ea8fe]"
+                :disabled="changingWorkspace || conn !== 'connected'" @click="toggleWorkspaceCreate()">+ new</button>
+      </div>
+      <div id="workspace-list-body" class="mt-2" :hidden="!workspaceExpanded">
+        <form class="flex gap-1 mb-2" :hidden="!workspaceCreating" @submit.prevent="changeWorkspace('new_workspace', workspaceDraft.trim())">
+          <input x-ref="workspaceInput" aria-label="Workspace ID" placeholder="Workspace ID" x-model="workspaceDraft" pattern="[A-Za-z][A-Za-z0-9_\-]{0,63}" required
+                 class="min-w-0 w-full px-2 py-1 text-xs rounded border border-[#2a3140] bg-[#12161f]">
+          <button type="submit" class="px-2 text-xs rounded bg-[#253650]" :disabled="changingWorkspace">创建</button>
+        </form>
+        <div class="space-y-1 max-h-36 overflow-y-auto">
+          <template x-for="group in workspaces" :key="group.id">
+            <button type="button" :aria-current="group.id === workspace ? 'true' : null" :disabled="changingWorkspace"
+                    class="flex items-center w-full gap-2 px-2 py-1.5 text-xs text-left rounded hover:bg-[#202b3d]"
+                    @click="changeWorkspace('use_workspace', group.id)">
+              <span class="truncate flex-1 font-mono" x-text="group.id"></span>
+              <span class="text-[10px] text-[#a3aec2] whitespace-nowrap" x-text="group.agent_count + ' agents'"></span>
+            </button>
+          </template>
+        </div>
+      </div>
+    </section>
 
-  <aside aria-label="Agents and status" class="order-2 lg:order-none border-r border-[#2a3140] bg-[#161a22] min-w-0 overflow-y-auto p-3 space-y-5">
     <!-- Agents -->
     <section>
       <div class="flex items-center justify-between mb-2">
         <h2 class="text-[10px] uppercase tracking-widest text-[#8b93a7]">Agents</h2>
-        <button @click="openNewAgent()" class="text-[11px] px-2 py-0.5 rounded border border-[#2a3140] text-[#e8eaef] hover:border-[#6ea8fe] hover:text-[#6ea8fe]">+ new</button>
+        <button @click="openNewAgent()" :disabled="conn !== 'connected'" class="disabled:opacity-40 text-[11px] px-2 py-0.5 rounded border border-[#2a3140] text-[#e8eaef] hover:border-[#6ea8fe] hover:text-[#6ea8fe]">+ new</button>
       </div>
       <div class="space-y-1.5 max-h-56 overflow-y-auto">
         <template x-for="a in agents" :key="a.id">
@@ -177,7 +257,7 @@
     <section>
       <h2 class="text-[10px] uppercase tracking-widest text-[#8b93a7] mb-2">Status</h2>
       <div class="rounded-lg bg-[#12161f] border border-[#2a3140] p-3 font-mono text-xs space-y-1">
-        <div>agent <b x-text="agent"></b> · llm <b x-text="llm"></b></div>
+        <div>agent <b x-text="agent || '—'"></b> · llm <b x-text="llm"></b></div>
         <div>state <b x-text="displayState"></b> · pending <b x-text="pendingN"></b></div>
         <div class="text-[#ff6b6b] break-all" x-show="failure" x-text="failure"></div>
       </div>
@@ -193,10 +273,20 @@
 
   </aside>
 
+<div class="flex-1 min-w-0 min-h-0 grid grid-cols-1 grid-rows-[minmax(22rem,1fr)_auto] overflow-y-auto lg:grid-cols-[minmax(0,1fr)_300px] lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden">
+
   <!-- Chat -->
   <section aria-label="Chat" class="order-1 lg:order-none flex flex-col min-h-0 min-w-0">
     <div id="messages" class="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-2" x-ref="messages">
-      <template x-if="!msgs.length && !compacting">
+      <template x-if="!agent">
+        <div class="h-full flex flex-col items-center justify-center text-center text-[#8b93a7] px-6">
+          <strong class="text-[#e8eaef] text-base block mb-1">No agents in this Workspace</strong>
+          <div class="text-xs">Create an Agent to start chatting.</div>
+          <button type="button" @click="openNewAgent()" :disabled="conn !== 'connected'"
+                  class="mt-3 px-3 py-1.5 rounded border border-[#3d5f99] text-xs text-[#c8e0ff] hover:bg-[#24344e] disabled:opacity-40">Create Agent</button>
+        </div>
+      </template>
+      <template x-if="agent && !msgs.length && !compacting">
         <div class="h-full flex flex-col items-center justify-center text-center text-[#8b93a7] px-6">
           <strong class="text-[#e8eaef] text-base block mb-1">Chat with the active agent</strong>
           <div class="text-xs">Type a message below. Commands start with <code class="text-[#6ea8fe]">/</code>.</div>
@@ -230,7 +320,7 @@
     </div>
 
     <!-- Composer -->
-    <div class="border-t border-[#2a3140] bg-[#12161f] px-4 pt-3 pb-4"
+    <div x-show="agent" x-cloak class="border-t border-[#2a3140] bg-[#12161f] px-4 pt-3 pb-4"
          :class="compacting ? 'opacity-60 pointer-events-none' : ''"
          :aria-disabled="compacting ? 'true' : null">
       <template x-if="slashOpen && !compacting">
@@ -268,8 +358,8 @@
     </div>
   </section>
 
-  <!-- Tools and jobs -->
-  <aside aria-label="Tools and jobs" class="order-3 lg:order-none border-l border-[#2a3140] bg-[#161a22] min-w-0 overflow-y-auto p-3 space-y-5">
+  <!-- Tools and jobs remain on the right. -->
+  <aside aria-label="Tools and jobs" class="order-2 lg:order-none border-l border-[#2a3140] bg-[#161a22] min-w-0 overflow-y-auto p-3 space-y-5">
     <section>
       <h2 class="text-[10px] uppercase tracking-widest text-[#8b93a7] mb-2">Tool calls &amp; activity</h2>
       <div class="space-y-1">
@@ -302,7 +392,7 @@
     <section>
       <div class="flex items-center justify-between mb-2">
         <h2 class="text-[10px] uppercase tracking-widest text-[#8b93a7]">Jobs</h2>
-        <button @click="load('jobs')" class="text-[11px] px-2 py-0.5 rounded border border-[#2a3140] hover:border-[#6ea8fe] hover:text-[#6ea8fe]">refresh</button>
+        <button @click="loadJobs().catch(e => toast(String(e.message || e), true))" class="text-[11px] px-2 py-0.5 rounded border border-[#2a3140] hover:border-[#6ea8fe] hover:text-[#6ea8fe]">refresh</button>
       </div>
       <div class="space-y-1 lg:max-h-[36vh] lg:overflow-y-auto">
         <template x-for="j in jobs" :key="j.job_id || j.JobID">
@@ -324,6 +414,7 @@
     </section>
   </aside>
 </div>
+</div>
 
 <!-- Fixed outside the scrolling Agent list. -->
 <section id="agent-context-details" x-ref="contextDetails" :hidden="!contextCard" x-cloak
@@ -339,14 +430,14 @@
     </div>
     <button type="button" class="context-close" @click="closeAgentContext(true)" aria-label="关闭上下文详情">
       <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-        <path d="M3 8h10"/>
+        <path d="m4 4 8 8m0-8-8 8"/>
       </svg>
     </button>
   </div>
 
   <div class="context-usage">
-    <span class="context-percent" :data-level="contextPercent(contextCard) >= 100 ? 'full' : contextPercent(contextCard) >= 75 ? 'near' : null">
-      <span :hidden="contextPercent(contextCard) === null">已占用 <strong x-text="contextLabel(contextCard)"></strong></span>
+    <span class="context-percent" :style="{ '--context-accent': contextAccent(contextCard) }">
+      <span :hidden="contextPercent(contextCard) === null"><strong x-text="contextLabel(contextCard)"></strong>已用</span>
       <span :hidden="contextPercent(contextCard) !== null" x-text="contextUsed(contextCard) === null ? '暂无用量' : '上限未配置'"></span>
     </span>
     <span x-text="formatTokens(contextUsed(contextCard)) + (contextLimit(contextCard) > 0 ? ' / ' + formatTokens(contextLimit(contextCard)) : '') + ' tokens'"></span>
@@ -362,8 +453,8 @@
     <template x-for="row in contextRows(contextCard)" :key="row.kind">
       <div class="context-row" :data-kind="row.kind">
         <dt><span class="context-swatch" aria-hidden="true"></span><span x-text="row.label"></span></dt>
-        <dd x-text="formatTokens(row.tokens)"></dd>
         <dd class="context-detail" :hidden="!row.detail" x-text="row.detail || ''"></dd>
+        <dd class="context-value" x-text="formatTokens(row.tokens)"></dd>
       </div>
     </template>
   </dl>
@@ -371,7 +462,7 @@
   <div class="context-settings">
     <div class="context-settings-head">
       <h3>自动压缩</h3>
-      <span class="context-auto-state" :data-enabled="String(contextCard?.compact_window_tokens > 0)"
+      <span class="context-auto-state"
             x-text="contextCard?.compact_window_tokens > 0 ? '达到上限时触发' : '已关闭'"></span>
     </div>
     <div class="context-tiers" role="group" aria-label="自动压缩档位" :hidden="!contextCard?.compact_windows?.length">
@@ -407,7 +498,7 @@
     </div>
     <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono leading-tight"
          x-show="!toolPopup?.raw && toolPopup?.summary?.length">
-      <template x-for="(field, i) in toolPopup.summary" :key="field.key">
+      <template x-for="(field, i) in (toolPopup?.summary || [])" :key="field.key">
         <span class="inline-flex items-baseline gap-1 min-w-0">
           <span class="text-[#8b93a7]" x-text="field.label"></span>
           <span class="truncate"
@@ -682,9 +773,10 @@
       conn: "disconnected",
       bus: null,
       sub: null,
+      sawSession: false,
 
       // 会话 / 状态
-      agent: "—",
+      agent: "",
       llm: "—",
       state: "—",
       stateColor: "#8b93a7",
@@ -693,6 +785,16 @@
       restoringContextFocus: false,
       contextCloseTimer: null,
       failure: "",
+
+      leftDockPinned: false,
+      leftDockPeek: false,
+      leftDockCloseTimer: null,
+      workspace: "local",
+      workspaces: [],
+      workspaceExpanded: true,
+      workspaceCreating: false,
+      workspaceDraft: "",
+      changingWorkspace: false,
 
       // 列表
       agents: [],
@@ -707,7 +809,8 @@
       seq: 0,
       lastUserText: "",
       lastUserAt: 0,
-      loadedAgent: null,
+      viewRevision: 0,
+      snapshotRequest: 0,
       maxSeq: 0, // 已渲染的最高 history seq，统一去重游标
 
       // 输入 / 斜杠
@@ -762,7 +865,7 @@
         return this.compacting ? "compacting" : this.state;
       },
       get composerLocked() {
-        return this.sending || this.loadingImage || this.compacting;
+        return !this.agent || this.sending || this.loadingImage || this.compacting;
       },
       get stateDotClass() {
         if (this.compacting) return "bg-[#f0b429]";
@@ -789,10 +892,12 @@
         this.wsURL = proto + "://" + location.host + "/ws";
         this.openBus();
         this.reload();
+        this.leftDockPinned = window.matchMedia("(min-width: 1024px)").matches;
       },
 
       // 单一订阅点：每条 notify 只进一次 onNotify。重连时换新 bus 并重新订阅。
       openBus() {
+        this.sawSession = false;
         if (this.sub) {
           this.sub.unsubscribe();
           this.sub = null;
@@ -836,34 +941,125 @@
         }, 5000);
       },
 
+      get leftDockOpen() {
+        return this.leftDockPinned || this.leftDockPeek;
+      },
+
+      toggleLeftDock(focus = false) {
+        if (this.leftDockPinned) { this.closeLeftDock(); return; }
+        this.keepLeftDockOpen();
+        this.leftDockPinned = true;
+        this.leftDockPeek = false;
+        if (focus) this.$nextTick(() => this.$refs.workspaceAdd?.focus());
+      },
+
+      closeLeftDock(restoreFocus = false) {
+        this.keepLeftDockOpen();
+        if (restoreFocus && this.$refs.leftDock?.contains(document.activeElement)) this.$refs.leftDockToggle?.focus();
+        this.leftDockPinned = false;
+        this.leftDockPeek = false;
+      },
+
+      peekLeftDock(event) {
+        if (this.leftDockPinned || event.pointerType !== "mouse") return;
+        this.keepLeftDockOpen();
+        this.leftDockPeek = true;
+      },
+
+      keepLeftDockOpen() {
+        if (this.leftDockCloseTimer !== null) clearTimeout(this.leftDockCloseTimer);
+        this.leftDockCloseTimer = null;
+      },
+
+      scheduleLeftDockClose() {
+        if (this.leftDockPinned || !this.leftDockPeek) return;
+        this.keepLeftDockOpen();
+        this.leftDockCloseTimer = setTimeout(() => {
+          this.leftDockCloseTimer = null;
+          if (!this.$refs.leftDock?.contains(document.activeElement)) this.leftDockPeek = false;
+        }, 220);
+      },
+
+      toggleWorkspaceList() {
+        this.workspaceExpanded = !this.workspaceExpanded;
+      },
+
+      toggleWorkspaceCreate() {
+        if (this.workspaceExpanded && this.workspaceCreating) {
+          this.workspaceCreating = false;
+          return;
+        }
+        this.workspaceExpanded = true;
+        this.workspaceCreating = true;
+        this.$nextTick(() => this.$refs.workspaceInput?.focus());
+      },
+
+      async changeWorkspace(action, id) {
+        if (!id || this.changingWorkspace || (action === "use_workspace" && id === this.workspace)) return;
+        this.changingWorkspace = true;
+        try {
+          await this.request(action, { workspace_id: id });
+          this.workspaceCreating = false;
+          this.workspaceDraft = "";
+          await this.reload();
+        } catch (e) {
+          this.toast(String(e.message || e), true);
+        } finally {
+          this.changingWorkspace = false;
+        }
+      },
+
+      sameWorkspace(id) {
+        return (id || "local") === this.workspace;
+      },
+
+      get actionTarget() {
+        return { workspace_id: this.workspace, agent_id: this.agent };
+      },
+
       // ---------------- 数据加载 ----------------
       async reload() {
+        const request = ++this.snapshotRequest;
+        const view = this.viewRevision;
         try {
           const snap = await this.request("snapshot");
-          this.applySnapshot(snap, { force: true });
+          if (request === this.snapshotRequest && view === this.viewRevision) this.applySnapshot(snap, { force: true });
         } catch (e) {
-          this.toast("snapshot: " + e.message, true);
+          if (request === this.snapshotRequest && view === this.viewRevision) this.toast("snapshot: " + e.message, true);
         }
       },
 
       applySnapshot(snap, opts) {
-        if (!snap || typeof snap !== "object") return;
-        const agentChanged = snap.session && snap.session.active_agent && snap.session.active_agent !== this.loadedAgent;
-        if (snap.session) {
-          this.applySession(snap.session);
-        }
-        if (snap.status) this.applyStatus(snap.status, snap.session);
+        const agent = snap?.session?.active_agent;
+        if (typeof agent !== "string" || (snap.status?.agent && snap.status.agent !== agent) ||
+            (snap.status?.workspace_id && snap.status.workspace_id !== (snap.session.workspace_id || "local"))) return;
+        this.applySession(snap.session);
+        if (snap.status) this.applyStatus(snap.status);
         if (Array.isArray(snap.agents)) this.applyAgents(snap.agents);
         if (Array.isArray(snap.llms)) this.llms = snap.llms;
-        if (Array.isArray(snap.jobs)) this.jobs = snap.jobs;
-        if (agentChanged || (opts && opts.force)) {
-          if (agentChanged) this.closeToolDetail();
-          this.renderHistory(snap.history || [], true);
-          this.loadedAgent = snap.session ? snap.session.active_agent : null;
-        } else if (Array.isArray(snap.history)) {
-          // 增量：只追加 seq > maxSeq 的条目
-          this.renderHistory(snap.history, false);
+        this.applyJobs(snap.jobs);
+        if (agent && Array.isArray(snap.history)) this.renderHistory(snap.history, !!opts?.force);
+      },
+
+      async loadHistory(force = false) {
+        const agent = this.agent;
+        if (!agent) return;
+        const view = this.viewRevision;
+        const result = await this.request("history", this.actionTarget);
+        // A→B→A also invalidates requests from the first visit to A.
+        if (view !== this.viewRevision) return;
+        let items;
+        if (Array.isArray(result)) {
+          // After a frontend hot reload an older server may still return a bare array.
+          // Only the snapshot identifies its history owner; never render the bare result.
+          const snap = await this.request("snapshot");
+          if (snap?.session?.active_agent === agent && this.sameWorkspace(snap.session.workspace_id)) items = snap.history;
+        } else if (result?.agent_id === agent && this.sameWorkspace(result.workspace_id)) {
+          items = result.history;
         }
+        if (view !== this.viewRevision || !Array.isArray(items)) return;
+        this.renderHistory(items, force);
+        return items;
       },
 
       agentState(card) {
@@ -876,8 +1072,19 @@
       },
 
       applyAgents(cards) {
+        if (!Array.isArray(cards) || cards.some(card => !this.sameWorkspace(card.workspace_id))) return;
         this.agents = cards;
         this.compactingAgents = Object.fromEntries(cards.map((card) => [card.id, !!card.compacting]));
+      },
+
+      applyJobs(jobs) {
+        if (Array.isArray(jobs) && jobs.every(job => this.sameWorkspace(job.workspace_id))) this.jobs = jobs;
+      },
+
+      async loadJobs() {
+        const view = this.viewRevision;
+        const jobs = await this.request("jobs");
+        if (view === this.viewRevision) this.applyJobs(jobs);
       },
 
       compactTierLabel(tier) {
@@ -891,7 +1098,7 @@
         if (this.savingCompactWindow || this.isAgentCompacting(agent)) return;
         this.savingCompactWindow = true;
         try {
-          const cards = await this.request("compact_window", { agent_id: agent, window_tokens: window });
+          const cards = await this.request("compact_window", { workspace_id: this.workspace, agent_id: agent, window_tokens: window });
           if (Array.isArray(cards)) this.applyAgents(cards);
         } catch (e) {
           this.toast(String(e.message || e), true);
@@ -1059,14 +1266,43 @@
       },
 
       applySession(session) {
-        if (session.active_agent && session.active_agent !== this.agent) this.imageDraft = null;
-        this.agent = session.active_agent || this.agent;
-        this.llm = session.llm_id || this.llm;
+        const agent = session?.active_agent;
+        if (typeof agent !== "string") return false;
+        const workspace = session.workspace_id || "local";
+        const workspaceChanged = workspace !== this.workspace;
+        const changed = workspaceChanged || this.agent !== agent;
+        if (Array.isArray(session.workspaces)) this.workspaces = session.workspaces;
+        if (workspaceChanged) {
+          this.workspace = workspace;
+          this.input = "";
+          this.agents = [];
+          this.jobs = [];
+          this.jobDetail = null;
+          this.compactingAgents = {};
+          this.manualCompactAgent = null;
+          this.closeAgentContext();
+        }
+        if (changed) {
+          // Switch the visible view before any new-agent events arrive.
+          this.viewRevision++;
+          this.agent = agent;
+          this.msgs = [];
+          this.activities = [];
+          this.maxSeq = 0;
+          this.lastUserAt = 0;
+          this.imageDraft = null;
+          this.slashOpen = false;
+          this.state = "—";
+          this.pendingN = 0;
+          this.failure = "";
+          this.closeToolDetail();
+        }
+        this.llm = agent ? session.llm_id || (changed ? "—" : this.llm) : "—";
+        return changed;
       },
 
-      applyStatus(st, session) {
-        if (!st) return;
-        if (session) this.applySession(session);
+      applyStatus(st) {
+        if (!this.agent || !st || !this.sameWorkspace(st.workspace_id)) return;
         if (st.agent && st.agent !== this.agent) return;
         if (typeof st.compacting === "boolean") this.compactingAgents[this.agent] = st.compacting;
         const s = st.status || st;
@@ -1127,14 +1363,31 @@
         const ev = m.event || "";
         const p = m.payload;
         if (ev === "ui.reload") { location.reload(); return; }
-        if (ev === "snapshot") { this.applySnapshot(p); return; }
-        if (ev === "session") {
-          if (p) this.applySession(p);
+        if (ev === "snapshot") {
+          // The connection's initial snapshot may have been captured before a session push.
+          if (!this.sawSession) this.applySnapshot(p, { force: true });
           return;
         }
-        if (ev === "agents") { if (Array.isArray(p)) this.applyAgents(p); return; }
+        if (ev === "session") {
+          if (typeof p?.active_agent !== "string") return;
+          this.sawSession = true;
+          if (this.applySession(p)) {
+            const view = this.viewRevision;
+            return this.loadHistory().catch((e) => {
+              if (view === this.viewRevision) this.toast("history: " + e.message, true);
+            });
+          }
+          return;
+        }
+        if (ev === "agents" || ev === "jobs") {
+          // Older servers send bare arrays; scoped notifications also identify empty lists.
+          const items = Array.isArray(p) ? p : this.sameWorkspace(p?.workspace_id) ? p?.items : null;
+          if (ev === "agents") this.applyAgents(items);
+          else this.applyJobs(items);
+          return;
+        }
         if (ev === "llms") { if (Array.isArray(p)) this.llms = p; return; }
-        if (ev === "jobs") { if (Array.isArray(p)) this.jobs = p; return; }
+        if (!this.agent || !this.sameWorkspace(p?.workspace_id)) return;
         if (ev === "status") {
           if (p && (!p.agent || p.agent === this.agent)) this.applyStatus(p);
           return;
@@ -1150,10 +1403,10 @@
         }
         // 人机面：recv_from(from=user) + send_to(to=user)；裸 assistant 忽略。
         if (ev === "user" || ev === "recv_from") {
+          if (p?.agent !== this.agent) return;
           const from = (p && p.from) || (ev === "user" ? "user" : "");
           const text = (p && p.text) || "";
           if (from === "user" || ev === "user") {
-            if (p?.agent && this.agent !== "—" && p.agent !== this.agent) return;
             if ((text || p?.has_image) && text === this.lastUserText && !!p?.has_image === !!this.lastUserHasImage && Date.now() - this.lastUserAt < 2500) return;
             this.pushMsg("user", text, !!p?.has_image);
           } else if (from) {
@@ -1163,17 +1416,17 @@
         }
         if (ev === "assistant") return;
         if (ev === "send_to") {
-          const to = (p && p.to) || "";
-          const text = (p && p.text) || "";
-          const from = (p && p.from) || "?";
+          const { from, to, text = "" } = p || {};
+          if (!from || !to) return;
           if (to === "user") {
-            this.pushMsg("assistant", text);
-          } else if (to) {
+            if (from === this.agent) this.pushMsg("assistant", text);
+          } else if (from === this.agent || to === this.agent) {
             this.pushActivity("send_to " + from + " → " + to + ": " + text);
           }
           return;
         }
         if (ev === "tool") {
+          if (p?.agent !== this.agent) return;
           const kind = (p && p.type) || "tool";
           // User replies are chat; peer sends already have an activity entry.
           if (kind === "send_to") return;
@@ -1183,16 +1436,11 @@
           return;
         }
         if (ev === "run.done") {
-          if (p && p.agent && p.agent !== this.agent) return;
-          if (p && p.status) this.applyStatus({ status: p.status });
+          if (p?.agent !== this.agent) return;
+          if (p.status) this.applyStatus({ workspace_id: p.workspace_id, status: p.status });
           if (p && p.error) this.toast("run error: " + p.error, true);
-          this.request("jobs").then((j) => { if (Array.isArray(j)) this.jobs = j; }).catch(() => {});
-          // 增量拉取 history：把 seq > maxSeq 的新增消息补进来，不会重复已有推送
-          const agent = this.agent;
-          this.request("history").then((h) => {
-            if (agent === this.agent && Array.isArray(h)) this.renderHistory(h, false);
-          }).catch(() => {});
-          return;
+          this.loadJobs().catch(() => {});
+          return this.loadHistory().catch(() => {});
         }
       },
 
@@ -1238,7 +1486,7 @@
         popup.loading = true;
         popup.error = "";
         try {
-          popup.detail = await this.request("tool_detail", { seq: popup.seq, job_id: popup.jobId });
+          popup.detail = await this.request("tool_detail", { ...this.actionTarget, seq: popup.seq, job_id: popup.jobId });
           popup.summary = this.toolSummary(popup.detail);
         } catch (e) {
           popup.error = popup.seq ? String(e.message || e) : "详情尚未写入历史，可稍后刷新。";
@@ -1452,7 +1700,7 @@
           this.toast("请选择不超过 2 MiB 的 PNG 或 JPEG 图片。", true);
           return;
         }
-        const agent = this.agent;
+        const view = this.viewRevision;
         this.loadingImage = true;
         try {
           const data = await new Promise((resolve, reject) => {
@@ -1461,7 +1709,7 @@
             reader.onerror = () => reject(reader.error || new Error("无法读取图片"));
             reader.readAsDataURL(file);
           });
-          if (this.agent === agent && this.activeSupportsImages) this.imageDraft = { data, name: file.name || (file.type === "image/jpeg" ? "clipboard.jpg" : "clipboard.png") };
+          if (this.viewRevision === view && this.activeSupportsImages) this.imageDraft = { data, name: file.name || (file.type === "image/jpeg" ? "clipboard.jpg" : "clipboard.png") };
         } catch (e) {
           this.toast(String(e.message || e), true);
         } finally {
@@ -1489,14 +1737,15 @@
         this.lastUserAt = Date.now();
         this.pushMsg("user", text, !!image);
         const optimisticKey = "n" + this.seq;
+        const view = this.viewRevision;
         // Lock only while waiting for the send acknowledgement, not run.done.
         this.sending = true;
         try {
-          await this.request("send", image ? { text, image: image.data, agent_id: this.agent } : { text });
+          await this.request("send", { text, ...this.actionTarget, ...(image ? { image: image.data } : {}) });
           if (image && this.imageDraft === image) this.imageDraft = null;
         } catch (e) {
           this.msgs = this.msgs.filter((m) => m.key !== optimisticKey);
-          if (!this.input) this.input = text;
+          if (this.viewRevision === view && !this.input) this.input = text;
           this.toast(String(e.message || e), true);
         } finally {
           this.sending = false;
@@ -1528,43 +1777,45 @@
               this.maxSeq = 0;
               return;
             case "/history": {
-              const h = await this.request("history");
-              this.renderHistory(h, true);
-              this.toast("history " + ((h && h.length) || 0) + " items");
+              const h = await this.loadHistory(true);
+              if (h) this.toast("history " + h.length + " items");
               return;
             }
             case "/status": return this.request("status").then((s) => this.applyStatus(s));
             case "/agents": return this.request("agents").then((a) => { if (Array.isArray(a)) this.applyAgents(a); });
-            case "/jobs": return this.request("jobs").then((j) => { if (Array.isArray(j)) this.jobs = j; });
+            case "/jobs": return this.loadJobs();
             case "/snapshot": return this.reload();
             case "/stop":
-              return this.request("stop").then(() => {
+              return this.request("stop", this.actionTarget).then(() => {
                 this.reload();
                 this.toast("stop ok");
               });
             case "/compact": {
               if (this.compacting) return;
+              const workspace = this.workspace;
               this.manualCompactAgent = this.agent;
               this.slashOpen = false;
               this.input = "";
               try {
                 this.scrollBottom();
-                const r = await this.request("compact", {}, 120000);
+                const r = await this.request("compact", this.actionTarget, 120000);
                 const from = r && (r.context_from ?? r.ContextFrom);
                 const dump = r && (r.dump_dir || r.DumpDir || "");
                 const dropped = r && (r.details?.dropped_count ?? r.Details?.DroppedCount);
-                this.toast("compact ok from=" + from + " dropped=" + dropped + (dump ? " " + dump : ""));
-                await this.reload();
+                if (workspace === this.workspace) {
+                  this.toast("compact ok from=" + from + " dropped=" + dropped + (dump ? " " + dump : ""));
+                  await this.reload();
+                }
               } catch (e) {
                 this.toast(String(e.message || e), true);
               } finally {
-                this.manualCompactAgent = null;
+                if (workspace === this.workspace) this.manualCompactAgent = null;
               }
               return;
             }
             case "/start":
             case "/resume": {
-              return this.request("start").then(() => this.toast("start ok")).catch((e) => {
+              return this.request("start", this.actionTarget).then(() => this.toast("start ok")).catch((e) => {
                 this.toast(String(e.message || e), true);
               });
             }
@@ -1575,15 +1826,12 @@
                 return;
               }
               if (fields.length !== 2) throw new Error("usage: /use <agent_id>");
-              return this.request("use", { agent_id: fields[1] }).then((s) => {
-                if (s && s.active_agent) this.applySession(s);
-                this.reload();
-              });
+              return this.request("use", { workspace_id: this.workspace, agent_id: fields[1] }).then(() => this.reload());
             }
             case "/new-agent": {
               if (fields.length > 2) throw new Error("usage: /new-agent <agent_id> [llm_id]");
               if (fields.length === 1) { this.openNewAgent(); return; }
-              const params = { agent_id: fields[1] };
+              const params = { workspace_id: this.workspace, agent_id: fields[1] };
               if (fields[2]) params.llm_id = fields[2];
               return this.request("new_agent", params).then(() => {
                 this.toast("new-agent ok");
@@ -1606,7 +1854,7 @@
       async useAgent(a) {
         if (a.id === this.agent) return;
         try {
-          await this.request("use", { agent_id: a.id });
+          await this.request("use", { workspace_id: this.workspace, agent_id: a.id });
           await this.reload();
         } catch (e) {
           this.toast(String(e.message || e), true);
@@ -1630,7 +1878,7 @@
         }
         if (!this.newAgentLLM) { this.modalErr = "select an LLM"; return; }
         try {
-          await this.request("new_agent", { agent_id: id, llm_id: this.newAgentLLM });
+          await this.request("new_agent", { workspace_id: this.workspace, agent_id: id, llm_id: this.newAgentLLM });
           this.modal = null;
           this.toast("new-agent ok");
           await this.reload();
@@ -1643,7 +1891,7 @@
         if (!this.useAgentId) return;
         this.modalErr = "";
         try {
-          await this.request("use", { agent_id: this.useAgentId });
+          await this.request("use", { workspace_id: this.workspace, agent_id: this.useAgentId });
           this.modal = null;
           await this.reload();
         } catch (e) {
@@ -1657,14 +1905,17 @@
       },
 
       async openJobById(id, off, size) {
+        const workspace = this.workspace;
         try {
-          this.jobDetail = await this.request("job", {
+          const detail = await this.request("job", {
+            workspace_id: workspace,
             job_id: id,
             stdout_offset: off ? Number(off) : 0,
             stdout_size: size ? Number(size) : 0,
             stderr_offset: 0,
             stderr_size: 0,
           });
+          if (workspace === this.workspace && this.sameWorkspace(detail?.workspace_id)) this.jobDetail = detail;
         } catch (e) {
           this.toast(String(e.message || e), true);
         }

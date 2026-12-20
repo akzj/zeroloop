@@ -49,7 +49,7 @@ func (a *App) SendImage(ctx context.Context, ref zeroloop.AgentRef, text, dataUR
 	if a.isCompacting(ref) {
 		return errCompacting
 	}
-	if !a.supportsImages(a.agentLLMID(string(ref.AgentID))) {
+	if !a.supportsImages(a.agentLLMID(ref)) {
 		return fmt.Errorf("this agent's LLM does not support images")
 	}
 	attachment, err := validateImage(dataURL)
@@ -63,6 +63,6 @@ func (a *App) SendImage(ctx context.Context, ref zeroloop.AgentRef, text, dataUR
 	if _, err := a.Engine.Post(ctx, ref, zeroloop.Event{ID: rand.Text(), Kind: zeroloop.UserMessage, Payload: payload}); err != nil {
 		return err
 	}
-	a.Bus.Publish("recv_from", map[string]any{"from": agentcli.UserID, "text": text, "agent": ref.AgentID, "has_image": true})
+	a.Bus.Publish("recv_from", map[string]any{"from": agentcli.UserID, "text": text, "workspace_id": ref.WorkspaceID, "agent": ref.AgentID, "has_image": true})
 	return nil
 }

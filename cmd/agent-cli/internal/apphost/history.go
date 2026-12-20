@@ -40,7 +40,11 @@ type ChatItem = HistoryItem
 
 // HistoryView returns committed history for the active agent as stream items.
 func (a *App) HistoryView(ctx context.Context) ([]HistoryItem, error) {
-	return a.HistoryViewFor(ctx, a.Active())
+	ref := a.Active()
+	if ref.AgentID == "" {
+		return []HistoryItem{}, nil
+	}
+	return a.HistoryViewFor(ctx, ref)
 }
 
 // ChatHistory is a deprecated alias for HistoryView.

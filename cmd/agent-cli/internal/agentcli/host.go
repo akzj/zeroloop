@@ -23,8 +23,8 @@ type HostOptions struct {
 	Color bool
 	// Notify receives host-side observation events (tool traces, assistant text).
 	Notify func(topic string, payload any)
-	// ResolveAgent maps an agent_id to a mailbox ref for send_to. Optional until set.
-	ResolveAgent func(agentID string) (zeroloop.AgentRef, bool)
+	// ResolveAgent maps a workspace and agent ID to a mailbox ref for send_to. Optional until set.
+	ResolveAgent func(workspace zeroloop.WorkspaceID, agentID string) (zeroloop.AgentRef, bool)
 }
 
 type Host struct {
@@ -32,14 +32,16 @@ type Host struct {
 	output   io.Writer
 	options  HostOptions
 
-	mu      sync.Mutex
-	poster  Poster
-	rootCtx context.Context
-	seen    map[callKey]bool
-	order   []string
-	byID    map[string]*jobRecord
-	state   JobState
-	wg      sync.WaitGroup
+	mu              sync.Mutex
+	poster          Poster
+	rootCtx         context.Context
+	seen            map[callKey]bool
+	order           []string
+	byID            map[string]*jobRecord
+	state           JobState
+	workspaceStates map[zeroloop.WorkspaceID]JobState
+	agentStates     map[zeroloop.AgentRef]JobState
+	wg              sync.WaitGroup
 }
 
 type callKey struct {
@@ -85,7 +87,7 @@ func (h *Host) SetPoster(poster Poster) {
 }
 
 // SetResolveAgent installs the peer lookup used by send_to.
-func (h *Host) SetResolveAgent(fn func(agentID string) (zeroloop.AgentRef, bool)) {
+func (h *Host) SetResolveAgent(fn func(workspace zeroloop.WorkspaceID, agentID string) (zeroloop.AgentRef, bool)) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.options.ResolveAgent = fn
@@ -132,7 +134,7 @@ func (h *Host) Handle(ctx context.Context, ref zeroloop.AgentRef, delivery zerol
 		_, err := fmt.Fprintln(h.output, text)
 		h.mu.Unlock()
 		if err == nil {
-			h.notify("assistant", map[string]string{"text": text})
+			h.notify("assistant", map[string]string{"workspace_id": string(ref.WorkspaceID), "text": text})
 		}
 		return err
 	case zeroloop.ToolCall:
@@ -148,29 +150,29 @@ func (h *Host) Handle(ctx context.Context, ref zeroloop.AgentRef, delivery zerol
 		case BashTool:
 			return h.startBash(ctx, ref, message)
 		case ListJobsTool:
-			h.logTool("jobs", message.CallID, "")
-			return h.replyJSON(ctx, ref, message.CallID, "list-jobs:"+message.CallID, h.ListJobs())
+			h.logTool(ref, "jobs", message.CallID, "")
+			return h.replyJSON(ctx, ref, message.CallID, "list-jobs:"+message.CallID, h.JobsFor(ref.WorkspaceID).ListJobs())
 		case ReadJobTool:
 			var req JobReadRequest
 			if err := json.Unmarshal(message.Payload, &req); err != nil || req.JobID == "" {
-				h.logTool("read_job", message.CallID, "")
+				h.logTool(ref, "read_job", message.CallID, "")
 				return h.replyJSON(ctx, ref, message.CallID, "read-job:"+message.CallID, map[string]string{
 					"error": "read_job requires job_id",
 				})
 			}
-			snap, err := h.ReadJob(req)
+			snap, err := h.JobsFor(ref.WorkspaceID).ReadJob(req)
 			if err != nil {
-				h.logTool("read_job", req.JobID, "")
+				h.logTool(ref, "read_job", req.JobID, "")
 				return h.replyJSON(ctx, ref, message.CallID, "read-job:"+message.CallID, map[string]string{
 					"error": err.Error(),
 				})
 			}
-			h.logTool("read_job", snap.JobID, snap.Name)
+			h.logTool(ref, "read_job", snap.JobID, snap.Name)
 			return h.replyJSON(ctx, ref, message.CallID, "read-job:"+message.CallID, snap)
 		case SendToTool:
 			return h.sendTo(ctx, ref, message)
 		default:
-			h.logTool(message.ToolName, message.CallID, "")
+			h.logTool(ref, message.ToolName, message.CallID, "")
 			return h.replyJSON(ctx, ref, message.CallID, "unknown-tool:"+message.CallID, map[string]string{
 				"error": fmt.Sprintf("unknown tool %q", message.ToolName),
 			})
@@ -183,12 +185,12 @@ func (h *Host) Handle(ctx context.Context, ref zeroloop.AgentRef, delivery zerol
 func (h *Host) sendTo(ctx context.Context, from zeroloop.AgentRef, message zeroloop.Message) error {
 	var req SendToRequest
 	if err := json.Unmarshal(message.Payload, &req); err != nil || req.To == "" || req.Text == "" {
-		h.logTool("send_to", message.CallID, "")
+		h.logTool(from, "send_to", message.CallID, "")
 		return h.replyJSON(ctx, from, message.CallID, "send-to:"+message.CallID, map[string]string{
 			"error": "send_to requires nonempty to and text",
 		})
 	}
-	h.logTool("send_to", message.CallID, req.To)
+	h.logTool(from, "send_to", message.CallID, req.To)
 	fromID := string(from.AgentID)
 	if req.To == UserID {
 		line := fmt.Sprintf("[%s → user] %s", fromID, req.Text)
@@ -199,7 +201,7 @@ func (h *Host) sendTo(ctx context.Context, from zeroloop.AgentRef, message zerol
 			return h.replyJSON(ctx, from, message.CallID, "send-to:"+message.CallID, map[string]string{"error": err.Error()})
 		}
 		// WebUI chat filters on send_to(to=user); do not also emit assistant.
-		h.notify("send_to", map[string]string{"from": fromID, "to": UserID, "text": req.Text})
+		h.notify("send_to", map[string]string{"workspace_id": string(from.WorkspaceID), "from": fromID, "to": UserID, "text": req.Text})
 		return h.replyJSON(ctx, from, message.CallID, "send-to:"+message.CallID, SendToResult{To: UserID, Status: "delivered"})
 	}
 	if req.To == fromID {
@@ -216,8 +218,8 @@ func (h *Host) sendTo(ctx context.Context, from zeroloop.AgentRef, message zerol
 			"error": "send_to peer routing is not configured",
 		})
 	}
-	target, ok := resolve(req.To)
-	if !ok {
+	target, ok := resolve(from.WorkspaceID, req.To)
+	if !ok || target.WorkspaceID != from.WorkspaceID {
 		return h.replyJSON(ctx, from, message.CallID, "send-to:"+message.CallID, map[string]string{
 			"error": fmt.Sprintf("unknown agent %q", req.To),
 		})
@@ -230,7 +232,7 @@ func (h *Host) sendTo(ctx context.Context, from zeroloop.AgentRef, message zerol
 			"error": err.Error(),
 		})
 	}
-	h.notify("send_to", map[string]string{"from": fromID, "to": req.To, "text": req.Text})
+	h.notify("send_to", map[string]string{"workspace_id": string(from.WorkspaceID), "from": fromID, "to": req.To, "text": req.Text})
 	return h.replyJSON(ctx, from, message.CallID, "send-to:"+message.CallID, SendToResult{To: req.To, Status: "delivered"})
 }
 
@@ -246,12 +248,13 @@ func (h *Host) startBash(ctx context.Context, ref zeroloop.AgentRef, message zer
 	limit := 64 * 1024
 	rec := &jobRecord{
 		summary: JobSummary{
-			JobID:     jobID,
-			Name:      request.Name,
-			Status:    JobRunning,
-			Command:   request.Command,
-			CreatedAt: now,
-			StartedAt: &now,
+			WorkspaceID: ref.WorkspaceID,
+			JobID:       jobID,
+			Name:        request.Name,
+			Status:      JobRunning,
+			Command:     request.Command,
+			CreatedAt:   now,
+			StartedAt:   &now,
 		},
 		stdout: newStreamBuffer(limit),
 		stderr: newStreamBuffer(limit),
@@ -274,15 +277,14 @@ func (h *Host) startBash(ctx context.Context, ref zeroloop.AgentRef, message zer
 	h.mu.Lock()
 	h.byID[jobID] = rec
 	h.order = append(h.order, jobID)
-	h.state.Active++
-	h.state.Revision++
+	h.changeJobState(ref, 1, nil)
 	h.mu.Unlock()
-	h.logTool("bash", jobID, request.Name)
+	h.logTool(ref, "bash", jobID, request.Name)
 
 	waiter, err := h.executor.Start(jobCtx, request, rec.stdout, rec.stderr)
 	if err != nil {
 		cancel()
-		h.finishRecord(jobID, nil, err.Error())
+		h.finishRecord(jobID, nil, err.Error(), false)
 		return h.replyJSON(ctx, ref, message.CallID, "bash-result:"+message.CallID, h.completedPayload(jobID, true))
 	}
 
@@ -302,7 +304,7 @@ func (h *Host) startBash(ctx context.Context, ref zeroloop.AgentRef, message zer
 	defer timer.Stop()
 	select {
 	case result := <-done:
-		h.finishRecord(jobID, result.ExitCode, result.Error)
+		h.finishRecord(jobID, result.ExitCode, result.Error, false)
 		return h.replyJSON(ctx, ref, message.CallID, "bash-result:"+message.CallID, h.completedPayload(jobID, true))
 	case <-timer.C:
 		accepted := JobAccepted{
@@ -310,13 +312,14 @@ func (h *Host) startBash(ctx context.Context, ref zeroloop.AgentRef, message zer
 		}
 		if err := h.replyJSON(ctx, ref, message.CallID, "bash-accept:"+message.CallID, accepted); err != nil {
 			cancel()
+			h.finishRecord(jobID, nil, err.Error(), false)
 			return err
 		}
 		h.wg.Add(1)
 		go func() {
 			defer h.wg.Done()
 			result := <-done
-			h.finishRecord(jobID, result.ExitCode, result.Error)
+			h.finishRecord(jobID, result.ExitCode, result.Error, true)
 			h.postFinished(poster, rec)
 		}()
 		return nil
@@ -346,7 +349,7 @@ func (h *Host) completedPayload(jobID string, sync bool) BashCompleted {
 	}
 }
 
-func (h *Host) finishRecord(jobID string, exitCode *int, errText string) {
+func (h *Host) finishRecord(jobID string, exitCode *int, errText string, awaitingEvent bool) {
 	finished := time.Now().UTC()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -361,10 +364,31 @@ func (h *Host) finishRecord(jobID string, exitCode *int, errText string) {
 	rec.summary.Truncated = rec.stdout.Truncated() || rec.stderr.Truncated()
 	rec.summary.StdoutLen = rec.stdout.Len()
 	rec.summary.StderrLen = rec.stderr.Len()
-	if h.state.Active > 0 {
-		h.state.Active--
+	if !awaitingEvent {
+		h.changeJobState(rec.agent, -1, nil)
 	}
-	h.state.Revision++
+}
+
+// changeJobState requires the host lock.
+func (h *Host) changeJobState(ref zeroloop.AgentRef, delta int, err error) {
+	if h.workspaceStates == nil {
+		h.workspaceStates = make(map[zeroloop.WorkspaceID]JobState)
+	}
+	if h.agentStates == nil {
+		h.agentStates = make(map[zeroloop.AgentRef]JobState)
+	}
+	h.state = nextJobState(h.state, delta, err)
+	h.workspaceStates[ref.WorkspaceID] = nextJobState(h.workspaceStates[ref.WorkspaceID], delta, err)
+	h.agentStates[ref] = nextJobState(h.agentStates[ref], delta, err)
+}
+
+func nextJobState(state JobState, delta int, err error) JobState {
+	state.Active += delta
+	state.Revision++
+	if state.Err == nil {
+		state.Err = err
+	}
+	return state
 }
 
 func jobDurationMS(summary JobSummary) *int64 {
@@ -400,17 +424,19 @@ func (h *Host) postFinished(poster Poster, rec *jobRecord) {
 	_, err := poster.Post(postCtx, agent, zeroloop.Event{
 		ID: "job-finished:" + summary.JobID, Kind: zeroloop.ExternalEvent, Payload: payload,
 	})
+	var jobErr error
 	if err != nil && postCtx.Err() == nil {
-		h.mu.Lock()
-		if h.state.Err == nil {
-			h.state.Err = fmt.Errorf("post job finished %q: %w", summary.JobID, err)
-		}
-		h.mu.Unlock()
+		jobErr = fmt.Errorf("post job finished %q: %w", summary.JobID, err)
 	}
+	// Keep the job active for session completion until its event has been
+	// posted, even though the shell process itself has already exited.
+	h.mu.Lock()
+	h.changeJobState(agent, -1, jobErr)
+	h.mu.Unlock()
 }
 
 // logTool prints a compact developer trace of agent tool activity (no command args).
-func (h *Host) logTool(kind, id, name string) {
+func (h *Host) logTool(ref zeroloop.AgentRef, kind, id, name string) {
 	line := fmt.Sprintf("agent type=%s id=%s", kind, id)
 	if name != "" {
 		line += " name=" + name
@@ -419,7 +445,7 @@ func (h *Host) logTool(kind, id, name string) {
 		line = colorizeTool(kind, line)
 	}
 	_, _ = fmt.Fprintln(h.output, line)
-	h.notify("tool", map[string]string{"type": kind, "id": id, "name": name})
+	h.notify("tool", map[string]string{"workspace_id": string(ref.WorkspaceID), "agent": string(ref.AgentID), "type": kind, "id": id, "name": name})
 }
 
 func (h *Host) notify(topic string, payload any) {
@@ -492,13 +518,45 @@ func (h *Host) State() JobState {
 	return h.state
 }
 
-func (h *Host) ListJobs() []JobSummary {
+type scopedJobs struct {
+	host      *Host
+	workspace zeroloop.WorkspaceID
+	agent     zeroloop.AgentID
+}
+
+func (h *Host) JobsFor(workspace zeroloop.WorkspaceID) Jobs {
+	return scopedJobs{host: h, workspace: workspace}
+}
+
+// SessionJobs lists workspace jobs but only tracks the target agent's jobs
+// when deciding whether that agent's session has finished.
+func (h *Host) SessionJobs(ref zeroloop.AgentRef) Jobs {
+	return scopedJobs{host: h, workspace: ref.WorkspaceID, agent: ref.AgentID}
+}
+
+func (j scopedJobs) State() JobState {
+	j.host.mu.Lock()
+	defer j.host.mu.Unlock()
+	if j.agent != "" {
+		return j.host.agentStates[zeroloop.AgentRef{WorkspaceID: j.workspace, AgentID: j.agent}]
+	}
+	return j.host.workspaceStates[j.workspace]
+}
+
+func (j scopedJobs) ListJobs() []JobSummary { return j.host.listJobs(j.workspace) }
+func (j scopedJobs) ReadJob(req JobReadRequest) (JobSnapshot, error) {
+	return j.host.readJob(j.workspace, req)
+}
+
+func (h *Host) ListJobs() []JobSummary { return h.listJobs("") }
+
+func (h *Host) listJobs(workspace zeroloop.WorkspaceID) []JobSummary {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	out := make([]JobSummary, 0, len(h.order))
 	for _, id := range h.order {
 		rec := h.byID[id]
-		if rec == nil {
+		if rec == nil || (workspace != "" && rec.agent.WorkspaceID != workspace) {
 			continue
 		}
 		summary := rec.summary
@@ -510,11 +568,13 @@ func (h *Host) ListJobs() []JobSummary {
 	return out
 }
 
-func (h *Host) ReadJob(req JobReadRequest) (JobSnapshot, error) {
+func (h *Host) ReadJob(req JobReadRequest) (JobSnapshot, error) { return h.readJob("", req) }
+
+func (h *Host) readJob(workspace zeroloop.WorkspaceID, req JobReadRequest) (JobSnapshot, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	rec := h.byID[req.JobID]
-	if rec == nil {
+	if rec == nil || (workspace != "" && rec.agent.WorkspaceID != workspace) {
 		return JobSnapshot{}, fmt.Errorf("unknown job_id %q", req.JobID)
 	}
 	stdout, stdoutTotal := rec.stdout.Slice(req.StdoutOffset, req.StdoutSize)

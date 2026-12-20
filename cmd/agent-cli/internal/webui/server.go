@@ -98,9 +98,26 @@ func (s *Server) fanout(ctx context.Context) {
 			if !ok {
 				return
 			}
-			s.broadcast(notifyMsg(ev.Name, ev.Payload))
+			if workspace := notificationWorkspace(ev.Payload); workspace == "" || workspace == s.App.ActiveWorkspace() {
+				s.broadcast(notifyMsg(ev.Name, ev.Payload))
+			}
 		}
 	}
+}
+
+func notificationWorkspace(payload any) protocol.WorkspaceID {
+	switch p := payload.(type) {
+	case map[string]string:
+		return protocol.WorkspaceID(p["workspace_id"])
+	case map[string]any:
+		switch id := p["workspace_id"].(type) {
+		case protocol.WorkspaceID:
+			return id
+		case string:
+			return protocol.WorkspaceID(id)
+		}
+	}
+	return ""
 }
 
 func (s *Server) watchIndex(ctx context.Context) {
@@ -197,21 +214,63 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+type agentHistory struct {
+	WorkspaceID protocol.WorkspaceID  `json:"workspace_id"`
+	AgentID     protocol.AgentID      `json:"agent_id"`
+	History     []apphost.HistoryItem `json:"history"`
+}
+
+type agentTarget struct {
+	WorkspaceID protocol.WorkspaceID `json:"workspace_id"`
+	AgentID     protocol.AgentID     `json:"agent_id"`
+}
+
+func (s *Server) activeTarget(target agentTarget) (protocol.AgentRef, error) {
+	ref := s.App.Active()
+	if (target.WorkspaceID != "" && target.WorkspaceID != ref.WorkspaceID) ||
+		(target.AgentID != "" && target.AgentID != ref.AgentID) {
+		return protocol.AgentRef{}, fmt.Errorf("active workspace or agent changed; select the target again")
+	}
+	if ref.AgentID == "" {
+		return protocol.AgentRef{}, fmt.Errorf("no active agent in workspace %q", ref.WorkspaceID)
+	}
+	return ref, nil
+}
+
 func (s *Server) handle(ctx context.Context, action string, payload json.RawMessage) (any, error) {
 	switch action {
 	case "snapshot":
 		return s.App.Snapshot(ctx)
 	case "history":
-		return s.App.HistoryView(ctx)
+		var req agentTarget
+		if len(payload) != 0 {
+			if err := decodeParams(payload, &req); err != nil {
+				return nil, err
+			}
+		}
+		if req.AgentID == "" { // Legacy clients receive the active agent's bare history array.
+			return s.App.HistoryView(ctx)
+		}
+		if req.WorkspaceID == "" {
+			req.WorkspaceID = s.App.ActiveWorkspace()
+		}
+		ref := protocol.AgentRef{WorkspaceID: req.WorkspaceID, AgentID: req.AgentID}
+		items, err := s.App.HistoryViewFor(ctx, ref)
+		return agentHistory{WorkspaceID: ref.WorkspaceID, AgentID: ref.AgentID, History: items}, err
 	case "tool_detail":
 		var req struct {
+			agentTarget
 			Seq   history.Seq `json:"seq"`
 			JobID string      `json:"job_id"`
 		}
 		if err := decodeParams(payload, &req); err != nil || (req.Seq == 0 && req.JobID == "") {
 			return nil, fmt.Errorf("tool_detail requires seq or job_id")
 		}
-		return s.App.ToolDetail(ctx, req.Seq, req.JobID)
+		ref, err := s.activeTarget(req.agentTarget)
+		if err != nil {
+			return nil, err
+		}
+		return s.App.ToolDetailFor(ctx, ref, req.Seq, req.JobID)
 	case "llms":
 		return s.App.Settings.Summaries(), nil
 	case "agents":
@@ -221,81 +280,109 @@ func (s *Server) handle(ctx context.Context, action string, payload json.RawMess
 	case "status":
 		return s.App.AgentStatus(ctx, s.App.Active())
 	case "jobs":
-		return s.App.Host.ListJobs(), nil
+		return s.App.Host.JobsFor(s.App.ActiveWorkspace()).ListJobs(), nil
 	case "job":
-		var req agentcli.JobReadRequest
+		var req struct {
+			agentTarget
+			agentcli.JobReadRequest
+		}
 		if err := decodeParams(payload, &req); err != nil || req.JobID == "" {
 			return nil, fmt.Errorf("job requires job_id")
 		}
-		return s.App.Host.ReadJob(req)
+		ref, err := s.activeTarget(req.agentTarget)
+		if err != nil {
+			return nil, err
+		}
+		return s.App.Host.JobsFor(ref.WorkspaceID).ReadJob(req.JobReadRequest)
+	case "new_workspace", "use_workspace":
+		var p agentTarget
+		if err := decodeParams(payload, &p); err != nil || p.WorkspaceID == "" {
+			return nil, fmt.Errorf("%s requires workspace_id", action)
+		}
+		var err error
+		if action == "new_workspace" {
+			err = s.App.NewWorkspace(ctx, p.WorkspaceID)
+		} else {
+			err = s.App.SwitchWorkspace(ctx, p.WorkspaceID)
+		}
+		return s.App.SessionView(), err
 	case "new_agent":
 		var p struct {
-			AgentID string `json:"agent_id"`
-			LLMID   string `json:"llm_id"`
+			agentTarget
+			LLMID string `json:"llm_id"`
 		}
 		if err := decodeParams(payload, &p); err != nil || p.AgentID == "" {
 			return nil, fmt.Errorf("new_agent requires agent_id")
 		}
-		if err := s.App.NewAgent(ctx, p.AgentID, p.LLMID); err != nil {
+		if err := s.App.NewAgentFor(ctx, p.WorkspaceID, string(p.AgentID), p.LLMID); err != nil {
 			return nil, err
 		}
 		return s.App.SessionView(), nil
 	case "use":
-		var p struct {
-			AgentID string `json:"agent_id"`
-		}
+		var p agentTarget
 		if err := decodeParams(payload, &p); err != nil || p.AgentID == "" {
 			return nil, fmt.Errorf("use requires agent_id")
 		}
-		if err := s.App.SwitchAgent(ctx, p.AgentID); err != nil {
+		if err := s.App.SwitchAgentFor(ctx, p.WorkspaceID, string(p.AgentID)); err != nil {
 			return nil, err
 		}
 		if err := s.App.SaveMeta(); err != nil {
 			return nil, err
 		}
 		return s.App.SessionView(), nil
-	case "stop":
-		return nil, s.App.Engine.Stop(ctx, s.App.Active())
-	case "compact":
-		result, err := s.App.Compact(ctx, s.App.Active())
+	case "stop", "compact", "start", "resume":
+		var p agentTarget
+		if len(payload) != 0 {
+			if err := decodeParams(payload, &p); err != nil {
+				return nil, err
+			}
+		}
+		ref, err := s.activeTarget(p)
 		if err != nil {
 			return nil, err
 		}
-		return result, nil
+		switch action {
+		case "stop":
+			return nil, s.App.Engine.Stop(ctx, ref)
+		case "compact":
+			return s.App.Compact(ctx, ref)
+		default:
+			if err := s.App.Engine.Resume(ctx, ref); err != nil {
+				return nil, err
+			}
+			go s.runIdle(context.WithoutCancel(ctx), ref)
+			return map[string]any{"accepted": true}, nil
+		}
 	case "compact_window":
 		var p struct {
-			AgentID string `json:"agent_id"`
-			Window  *int64 `json:"window_tokens"`
+			agentTarget
+			Window *int64 `json:"window_tokens"`
 		}
 		if err := decodeParams(payload, &p); err != nil || p.AgentID == "" || p.Window == nil {
 			return nil, fmt.Errorf("compact_window requires agent_id and window_tokens")
 		}
-		ref := protocol.AgentRef{WorkspaceID: s.App.Workspace, AgentID: protocol.AgentID(p.AgentID)}
+		active, err := s.activeTarget(agentTarget{WorkspaceID: p.WorkspaceID})
+		if err != nil {
+			return nil, err
+		}
+		ref := protocol.AgentRef{WorkspaceID: active.WorkspaceID, AgentID: p.AgentID}
 		if err := s.App.SetCompactWindow(ref, *p.Window); err != nil {
 			return nil, err
 		}
-		return s.App.AgentCards(ctx), nil
-	case "start", "resume":
-		ref := s.App.Active()
-		if err := s.App.Engine.Resume(ctx, ref); err != nil {
-			return nil, err
-		}
-		go s.runIdle(context.WithoutCancel(ctx), ref)
-		return map[string]any{"accepted": true}, nil
+		return s.App.AgentCardsFor(ctx, ref.WorkspaceID), nil
 	case "send":
 		var p struct {
-			Text    string `json:"text"`
-			Image   string `json:"image"`
-			AgentID string `json:"agent_id"`
+			agentTarget
+			Text  string `json:"text"`
+			Image string `json:"image"`
 		}
 		if err := decodeParams(payload, &p); err != nil || (p.Text == "" && p.Image == "") {
 			return nil, fmt.Errorf("send requires text or image")
 		}
-		ref := s.App.Active()
-		if p.AgentID != "" && p.AgentID != string(ref.AgentID) {
-			return nil, fmt.Errorf("active agent changed; retry after selecting the target")
+		ref, err := s.activeTarget(p.agentTarget)
+		if err != nil {
+			return nil, err
 		}
-		var err error
 		if p.Image != "" {
 			err = s.App.SendImage(ctx, ref, p.Text, p.Image)
 		} else {

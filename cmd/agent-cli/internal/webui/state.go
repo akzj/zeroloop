@@ -44,11 +44,19 @@ func (s *Server) watchState(ctx context.Context) {
 					s.broadcast(notifyMsg("status", payload))
 				}
 			}
-			if payload, ok := feed.changed("agents", s.App.AgentCards(ctx)); ok {
-				s.broadcast(notifyMsg("agents", payload))
+			workspace := ref.WorkspaceID
+			// Even an empty list needs an owner: it can arrive after a workspace switch.
+			lists := map[string]any{
+				"agents": s.App.AgentCardsFor(ctx, workspace),
+				"jobs":   s.App.Host.JobsFor(workspace).ListJobs(),
 			}
-			if payload, ok := feed.changed("jobs", s.App.Host.ListJobs()); ok {
-				s.broadcast(notifyMsg("jobs", payload))
+			for topic, items := range lists {
+				if workspace != s.App.ActiveWorkspace() {
+					break
+				}
+				if payload, ok := feed.changed(topic, map[string]any{"workspace_id": workspace, "items": items}); ok {
+					s.broadcast(notifyMsg(topic, payload))
+				}
 			}
 		}
 	}

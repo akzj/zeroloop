@@ -11,14 +11,14 @@ import (
 // ModelRouter picks a per-agent model adapter.
 type ModelRouter struct {
 	mu       sync.RWMutex
-	byAgent  map[zeroloop.AgentID]zeroloop.Model
+	byAgent  map[zeroloop.AgentRef]zeroloop.Model
 	byLLMID  map[string]zeroloop.Model
 	fallback zeroloop.Model
 }
 
 func NewModelRouter(fallback zeroloop.Model) *ModelRouter {
 	return &ModelRouter{
-		byAgent:  make(map[zeroloop.AgentID]zeroloop.Model),
+		byAgent:  make(map[zeroloop.AgentRef]zeroloop.Model),
 		byLLMID:  make(map[string]zeroloop.Model),
 		fallback: fallback,
 	}
@@ -37,7 +37,7 @@ func (r *ModelRouter) HasLLM(id string) bool {
 	return ok
 }
 
-func (r *ModelRouter) BindAgent(agent zeroloop.AgentID, llmID string) error {
+func (r *ModelRouter) BindAgent(agent zeroloop.AgentRef, llmID string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	model, ok := r.byLLMID[llmID]
@@ -50,7 +50,7 @@ func (r *ModelRouter) BindAgent(agent zeroloop.AgentID, llmID string) error {
 
 func (r *ModelRouter) Generate(ctx context.Context, input zeroloop.ModelInput) (zeroloop.ModelOutput, error) {
 	r.mu.RLock()
-	model := r.byAgent[input.Agent.AgentID]
+	model := r.byAgent[input.Agent]
 	if model == nil {
 		model = r.fallback
 	}

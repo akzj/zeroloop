@@ -41,6 +41,7 @@ type Options struct {
 
 type App struct {
 	mu             sync.Mutex
+	selectionMu    sync.Mutex
 	compacting     map[zeroloop.AgentRef]bool
 	compactAttempt map[zeroloop.AgentRef]compactAttempt
 
@@ -123,9 +124,12 @@ func Open(ctx context.Context, opt Options) (*App, error) {
 		Clients: opt.Clients, ModelOverride: opt.ModelOverride, Log: opt.Log,
 		MetaPath: metaPath,
 	}
-	for id, agentMeta := range meta.Agents {
-		if err := app.bindAgent(id, agentMeta.LLMID); err != nil {
-			return nil, fmt.Errorf("restore agent %q: %w", id, err)
+	for _, workspace := range app.WorkspaceCards() {
+		for id, agentMeta := range app.workspaceMetaLocked(workspace.ID).Agents {
+			ref := zeroloop.AgentRef{WorkspaceID: workspace.ID, AgentID: zeroloop.AgentID(id)}
+			if err := app.bindAgent(ref, agentMeta.LLMID); err != nil {
+				return nil, fmt.Errorf("restore %s/%s: %w", workspace.ID, id, err)
+			}
 		}
 	}
 	engine, err := zeroloop.New(ctx, zeroloop.Options{
@@ -145,34 +149,31 @@ func Open(ctx context.Context, opt Options) (*App, error) {
 	}()
 
 	app.cancelJobs, app.jobsDone = cancelJobs, jobsDone
-	host.SetResolveAgent(func(agentID string) (zeroloop.AgentRef, bool) {
-		app.mu.Lock()
-		defer app.mu.Unlock()
-		if _, ok := app.Meta.Agents[agentID]; !ok {
-			return zeroloop.AgentRef{}, false
+	host.SetResolveAgent(app.resolvePeer)
+	for _, workspace := range app.WorkspaceCards() {
+		group := app.workspaceMetaLocked(workspace.ID)
+		if workspace.ID == app.defaultWorkspace() {
+			if _, ok := group.Agents[DefaultAgentID]; !ok {
+				if err := app.ensureAgent(ctx, zeroloop.AgentRef{WorkspaceID: workspace.ID, AgentID: DefaultAgentID}, defaultLLMID); err != nil {
+					_ = app.Close(context.Background())
+					return nil, err
+				}
+			}
 		}
-		return zeroloop.AgentRef{WorkspaceID: app.Workspace, AgentID: zeroloop.AgentID(agentID)}, true
-	})
-	if _, ok := app.Meta.Agents[DefaultAgentID]; !ok {
-		if err := app.EnsureAgent(ctx, DefaultAgentID, defaultLLMID); err != nil {
-			_ = app.Close(context.Background())
-			return nil, err
-		}
-	}
-	for agentID, agentMeta := range app.Meta.Agents {
-		if err := app.EnsureAgent(ctx, agentID, agentMeta.LLMID); err != nil {
-			_ = app.Close(context.Background())
-			return nil, fmt.Errorf("restore agent %q: %w", agentID, err)
+		for id, agentMeta := range group.Agents {
+			if err := app.ensureAgent(ctx, zeroloop.AgentRef{WorkspaceID: workspace.ID, AgentID: zeroloop.AgentID(id)}, agentMeta.LLMID); err != nil {
+				_ = app.Close(context.Background())
+				return nil, fmt.Errorf("restore %s/%s: %w", workspace.ID, id, err)
+			}
 		}
 	}
-	if app.Meta.ActiveAgent == "" {
-		app.Meta.ActiveAgent = DefaultAgentID
+	selected := zeroloop.WorkspaceID(meta.ActiveWorkspace)
+	if selected == "" || !app.hasWorkspaceLocked(selected) {
+		selected = DefaultWorkspace
 	}
-	if err := app.SwitchAgent(ctx, app.Meta.ActiveAgent); err != nil {
-		if err := app.SwitchAgent(ctx, DefaultAgentID); err != nil {
-			_ = app.Close(context.Background())
-			return nil, err
-		}
+	if err := app.selectWorkspace(ctx, selected); err != nil {
+		_ = app.Close(context.Background())
+		return nil, err
 	}
 	if err := app.SaveMeta(); err != nil {
 		_ = app.Close(context.Background())
@@ -212,31 +213,35 @@ func (a *App) SaveMeta() error {
 }
 
 func (a *App) EnsureAgent(ctx context.Context, agentID, llmID string) error {
-	if err := a.bindAgent(agentID, llmID); err != nil {
+	return a.ensureAgent(ctx, zeroloop.AgentRef{WorkspaceID: a.ActiveWorkspace(), AgentID: zeroloop.AgentID(agentID)}, llmID)
+}
+
+func (a *App) ensureAgent(ctx context.Context, ref zeroloop.AgentRef, llmID string) error {
+	if err := a.bindAgent(ref, llmID); err != nil {
 		return err
 	}
-	if err := a.Engine.CreateWorkspace(ctx, a.Workspace); err != nil && !errors.Is(err, zeroloop.ErrExists) {
+	if err := a.Engine.CreateWorkspace(ctx, ref.WorkspaceID); err != nil && !errors.Is(err, zeroloop.ErrExists) {
 		return err
 	}
-	ref := zeroloop.AgentRef{WorkspaceID: a.Workspace, AgentID: zeroloop.AgentID(agentID)}
 	if err := a.Engine.CreateAgent(ctx, ref); err != nil && !errors.Is(err, zeroloop.ErrExists) {
 		return err
 	}
 	a.mu.Lock()
-	if a.Meta.Agents == nil {
-		a.Meta.Agents = map[string]SessionAgentMeta{}
+	defer a.mu.Unlock()
+	group := a.workspaceMetaLocked(ref.WorkspaceID)
+	if group.Agents == nil {
+		group.Agents = map[string]SessionAgentMeta{}
 	}
-	meta := a.Meta.Agents[agentID]
-	if meta.LLMID != llmID {
-		a.Meta.Agents[agentID] = SessionAgentMeta{LLMID: llmID}
+	id := string(ref.AgentID)
+	if group.Agents[id].LLMID != llmID {
+		group.Agents[id] = SessionAgentMeta{LLMID: llmID}
 	}
-	a.mu.Unlock()
-	a.Bus.Publish("agents", a.AgentCards(ctx))
+	a.setWorkspaceMetaLocked(ref.WorkspaceID, group)
 	return nil
 }
 
-func (a *App) bindAgent(agentID, llmID string) error {
-	if err := ValidateAgentID(agentID); err != nil {
+func (a *App) bindAgent(ref zeroloop.AgentRef, llmID string) error {
+	if err := ValidateAgentID(string(ref.AgentID)); err != nil {
 		return err
 	}
 	llm, err := a.Settings.LLM(llmID)
@@ -246,7 +251,7 @@ func (a *App) bindAgent(agentID, llmID string) error {
 	if err := a.ensureLLM(llm); err != nil {
 		return err
 	}
-	return a.Router.BindAgent(zeroloop.AgentID(agentID), llmID)
+	return a.Router.BindAgent(ref, llmID)
 }
 
 func (a *App) ensureLLM(llm cliconfig.LLM) error {
@@ -266,41 +271,73 @@ func (a *App) ensureLLM(llm cliconfig.LLM) error {
 }
 
 func (a *App) SwitchAgent(ctx context.Context, agentID string) error {
-	a.mu.Lock()
-	meta, ok := a.Meta.Agents[agentID]
-	a.mu.Unlock()
-	if !ok {
-		return fmt.Errorf("unknown agent %q", agentID)
-	}
-	if err := a.Router.BindAgent(zeroloop.AgentID(agentID), meta.LLMID); err != nil {
+	return a.SwitchAgentFor(ctx, "", agentID)
+}
+
+func (a *App) SwitchAgentFor(ctx context.Context, workspace zeroloop.WorkspaceID, agentID string) error {
+	a.selectionMu.Lock()
+	defer a.selectionMu.Unlock()
+	workspace, err := a.selectionWorkspace(workspace)
+	if err != nil {
 		return err
 	}
-	ref := zeroloop.AgentRef{WorkspaceID: a.Workspace, AgentID: zeroloop.AgentID(agentID)}
+	return a.selectAgent(ctx, zeroloop.AgentRef{WorkspaceID: workspace, AgentID: zeroloop.AgentID(agentID)})
+}
+
+func (a *App) selectAgent(ctx context.Context, ref zeroloop.AgentRef) error {
+	a.mu.Lock()
+	_, ok := a.workspaceMetaLocked(ref.WorkspaceID).Agents[string(ref.AgentID)]
+	a.mu.Unlock()
+	if !ok {
+		return fmt.Errorf("unknown agent %q in workspace %q", ref.AgentID, ref.WorkspaceID)
+	}
 	if _, err := a.Engine.Status(ctx, ref); err != nil {
 		return err
 	}
 	a.mu.Lock()
-	a.Agent = ref
-	a.Meta.ActiveAgent = agentID
+	a.setSelectionLocked(ref)
 	a.mu.Unlock()
-	a.Bus.Publish("session", a.SessionView())
 	return nil
 }
 
+// setSelectionLocked also represents an empty workspace by leaving AgentID unset.
+func (a *App) setSelectionLocked(ref zeroloop.AgentRef) {
+	a.Agent = ref
+	group := a.workspaceMetaLocked(ref.WorkspaceID)
+	group.ActiveAgent = string(ref.AgentID)
+	if group.Agents == nil {
+		group.Agents = make(map[string]SessionAgentMeta)
+	}
+	a.setWorkspaceMetaLocked(ref.WorkspaceID, group)
+	a.Meta.ActiveWorkspace = string(ref.WorkspaceID)
+	a.Bus.Publish("session", a.sessionViewLocked(ref))
+}
+
 func (a *App) NewAgent(ctx context.Context, agentID, llmID string) error {
+	return a.NewAgentFor(ctx, "", agentID, llmID)
+}
+
+func (a *App) NewAgentFor(ctx context.Context, workspace zeroloop.WorkspaceID, agentID, llmID string) error {
+	a.selectionMu.Lock()
+	defer a.selectionMu.Unlock()
+	workspace, err := a.selectionWorkspace(workspace)
+	if err != nil {
+		return err
+	}
 	if llmID == "" {
 		llmID = a.DefaultLLMID
 	}
 	a.mu.Lock()
-	_, exists := a.Meta.Agents[agentID]
+	_, exists := a.workspaceMetaLocked(workspace).Agents[agentID]
 	a.mu.Unlock()
 	if exists {
-		return fmt.Errorf("agent %q already exists", agentID)
+		return fmt.Errorf("agent %q already exists in workspace %q", agentID, workspace)
 	}
-	if err := a.EnsureAgent(ctx, agentID, llmID); err != nil {
+	ref := zeroloop.AgentRef{WorkspaceID: workspace, AgentID: zeroloop.AgentID(agentID)}
+	if err := a.ensureAgent(ctx, ref, llmID); err != nil {
 		return err
 	}
-	if err := a.SwitchAgent(ctx, agentID); err != nil {
+	if err := a.selectAgent(ctx, ref); err != nil {
 		return err
 	}
 	return a.SaveMeta()
@@ -313,7 +350,11 @@ func (a *App) Active() zeroloop.AgentRef {
 }
 
 func (a *App) Session() agentcli.Session {
-	return agentcli.Session{Engine: a.Engine, Jobs: a.Host, Agent: a.Active(), Log: a.Log}
+	return a.sessionFor(a.Active())
+}
+
+func (a *App) sessionFor(ref zeroloop.AgentRef) agentcli.Session {
+	return agentcli.Session{Engine: a.Engine, Jobs: a.Host.SessionJobs(ref), Agent: ref, Log: a.Log}
 }
 
 func (a *App) Send(ctx context.Context, text string) error {
@@ -321,6 +362,9 @@ func (a *App) Send(ctx context.Context, text string) error {
 }
 
 func (a *App) SendAgent(ctx context.Context, ref zeroloop.AgentRef, text string) error {
+	if ref.AgentID == "" {
+		return fmt.Errorf("no active agent in workspace %q", ref.WorkspaceID)
+	}
 	if a.isCompacting(ref) {
 		return errCompacting
 	}
@@ -329,7 +373,7 @@ func (a *App) SendAgent(ctx context.Context, ref zeroloop.AgentRef, text string)
 		return err
 	}
 	a.Bus.Publish("recv_from", map[string]string{
-		"from": agentcli.UserID, "text": text, "agent": string(session.Agent.AgentID),
+		"from": agentcli.UserID, "text": text, "agent": string(ref.AgentID), "workspace_id": string(ref.WorkspaceID),
 	})
 	return nil
 }
@@ -342,22 +386,25 @@ func (a *App) RunToIdle(ctx context.Context) (zeroloop.Status, error) {
 
 // RunAgentToIdle keeps the target fixed even when another agent is selected.
 func (a *App) RunAgentToIdle(ctx context.Context, ref zeroloop.AgentRef) (zeroloop.Status, error) {
-	session := agentcli.Session{Engine: a.Engine, Jobs: a.Host, Agent: ref, Log: a.Log}
+	session := a.sessionFor(ref)
 	status, err := session.Await(ctx)
 	a.Bus.Publish("run.done", map[string]any{
-		"agent": ref.AgentID, "status": status, "error": errString(err),
+		"workspace_id": ref.WorkspaceID, "agent": ref.AgentID, "status": status, "error": errString(err),
 	})
 	return status, err
 }
 
 func (a *App) AgentStatus(ctx context.Context, ref zeroloop.AgentRef) (map[string]any, error) {
+	if ref.AgentID == "" {
+		return nil, nil
+	}
 	status, err := a.Engine.Status(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
-	id := a.agentLLMID(string(ref.AgentID))
+	id := a.agentLLMID(ref)
 	window, _ := a.compactWindow(ref)
-	return map[string]any{"agent": ref.AgentID, "llm": id, "status": status, "context_window_tokens": a.contextWindow(id),
+	return map[string]any{"workspace_id": ref.WorkspaceID, "agent": ref.AgentID, "llm": id, "status": status, "context_window_tokens": a.contextWindow(id),
 		"compacting": a.isCompacting(ref), "compact_window_tokens": window}, nil
 }
 
@@ -373,19 +420,20 @@ func (a *App) contextWindow(id string) int64 {
 	return llm.ContextWindowTokens
 }
 
-func (a *App) agentLLMID(agentID string) string {
+func (a *App) agentLLMID(ref zeroloop.AgentRef) string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.Meta.Agents[agentID].LLMID
+	return a.workspaceMetaLocked(ref.WorkspaceID).Agents[string(ref.AgentID)].LLMID
 }
 
 func (a *App) AgentsView() []map[string]any {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	out := make([]map[string]any, 0, len(a.Meta.Agents))
-	for id, meta := range a.Meta.Agents {
+	group := a.workspaceMetaLocked(a.Agent.WorkspaceID)
+	out := make([]map[string]any, 0, len(group.Agents))
+	for id, meta := range group.Agents {
 		out = append(out, map[string]any{
-			"id": id, "llm_id": meta.LLMID, "active": id == a.Meta.ActiveAgent,
+			"id": id, "llm_id": meta.LLMID, "active": id == group.ActiveAgent,
 		})
 	}
 	return out
@@ -393,21 +441,27 @@ func (a *App) AgentsView() []map[string]any {
 
 // AgentCard is the Web UI's per-agent status snapshot.
 type AgentCard struct {
-	ID             string           `json:"id"`
-	LLMID          string           `json:"llm_id"`
-	Status         *zeroloop.Status `json:"status,omitempty"`
-	SupportsImages bool             `json:"supports_images,omitempty"`
-	ContextWindow  int64            `json:"context_window_tokens,omitempty"`
-	Compacting     bool             `json:"compacting,omitempty"`
-	CompactWindow  int64            `json:"compact_window_tokens,omitempty"`
-	CompactWindows []int64          `json:"compact_windows,omitempty"`
+	WorkspaceID    zeroloop.WorkspaceID `json:"workspace_id"`
+	ID             string               `json:"id"`
+	LLMID          string               `json:"llm_id"`
+	Status         *zeroloop.Status     `json:"status,omitempty"`
+	SupportsImages bool                 `json:"supports_images,omitempty"`
+	ContextWindow  int64                `json:"context_window_tokens,omitempty"`
+	Compacting     bool                 `json:"compacting,omitempty"`
+	CompactWindow  int64                `json:"compact_window_tokens,omitempty"`
+	CompactWindows []int64              `json:"compact_windows,omitempty"`
 }
 
 func (a *App) AgentCards(ctx context.Context) []AgentCard {
+	return a.AgentCardsFor(ctx, a.ActiveWorkspace())
+}
+
+func (a *App) AgentCardsFor(ctx context.Context, workspace zeroloop.WorkspaceID) []AgentCard {
 	a.mu.Lock()
-	cards := make([]AgentCard, 0, len(a.Meta.Agents))
-	for id, meta := range a.Meta.Agents {
-		cards = append(cards, AgentCard{ID: id, LLMID: meta.LLMID})
+	group := a.workspaceMetaLocked(workspace)
+	cards := make([]AgentCard, 0, len(group.Agents))
+	for id, meta := range group.Agents {
+		cards = append(cards, AgentCard{WorkspaceID: workspace, ID: id, LLMID: meta.LLMID})
 	}
 	a.mu.Unlock()
 	sort.Slice(cards, func(i, j int) bool { return cards[i].ID < cards[j].ID })
@@ -415,7 +469,7 @@ func (a *App) AgentCards(ctx context.Context) []AgentCard {
 		card := &cards[i]
 		card.ContextWindow = a.contextWindow(card.LLMID)
 		card.SupportsImages = a.supportsImages(card.LLMID)
-		ref := zeroloop.AgentRef{WorkspaceID: a.Workspace, AgentID: zeroloop.AgentID(card.ID)}
+		ref := zeroloop.AgentRef{WorkspaceID: workspace, AgentID: zeroloop.AgentID(card.ID)}
 		card.Compacting = a.isCompacting(ref)
 		card.CompactWindow, card.CompactWindows = a.compactWindow(ref)
 		if status, err := a.Engine.Status(ctx, ref); err == nil {
@@ -428,9 +482,15 @@ func (a *App) AgentCards(ctx context.Context) []AgentCard {
 func (a *App) SessionView() map[string]any {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return a.sessionViewLocked(a.Agent)
+}
+
+func (a *App) sessionViewLocked(ref zeroloop.AgentRef) map[string]any {
 	return map[string]any{
-		"active_agent": a.Meta.ActiveAgent,
-		"llm_id":       a.Meta.Agents[a.Meta.ActiveAgent].LLMID,
+		"workspace_id": ref.WorkspaceID,
+		"active_agent": ref.AgentID,
+		"llm_id":       a.workspaceMetaLocked(ref.WorkspaceID).Agents[string(ref.AgentID)].LLMID,
+		"workspaces":   a.workspaceCardsLocked(),
 	}
 }
 
@@ -440,23 +500,29 @@ func (a *App) Snapshot(ctx context.Context) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	record, err := a.Store.Load(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-	items, err := a.HistoryViewFor(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
+	items := []HistoryItem{}
 	var exchange any
-	if record.Checkpoint.LastExchange != nil {
-		exchange = record.Checkpoint.LastExchange
+	if ref.AgentID != "" {
+		record, err := a.Store.Load(ctx, ref)
+		if err != nil {
+			return nil, err
+		}
+		items, err = a.HistoryViewFor(ctx, ref)
+		if err != nil {
+			return nil, err
+		}
+		if record.Checkpoint.LastExchange != nil {
+			exchange = record.Checkpoint.LastExchange
+		}
 	}
+	a.mu.Lock()
+	session := a.sessionViewLocked(ref)
+	a.mu.Unlock()
 	return map[string]any{
-		"session":       map[string]any{"active_agent": ref.AgentID, "llm_id": status["llm"]},
-		"agents":        a.AgentCards(ctx),
+		"session":       session,
+		"agents":        a.AgentCardsFor(ctx, ref.WorkspaceID),
 		"llms":          a.Settings.Summaries(),
-		"jobs":          a.Host.ListJobs(),
+		"jobs":          a.Host.JobsFor(ref.WorkspaceID).ListJobs(),
 		"status":        status,
 		"history":       items,
 		"last_exchange": exchange,

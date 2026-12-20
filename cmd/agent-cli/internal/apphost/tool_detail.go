@@ -19,7 +19,10 @@ type ToolDetail struct {
 }
 
 func (a *App) ToolDetail(ctx context.Context, seq history.Seq, liveJob string) (ToolDetail, error) {
-	ref := a.Active()
+	return a.ToolDetailFor(ctx, a.Active(), seq, liveJob)
+}
+
+func (a *App) ToolDetailFor(ctx context.Context, ref zeroloop.AgentRef, seq history.Seq, liveJob string) (ToolDetail, error) {
 	record, err := a.Store.Load(ctx, ref)
 	if err != nil {
 		return ToolDetail{}, err
@@ -33,7 +36,7 @@ func (a *App) ToolDetail(ctx context.Context, seq history.Seq, liveJob string) (
 		return detail, err
 	}
 	if jobID != "" && detail.Completion != nil {
-		if job, err := a.Host.ReadJob(agentcli.JobReadRequest{JobID: jobID}); err == nil {
+		if job, err := a.Host.JobsFor(ref.WorkspaceID).ReadJob(agentcli.JobReadRequest{JobID: jobID}); err == nil {
 			detail.Job = &job
 		}
 	}

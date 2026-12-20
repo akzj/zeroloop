@@ -57,11 +57,15 @@ func (d delayWaiter) Wait() agentcli.BashResult {
 }
 
 type memoryPoster struct {
-	mu     sync.Mutex
-	events []zeroloop.Event
+	mu             sync.Mutex
+	events         []zeroloop.Event
+	beforeExternal func()
 }
 
 func (m *memoryPoster) Post(_ context.Context, _ zeroloop.AgentRef, event zeroloop.Event) (zeroloop.EventSeq, error) {
+	if event.Kind == zeroloop.ExternalEvent && m.beforeExternal != nil {
+		m.beforeExternal()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.events = append(m.events, event)
@@ -110,6 +114,16 @@ func TestHostSyncCompletesWithinWait(t *testing.T) {
 	if completed.DurationMS == nil || *completed.DurationMS < 0 || !completed.Sync || completed.Status != agentcli.JobStopped || completed.Stdout != "hello-out" {
 		t.Fatalf("completed = %+v", completed)
 	}
+	if own := host.JobsFor(ref.WorkspaceID).ListJobs(); len(own) != 1 || own[0].WorkspaceID != ref.WorkspaceID {
+		t.Fatalf("own workspace jobs = %+v", own)
+	}
+	other := host.JobsFor("other")
+	if len(other.ListJobs()) != 0 {
+		t.Fatal("foreign workspace listed another workspace's job")
+	}
+	if _, err := other.ReadJob(agentcli.JobReadRequest{JobID: completed.JobID}); err == nil {
+		t.Fatal("foreign workspace read another workspace's job")
+	}
 	if host.State().Active != 0 {
 		t.Fatalf("active = %d", host.State().Active)
 	}
@@ -122,7 +136,13 @@ func TestHostAsyncAfterSyncWait(t *testing.T) {
 	host := agentcli.NewHost(fakeExecutor{started: started, delay: 150 * time.Millisecond}, io.Discard, agentcli.HostOptions{
 		SyncWait: 40 * time.Millisecond,
 	})
-	poster := &memoryPoster{}
+	posting, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	poster := &memoryPoster{beforeExternal: func() {
+		close(posting)
+		<-release
+	}}
 	host.SetPoster(poster)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -157,6 +177,16 @@ func TestHostAsyncAfterSyncWait(t *testing.T) {
 		t.Fatalf("accepted = %+v", accepted)
 	}
 
+	select {
+	case <-posting:
+	case <-time.After(time.Second):
+		t.Fatal("job completion was not posted")
+	}
+	peer := zeroloop.AgentRef{WorkspaceID: ref.WorkspaceID, AgentID: "peer"}
+	if own, other := host.SessionJobs(ref).State(), host.SessionJobs(peer).State(); own.Active != 1 || other.Active != 0 {
+		t.Fatalf("completion in flight should only hold the owner: own=%+v peer=%+v", own, other)
+	}
+	unblock()
 	deadline := time.Now().Add(time.Second)
 	for host.State().Active != 0 {
 		if time.Now().After(deadline) {
@@ -182,10 +212,20 @@ func TestHostAsyncAfterSyncWait(t *testing.T) {
 
 func TestHostSendToUserAndPeer(t *testing.T) {
 	var out bytes.Buffer
-	host := agentcli.NewHost(fakeExecutor{started: make(chan struct{}, 1)}, &out, agentcli.HostOptions{})
+	var activity, reply map[string]string
+	host := agentcli.NewHost(fakeExecutor{started: make(chan struct{}, 1)}, &out, agentcli.HostOptions{
+		Notify: func(topic string, payload any) {
+			switch topic {
+			case "tool":
+				activity, _ = payload.(map[string]string)
+			case "send_to":
+				reply, _ = payload.(map[string]string)
+			}
+		},
+	})
 	poster := &memoryPoster{}
 	host.SetPoster(poster)
-	host.SetResolveAgent(func(id string) (zeroloop.AgentRef, bool) {
+	host.SetResolveAgent(func(workspace zeroloop.WorkspaceID, id string) (zeroloop.AgentRef, bool) {
 		if id != "peer" {
 			return zeroloop.AgentRef{}, false
 		}
@@ -208,6 +248,9 @@ func TestHostSendToUserAndPeer(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "hello user") {
 		t.Fatalf("stdout = %q", out.String())
+	}
+	if activity["agent"] != "bash" || reply["from"] != "bash" || reply["to"] != agentcli.UserID {
+		t.Fatalf("activity and reply must identify the emitting agent: %v, %v", activity, reply)
 	}
 
 	peerArgs, _ := json.Marshal(agentcli.SendToRequest{To: "peer", Text: "hello peer"})

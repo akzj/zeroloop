@@ -132,18 +132,19 @@ type JobFinishedEvent struct {
 }
 
 type JobSummary struct {
-	JobID      string     `json:"job_id"`
-	Name       string     `json:"name"`
-	Status     JobStatus  `json:"status"`
-	Command    string     `json:"command,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
-	StartedAt  *time.Time `json:"started_at,omitempty"`
-	FinishedAt *time.Time `json:"finished_at,omitempty"`
-	ExitCode   *int       `json:"exit_code,omitempty"`
-	Error      string     `json:"error,omitempty"`
-	Truncated  bool       `json:"truncated,omitempty"`
-	StdoutLen  int        `json:"stdout_len"`
-	StderrLen  int        `json:"stderr_len"`
+	WorkspaceID zeroloop.WorkspaceID `json:"workspace_id,omitempty"`
+	JobID       string               `json:"job_id"`
+	Name        string               `json:"name"`
+	Status      JobStatus            `json:"status"`
+	Command     string               `json:"command,omitempty"`
+	CreatedAt   time.Time            `json:"created_at"`
+	StartedAt   *time.Time           `json:"started_at,omitempty"`
+	FinishedAt  *time.Time           `json:"finished_at,omitempty"`
+	ExitCode    *int                 `json:"exit_code,omitempty"`
+	Error       string               `json:"error,omitempty"`
+	Truncated   bool                 `json:"truncated,omitempty"`
+	StdoutLen   int                  `json:"stdout_len"`
+	StderrLen   int                  `json:"stderr_len"`
 }
 
 type JobReadRequest struct {

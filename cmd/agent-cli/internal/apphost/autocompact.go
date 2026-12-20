@@ -72,7 +72,7 @@ func (a *App) compactPolicy(llmID string) cliconfig.CompactPolicy {
 
 func (a *App) compactWindow(ref zeroloop.AgentRef) (int64, []int64) {
 	a.mu.Lock()
-	meta := a.Meta.Agents[string(ref.AgentID)]
+	meta := a.workspaceMetaLocked(ref.WorkspaceID).Agents[string(ref.AgentID)]
 	a.mu.Unlock()
 	policy := a.compactPolicy(meta.LLMID)
 	window := policy.CompactWindowTokens
@@ -91,7 +91,8 @@ func (a *App) SetCompactWindow(ref zeroloop.AgentRef, window int64) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	id := string(ref.AgentID)
-	prev, ok := a.Meta.Agents[id]
+	group := a.workspaceMetaLocked(ref.WorkspaceID)
+	prev, ok := group.Agents[id]
 	if !ok {
 		return zeroloop.ErrNotFound
 	}
@@ -100,9 +101,9 @@ func (a *App) SetCompactWindow(ref zeroloop.AgentRef, window int64) error {
 	}
 	next := prev
 	next.CompactWindow = &window
-	a.Meta.Agents[id] = next
+	group.Agents[id] = next
 	if err := SaveSessionMeta(a.MetaPath, a.Meta); err != nil {
-		a.Meta.Agents[id] = prev
+		group.Agents[id] = prev
 		return err
 	}
 	return nil
@@ -114,7 +115,7 @@ func (a *App) markCompacting(ref zeroloop.AgentRef, auto bool) {
 		a.compacting = make(map[zeroloop.AgentRef]bool)
 	}
 	a.compacting[ref] = true
-	a.Bus.Publish("compact.start", map[string]any{"agent": ref.AgentID, "automatic": auto})
+	a.Bus.Publish("compact.start", map[string]any{"workspace_id": ref.WorkspaceID, "agent": ref.AgentID, "automatic": auto})
 }
 
 func (a *App) isCompacting(ref zeroloop.AgentRef) bool {
@@ -138,7 +139,7 @@ func (a *App) endCompact(ref zeroloop.AgentRef, auto bool, out CompactResult, er
 	defer a.mu.Unlock()
 	delete(a.compacting, ref)
 	if err != nil {
-		payload := map[string]any{"agent": ref.AgentID, "automatic": auto}
+		payload := map[string]any{"workspace_id": ref.WorkspaceID, "agent": ref.AgentID, "automatic": auto}
 		if !errors.Is(err, compact.ErrNothingToCompact) && !errors.Is(err, context.Canceled) {
 			payload["error"] = err.Error()
 		}
@@ -146,7 +147,7 @@ func (a *App) endCompact(ref zeroloop.AgentRef, auto bool, out CompactResult, er
 		return
 	}
 	a.Bus.Publish("compact.done", map[string]any{
-		"agent": ref.AgentID, "automatic": auto, "context_from": out.ContextFrom,
+		"workspace_id": ref.WorkspaceID, "agent": ref.AgentID, "automatic": auto, "context_from": out.ContextFrom,
 		"dump_dir": out.DumpDir, "dropped": out.Details.DroppedCount,
 	})
 }

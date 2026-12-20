@@ -149,6 +149,9 @@ func terminalSession(ctx context.Context, input io.Reader, app *apphost.App, ter
 			return ctx.Err()
 		case item, ok := <-lines:
 			if !ok {
+				if app.Active().AgentID == "" {
+					return nil
+				}
 				_, err := app.RunToIdle(ctx)
 				return err
 			}
@@ -195,7 +198,11 @@ func handleCommand(ctx context.Context, app *apphost.App, text string) error {
 	}
 	switch {
 	case cmd == "/status":
-		status, err := app.Engine.Status(ctx, app.Active())
+		if session.Agent.AgentID == "" {
+			fmt.Fprintf(app.Log, "workspace=%s has no agents; use /new-agent <agent_id> [llm_id]\n", session.Agent.WorkspaceID)
+			return nil
+		}
+		status, err := app.Engine.Status(ctx, session.Agent)
 		if err != nil {
 			return err
 		}
@@ -240,7 +247,7 @@ func handleCommand(ctx context.Context, app *apphost.App, text string) error {
 	case cmd == "/use":
 		return useAgentCommand(ctx, app, text)
 	case cmd == "/jobs":
-		for _, job := range app.Host.ListJobs() {
+		for _, job := range app.Session().Jobs.ListJobs() {
 			fmt.Fprintf(app.Log, "%s\t%s\t%s\tstdout=%d stderr=%d\n", job.JobID, job.Status, job.Name, job.StdoutLen, job.StderrLen)
 		}
 		return nil

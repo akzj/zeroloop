@@ -70,12 +70,12 @@ func (a *App) compactContext(ctx context.Context, input zeroloop.ModelInput, kee
 		return CompactResult{}, fmt.Errorf("active context is empty")
 	}
 
-	completer, err := a.newCompleter(a.agentLLMID(string(ref.AgentID)))
+	completer, err := a.newCompleter(a.agentLLMID(ref))
 	if err != nil {
 		return CompactResult{}, err
 	}
 
-	dumpRoot := filepath.Join(filepath.Dir(a.MetaPath), "compacts")
+	dumpRoot := filepath.Join(filepath.Dir(a.MetaPath), "compacts", string(ref.WorkspaceID))
 	dumpDir, err := compact.NewRunDir(dumpRoot, string(ref.AgentID))
 	if err != nil {
 		fmt.Fprintf(a.Log, "compact: dump dir: %v\n", err)

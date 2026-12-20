@@ -12,14 +12,19 @@ function app(globals = {}) {
     Alpine: { data: (_, create) => { factory = create; } },
     ...globals,
   });
-  return Object.assign(factory(), { conn: 'connected', scrollBottom() {}, toast() {} });
+  return Object.assign(factory(), { agent: 'a', conn: 'connected', scrollBottom() {}, toast() {} });
 }
 
 test('send unlocks on acknowledgement without a run.done notification', async () => {
   const ui = app();
   let ack;
   let calls = 0;
-  ui.request = () => { calls++; return new Promise((resolve) => { ack = resolve; }); };
+  ui.request = (action, payload) => {
+    assert.equal(action, 'send');
+    assert.equal(payload.agent_id, 'a');
+    calls++;
+    return new Promise((resolve) => { ack = resolve; });
+  };
   ui.input = 'first';
   const first = ui.send();
   assert.equal(ui.sending, true);
@@ -74,9 +79,9 @@ test('Enter confirms IME composition without sending or cancelling browser input
 
 test('chat and tool activity stay separate for live events and history', () => {
   const ui = app();
-  ui.onNotify({ event: 'user', payload: { text: 'question' } });
-  ui.onNotify({ event: 'tool', payload: { type: 'bash', id: 'job_1' } });
-  ui.onNotify({ event: 'send_to', payload: { to: 'user', text: 'answer' } });
+  ui.onNotify({ event: 'recv_from', payload: { agent: 'a', from: 'user', text: 'question' } });
+  ui.onNotify({ event: 'tool', payload: { agent: 'a', type: 'bash', id: 'job_1' } });
+  ui.onNotify({ event: 'send_to', payload: { from: 'a', to: 'user', text: 'answer' } });
   ui.onNotify({ event: 'send_to', payload: { from: 'a', to: 'b', text: 'peer message' } });
   assert.deepEqual(Array.from(ui.msgs, (m) => m.text), ['question', 'answer']);
   assert.deepEqual(Array.from(ui.activities, (a) => a.text), ['tool bash  job_1', 'send_to a → b: peer message']);
@@ -91,10 +96,91 @@ test('chat and tool activity stay separate for live events and history', () => {
   assert.deepEqual(Array.from(ui.msgs, (m) => m.text), ['question', 'answer']);
   assert.deepEqual(Array.from(ui.activities, (a) => a.text), ['call run_bash c1']);
 
-  ui.loadedAgent = 'a';
   ui.applySnapshot({ session: { active_agent: 'b' }, history: [] });
   assert.equal(ui.activities.length, 0);
   assert.equal(ui.msgs.length, 0);
+});
+
+test('background agent messages and tools never enter the current chat or activity', async () => {
+  const ui = app();
+  ui.request = () => assert.fail('another agent should not reload anything');
+  for (const payload of [
+    { from: 'b', to: 'user', text: 'B answered' },
+    { to: 'user', text: 'unknown sender' },
+    { from: 'b', to: 'c', text: 'unrelated peer' },
+    { from: 'b', to: 'a', text: 'incoming peer' },
+    { from: 'a', to: 'user', text: 'A answered' },
+  ]) ui.onNotify({ event: 'send_to', payload });
+  ui.onNotify({ event: 'recv_from', payload: { agent: 'b', from: 'user', text: 'asked B' } });
+  ui.onNotify({ event: 'tool', payload: { agent: 'b', type: 'bash', id: 'job_b' } });
+  await ui.onNotify({ event: 'run.done', payload: { agent: 'b' } });
+  assert.deepEqual(Array.from(ui.msgs, m => m.text), ['A answered']);
+  assert.deepEqual(Array.from(ui.activities, a => a.text), ['send_to b → a: incoming peer']);
+});
+
+test('switching clears the old view immediately and rejects a late history or initial snapshot', async () => {
+  const ui = app();
+  ui.applySnapshot({ session: { active_agent: 'a' }, history: [{ seq: 9, role: 'agent', text: 'A history' }] });
+  const requests = [];
+  ui.request = (action, { agent_id }) => {
+    assert.equal(action, 'history');
+    return new Promise(resolve => requests.push({ agent_id, resolve }));
+  };
+  const historyA = ui.runCommand('/history');
+  const historyB = ui.onNotify({ event: 'session', payload: { active_agent: 'b' } });
+  assert.equal(ui.agent, 'b');
+  assert.equal(ui.msgs.length, 0);
+  assert.equal(ui.maxSeq, 0);
+  ui.onNotify({ event: 'snapshot', payload: { session: { active_agent: 'a' }, history: [{ seq: 1, role: 'agent', text: 'stale snapshot' }] } });
+  assert.equal(ui.agent, 'b');
+  assert.deepEqual(requests.map(r => r.agent_id), ['a', 'b']);
+  requests[1].resolve({ agent_id: 'b', history: [{ seq: 1, role: 'agent', text: 'B history' }] });
+  await historyB;
+  requests[0].resolve({ agent_id: 'a', history: [{ seq: 10, role: 'agent', text: 'late A history' }] });
+  await historyA;
+  assert.deepEqual(Array.from(ui.msgs, m => m.text), ['B history']);
+});
+
+test('history rejects a wrong owner and an older visit to the same agent', async () => {
+  const ui = app();
+  const wrongHistory = [{ seq: 99, role: 'agent', text: 'wrong history' }];
+  ui.request = async () => ({ agent_id: 'b', history: wrongHistory });
+  await ui.loadHistory();
+  assert.equal(ui.maxSeq, 0);
+  let resolve;
+  ui.request = () => new Promise(r => { resolve = r; });
+  const oldVisit = ui.loadHistory(true);
+  ui.applySession({ active_agent: 'b' });
+  ui.applySnapshot({ session: { active_agent: 'a' }, history: [{ seq: 1, role: 'agent', text: 'new visit' }] });
+  resolve({ agent_id: 'a', history: wrongHistory });
+  await oldVisit;
+  assert.deepEqual(Array.from(ui.msgs, m => m.text), ['new visit']);
+});
+
+test('hot-reloaded frontend does not render unowned history from an older server', async () => {
+  const ui = app();
+  let snapshotAgent = 'b';
+  ui.request = async (action) => action === 'history'
+    ? [{ seq: 99, role: 'agent', text: 'unowned array' }]
+    : { session: { active_agent: snapshotAgent }, history: [{ seq: 1, role: 'agent', text: snapshotAgent + ' snapshot' }] };
+  await ui.loadHistory();
+  assert.equal(ui.msgs.length, 0);
+  assert.equal(ui.agent, 'a');
+  snapshotAgent = 'a';
+  await ui.loadHistory();
+  assert.deepEqual(Array.from(ui.msgs, m => m.text), ['a snapshot']);
+});
+
+test('late explicit snapshot cannot revert a newer agent selection', async () => {
+  const ui = app();
+  let resolve;
+  ui.request = () => new Promise(r => { resolve = r; });
+  const old = ui.reload();
+  ui.applySnapshot({ session: { active_agent: 'b' }, history: [{ seq: 1, role: 'agent', text: 'B history' }] });
+  resolve({ session: { active_agent: 'a' }, history: [{ seq: 1, role: 'agent', text: 'old A' }] });
+  await old;
+  assert.equal(ui.agent, 'b');
+  assert.deepEqual(Array.from(ui.msgs, m => m.text), ['B history']);
 });
 
 test('a synchronous Bash result replaces its call row, but async steps stay separate', () => {
@@ -323,7 +409,7 @@ test('image-only messages require a vision agent and preserve the target', async
   let sent;
   ui.request = async (action, params) => { sent = { action, ...params }; };
   await ui.send();
-  assert.deepEqual(sent, { action: 'send', text: '', image: data, agent_id: 'vision' });
+  assert.deepEqual(sent, { action: 'send', text: '', image: data, workspace_id: 'local', agent_id: 'vision' });
   assert.equal(ui.imageDraft, null);
   assert.equal(ui.msgs[0].hasImage, true);
   ui.applySession({ active_agent: 'text' });
@@ -375,7 +461,7 @@ test('automatic compaction locks only the affected agent and recovers from snaps
   assert.equal(ui.input, 'preserve this draft');
   ui.onNotify({ event: 'compact.failed', payload: { agent: 'b', automatic: true, error: 'model unavailable' } });
   assert.equal(ui.composerLocked, false);
-  ui.applySnapshot({ status: { agent: 'b', compacting: true } });
+  ui.applySnapshot({ session: { active_agent: 'b' }, status: { agent: 'b', compacting: true } });
   assert.equal(ui.composerLocked, true);
   ui.onNotify({ event: 'compact.done', payload: { agent: 'b', automatic: true } });
   assert.equal(ui.composerLocked, false);
@@ -406,4 +492,156 @@ test('pasting a screenshot attaches a draft without sending it', async () => {
   await ui.pasteImage(event([item]));
   assert.equal(ui.imageDraft, null);
   assert.equal(prevented, 1);
+});
+
+test('left dock opens by click or temporarily by mouse at the edge', () => {
+  let close;
+  const ui = app({
+    setTimeout: callback => { close = callback; return 1; }, clearTimeout() { close = undefined; },
+  });
+  ui.$refs = {};
+  assert.equal(ui.leftDockOpen, false);
+  ui.toggleLeftDock();
+  assert.equal(ui.leftDockPinned, true);
+  assert.equal(ui.leftDockOpen, true);
+  ui.toggleLeftDock();
+  assert.equal(ui.leftDockOpen, false);
+  ui.peekLeftDock({ pointerType: 'touch' });
+  assert.equal(ui.leftDockOpen, false);
+  ui.peekLeftDock({ pointerType: 'mouse' });
+  assert.equal(ui.leftDockOpen, true);
+  assert.equal(ui.leftDockPinned, false);
+  ui.scheduleLeftDockClose();
+  ui.keepLeftDockOpen();
+  assert.equal(close, undefined);
+  assert.equal(ui.leftDockOpen, true);
+  ui.scheduleLeftDockClose();
+  close();
+  assert.equal(ui.leftDockOpen, false);
+});
+
+
+test('collapsing Workspace leaves the active group, Agents and chat untouched', () => {
+  const ui = app();
+  const agents = [{ id: 'a', workspace_id: 'team' }];
+  ui.applySnapshot({ session: { workspace_id: 'team', active_agent: 'a' }, agents,
+    history: [{ seq: 1, role: 'agent', text: 'current conversation' }] });
+  ui.leftDockPinned = true;
+  ui.request = () => assert.fail('collapsing the list must not make a server request');
+  assert.equal(ui.workspaceExpanded, true);
+  ui.toggleWorkspaceList();
+  assert.equal(ui.workspaceExpanded, false);
+  assert.equal(ui.leftDockOpen, true);
+  assert.equal(ui.workspace, 'team');
+  assert.equal(ui.agent, 'a');
+  assert.equal(ui.agents, agents);
+  assert.equal(ui.msgs[0].text, 'current conversation');
+  ui.toggleWorkspaceList();
+  assert.equal(ui.workspaceExpanded, true);
+});
+
+test('new Workspace expands a collapsed list and focuses the creation field', () => {
+  const ui = app();
+  let focused = false;
+  ui.$refs = { workspaceInput: { focus() { focused = true; } } };
+  ui.$nextTick = (fn) => fn();
+  ui.toggleWorkspaceList();
+  ui.toggleWorkspaceCreate();
+  assert.equal(ui.workspaceExpanded, true);
+  assert.equal(ui.workspaceCreating, true);
+  assert.equal(focused, true);
+  ui.toggleWorkspaceCreate();
+  assert.equal(ui.workspaceCreating, false);
+});
+
+test('same-named Agents in two Workspaces do not share live replies, jobs, or history', async () => {
+  const ui = app();
+  const row = (text) => [{ seq: 1, role: 'agent', text }];
+  ui.applySnapshot({ session: { workspace_id: 'local', active_agent: 'bash' }, history: row('local only'),
+    jobs: [{ job_id: 'local-job', workspace_id: 'local' }], agents: [{ id: 'bash', workspace_id: 'local' }] });
+  ui.input = 'draft for local';
+  let resolve;
+  ui.request = (action, target) => {
+    assert.equal(action, 'history');
+    assert.equal(target.workspace_id, 'team');
+    assert.equal(target.agent_id, 'bash');
+    return new Promise(r => { resolve = r; });
+  };
+  const switching = ui.onNotify({ event: 'session', payload: { workspace_id: 'team', active_agent: 'bash' } });
+  assert.equal(ui.workspace, 'team');
+  assert.equal(ui.input, '');
+  for (const list of [ui.msgs, ui.jobs, ui.agents]) assert.equal(list.length, 0);
+  ui.onNotify({ event: 'send_to', payload: { workspace_id: 'local', from: 'bash', to: 'user', text: 'late local reply' } });
+  ui.onNotify({ event: 'jobs', payload: [{ job_id: 'local-job', workspace_id: 'local' }] });
+  ui.onNotify({ event: 'agents', payload: [{ id: 'bash', workspace_id: 'local' }] });
+  ui.onNotify({ event: 'compact.start', payload: { workspace_id: 'local', agent: 'bash' } });
+  assert.equal(ui.compacting, false);
+  for (const list of [ui.msgs, ui.jobs, ui.agents]) assert.equal(list.length, 0);
+  resolve({ workspace_id: 'team', agent_id: 'bash', history: row('team only') });
+  await switching;
+  ui.onNotify({ event: 'send_to', payload: { workspace_id: 'team', from: 'bash', to: 'user', text: 'team live reply' } });
+  assert.deepEqual(Array.from(ui.msgs, m => m.text), ['team only', 'team live reply']);
+});
+
+
+test('empty Workspace disables sending and drops history from the previous selection', async () => {
+  const ui = app();
+  ui.applySnapshot({ session: { workspace_id: 'local', active_agent: 'a', llm_id: 'old-model' },
+    agents: [{ id: 'a', workspace_id: 'local' }], history: [{ seq: 1, role: 'agent', text: 'old chat' }] });
+  let resolve;
+  ui.request = (action) => {
+    assert.equal(action, 'history');
+    assert.equal(ui.workspace, 'local');
+    return new Promise(r => { resolve = r; });
+  };
+  const stale = ui.loadHistory();
+  ui.input = 'old draft';
+  ui.imageDraft = { data: 'old-image' };
+  ui.onNotify({ event: 'session', payload: { workspace_id: 'empty', active_agent: '' } });
+  assert.equal(ui.workspace, 'empty');
+  assert.equal(ui.agent, '');
+  assert.equal(ui.llm, '—');
+  assert.equal(ui.input, '');
+  assert.equal(ui.imageDraft, null);
+  assert.equal(ui.composerLocked, true);
+  resolve({ workspace_id: 'local', agent_id: 'a', history: [{ seq: 2, role: 'agent', text: 'late chat' }] });
+  await stale;
+  ui.onNotify({ event: 'snapshot', payload: { session: { workspace_id: 'local', active_agent: 'a' } } });
+  assert.equal(ui.workspace, 'empty');
+  assert.equal(ui.msgs.length, 0);
+  assert.equal(ui.agents.length, 0);
+  ui.request = () => assert.fail('sending from an empty Workspace must not call the server');
+  ui.input = 'do not send';
+  await ui.send();
+});
+
+test('an empty initial snapshot still loads models and allows creating the first Agent', async () => {
+  const ui = app();
+  const snapshot = (agent) => ({ session: { workspace_id: 'empty', active_agent: agent },
+    agents: agent ? [{ workspace_id: 'empty', id: agent }] : [],
+    history: [], status: null, jobs: [], llms: [{ id: 'default', default: true }] });
+  ui.onNotify({ event: 'snapshot', payload: snapshot('') });
+  assert.equal(ui.workspace, 'empty');
+  assert.equal(ui.composerLocked, true);
+  ui.openNewAgent();
+  assert.equal(ui.newAgentLLM, 'default');
+  ui.newAgentId = 'explorer';
+  ui.request = async (action, target) => {
+    if (action === 'new_agent') {
+      assert.equal(target.workspace_id, 'empty');
+      assert.equal(target.agent_id, 'explorer');
+      assert.equal(target.llm_id, 'default');
+      return {};
+    }
+    assert.equal(action, 'snapshot');
+    return snapshot('explorer');
+  };
+  await ui.createAgent();
+  assert.equal(ui.agent, 'explorer');
+  assert.equal(ui.composerLocked, false);
+  ui.onNotify({ event: 'agents', payload: { workspace_id: 'other-empty', items: [] } });
+  assert.equal(ui.agents.length, 1);
+  ui.onNotify({ event: 'jobs', payload: { workspace_id: 'empty', items: [{ workspace_id: 'empty', job_id: 'own' }] } });
+  ui.onNotify({ event: 'jobs', payload: { workspace_id: 'other-empty', items: [] } });
+  assert.equal(ui.jobs[0].job_id, 'own');
 });

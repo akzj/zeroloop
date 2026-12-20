@@ -279,7 +279,7 @@ llms:
 
 部分 Responses 网关会把异步 Bash 调用返回为普通工具调用。配置 `background_receipts = true` 时，CLI 会在需要时先发送任务接收回执，再把实际结果作为关联事件送回模型。原生异步调用继续使用原始 call ID 回传。Chat 适配器对声明为 async 的工具在结果未到时同样回放 pending 收据。
 
-交互模式一行一条消息。每条消息处理到当前 agent 进入等待且后台 job 已结束，再读取下一条。提示符为 `<agent_id>`。控制指令以 `/` 开头（未知 `/…` 报错，不会当作用户消息）；常用命令：
+交互模式一行一条消息。每条消息处理到当前 agent 进入等待且它的后台 job 已结束，再读取下一条；其他 agent 的 job 不阻塞当前会话。提示符为 `<agent_id>`。控制指令以 `/` 开头（未知 `/…` 报错，不会当作用户消息）；常用命令：
 
 - `/llms` 列出 LLM 配置（id / provider / model / base_url / api_key_env / key=set|missing，不含密钥）
 - `/new-agent <agent_id> [llm_id]` 创建 agent、绑定 LLM，并切换过去
@@ -291,6 +291,12 @@ llms:
 agent 与 LLM 绑定保存在工作目录 `.zeroloop/session.json`。Ctrl+C 结束 CLI，取消等待中的模型请求和 Bash 命令。使用同一 `-state` 文件重启可继续会话。
 
 Bash 以当前用户权限运行，`-dir` 设置工作目录。命令默认限时 30 秒，stdout、stderr 分别截取到 64 KiB。`run_bash` 默认最多同步等待 3 秒（`-bash-sync-wait`）：快命令直接出结果，慢命令才走 job_id。CLI 只把常用运行环境变量传给 Bash，API key 不会作为环境变量继承。
+
+### Web UI Workspace
+
+左栏顶部的 **Workspace** 用于创建和切换 Agent 分组，下方只显示当前 Workspace 的 Agents。点击 Workspace 标题可单独折叠列表，折叠后仍显示当前组名。已有会话保留在 `local`；新组默认为空，通过 **Agents → + new** 创建第一个 Agent。不同组可以有同名 Agent，但模型绑定、会话历史、消息及任务查询按 Workspace 隔离；`send_to` 只在发送者所在组找同伴。右栏保留 Tools / Jobs。顶部按钮收起左栏后，鼠标贴近左边缘可临时展开；窄屏可点击按钮打开。
+
+这是应用层归属，不是操作系统沙箱：Workspace 仍共用当前进程、worker、启动时的 `-dir` 和操作系统权限。
 
 ### Web UI 上下文用量
 

@@ -11,6 +11,14 @@ import (
 var agentIDPattern = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,63}$`)
 
 type SessionMeta struct {
+	// The original flat fields still store the local workspace without migration.
+	ActiveWorkspace string                      `json:"active_workspace,omitempty"`
+	Workspaces      map[string]WorkspaceMeta    `json:"workspaces,omitempty"`
+	ActiveAgent     string                      `json:"active_agent"`
+	Agents          map[string]SessionAgentMeta `json:"agents"`
+}
+
+type WorkspaceMeta struct {
 	ActiveAgent string                      `json:"active_agent"`
 	Agents      map[string]SessionAgentMeta `json:"agents"`
 }

@@ -11,10 +11,11 @@ import (
 )
 
 const (
-	BashTool     = "run_bash"
-	ListJobsTool = "list_jobs"
-	ReadJobTool  = "read_job"
-	SendToTool   = "send_to"
+	BashTool       = "run_bash"
+	WorkerTaskTool = "run_task"
+	ListJobsTool   = "list_jobs"
+	ReadJobTool    = "read_job"
+	SendToTool     = "send_to"
 
 	// UserID is the shared id for the human in send_to / recv_from.
 	UserID = "user"
@@ -94,6 +95,10 @@ type BashRequest struct {
 	Command string `json:"command"`
 }
 
+type WorkerTaskRequest struct {
+	Task string `json:"task"`
+}
+
 // JobAccepted is the ToolResult when run_bash exceeds SyncWait and stays async.
 type JobAccepted struct {
 	JobID   string    `json:"job_id"`
@@ -105,6 +110,7 @@ type JobAccepted struct {
 
 // BashCompleted is the ToolResult when run_bash finishes within SyncWait.
 type BashCompleted struct {
+	Tool       string    `json:"tool,omitempty"`
 	DurationMS *int64    `json:"duration_ms,omitempty"`
 	JobID      string    `json:"job_id"`
 	Name       string    `json:"name"`

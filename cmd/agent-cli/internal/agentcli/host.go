@@ -1,6 +1,7 @@
 package agentcli
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -15,6 +16,8 @@ import (
 )
 
 type HostOptions struct {
+	// WorkerMode permits registered remote tasks instead of local shell commands.
+	WorkerMode bool
 	// SyncWait is how long run_bash waits for completion before returning a
 	// job_id. If the command finishes within SyncWait, the ToolResult is the
 	// full stdout/stderr/exit payload (sync). Zero always returns job_id.
@@ -51,6 +54,7 @@ type callKey struct {
 }
 
 type jobRecord struct {
+	tool    string
 	summary JobSummary
 	stdout  *streamBuffer
 	stderr  *streamBuffer
@@ -148,8 +152,8 @@ func (h *Host) Handle(ctx context.Context, ref zeroloop.AgentRef, delivery zerol
 		h.seen[key] = true
 		h.mu.Unlock()
 		switch message.ToolName {
-		case BashTool:
-			return h.startBash(ctx, ref, message)
+		case BashTool, WorkerTaskTool:
+			return h.startJob(ctx, ref, message)
 		case ListJobsTool:
 			h.logTool(ref, "jobs", message.CallID, "")
 			return h.replyJSON(ctx, ref, message.CallID, "list-jobs:"+message.CallID, h.JobsFor(ref.WorkspaceID).ListJobs())
@@ -237,17 +241,32 @@ func (h *Host) sendTo(ctx context.Context, from zeroloop.AgentRef, message zerol
 	return h.replyJSON(ctx, from, message.CallID, "send-to:"+message.CallID, SendToResult{To: req.To, Status: "delivered"})
 }
 
-func (h *Host) startBash(ctx context.Context, ref zeroloop.AgentRef, message zeroloop.Message) error {
+func (h *Host) startJob(ctx context.Context, ref zeroloop.AgentRef, message zeroloop.Message) error {
+	fail := func(text string) error {
+		return h.replyJSON(ctx, ref, message.CallID, "bash-result:"+message.CallID, map[string]string{"error": text})
+	}
 	var request BashRequest
-	if err := json.Unmarshal(message.Payload, &request); err != nil || request.Command == "" || request.Name == "" {
-		return h.replyJSON(ctx, ref, message.CallID, "bash-accept:"+message.CallID, map[string]string{
-			"error": "run_bash requires nonempty name and command",
-		})
+	if h.options.WorkerMode {
+		if message.ToolName != WorkerTaskTool {
+			return fail("local Bash is disabled in worker mode")
+		}
+		var task WorkerTaskRequest
+		fields := json.NewDecoder(bytes.NewReader(message.Payload))
+		fields.DisallowUnknownFields()
+		if fields.Decode(&task) != nil || fields.Decode(new(any)) != io.EOF || task.Task == "" {
+			return fail("run_task requires only a registered task id")
+		}
+		request = BashRequest{Name: task.Task, Command: task.Task}
+	} else if message.ToolName != BashTool {
+		return fail("remote worker is not configured")
+	} else if json.Unmarshal(message.Payload, &request) != nil || request.Command == "" || request.Name == "" {
+		return fail("run_bash requires nonempty name and command")
 	}
 	jobID := newJobID()
 	now := time.Now().UTC()
 	limit := 64 * 1024
 	rec := &jobRecord{
+		tool: message.ToolName,
 		summary: JobSummary{
 			WorkspaceID: ref.WorkspaceID,
 			JobID:       jobID,
@@ -285,12 +304,16 @@ func (h *Host) startBash(ctx context.Context, ref zeroloop.AgentRef, message zer
 	h.wg.Add(1)
 	h.mu.Unlock()
 	defer h.wg.Done()
-	h.logTool(ref, "bash", jobID, request.Name)
+	kind := "bash"
+	if message.ToolName == WorkerTaskTool {
+		kind = "task"
+	}
+	h.logTool(ref, kind, jobID, request.Name)
 
 	waiter, err := h.executor.Start(jobCtx, request, rec.stdout, rec.stderr)
 	if err != nil {
 		cancel()
-		h.finishRecord(jobID, nil, err.Error(), false)
+		h.finishRecord(jobID, BashResult{Error: err.Error()}, false)
 		return h.replyJSON(ctx, ref, message.CallID, "bash-result:"+message.CallID, h.completedPayload(jobID, true))
 	}
 
@@ -310,7 +333,7 @@ func (h *Host) startBash(ctx context.Context, ref zeroloop.AgentRef, message zer
 	defer timer.Stop()
 	select {
 	case result := <-done:
-		h.finishRecord(jobID, result.ExitCode, result.Error, false)
+		h.finishRecord(jobID, result, false)
 		return h.replyJSON(ctx, ref, message.CallID, "bash-result:"+message.CallID, h.completedPayload(jobID, true))
 	case <-timer.C:
 		accepted := JobAccepted{
@@ -318,14 +341,14 @@ func (h *Host) startBash(ctx context.Context, ref zeroloop.AgentRef, message zer
 		}
 		if err := h.replyJSON(ctx, ref, message.CallID, "bash-accept:"+message.CallID, accepted); err != nil {
 			cancel()
-			h.finishRecord(jobID, nil, err.Error(), false)
+			h.finishRecord(jobID, BashResult{Error: err.Error()}, false)
 			return err
 		}
 		h.wg.Add(1)
 		go func() {
 			defer h.wg.Done()
 			result := <-done
-			h.finishRecord(jobID, result.ExitCode, result.Error, true)
+			h.finishRecord(jobID, result, true)
 			h.postFinished(poster, rec)
 		}()
 		return nil
@@ -341,7 +364,12 @@ func (h *Host) completedPayload(jobID string, sync bool) BashCompleted {
 	}
 	stdout, _ := rec.stdout.Slice(0, 0)
 	stderr, _ := rec.stderr.Slice(0, 0)
+	var tool string
+	if rec.tool == WorkerTaskTool {
+		tool = rec.tool
+	}
 	return BashCompleted{
+		Tool:       tool,
 		DurationMS: jobDurationMS(rec.summary),
 		JobID:      jobID,
 		Name:       rec.summary.Name,
@@ -350,12 +378,12 @@ func (h *Host) completedPayload(jobID string, sync bool) BashCompleted {
 		Error:      rec.summary.Error,
 		Stdout:     stdout,
 		Stderr:     stderr,
-		Truncated:  rec.stdout.Truncated() || rec.stderr.Truncated(),
+		Truncated:  rec.summary.Truncated,
 		Sync:       sync,
 	}
 }
 
-func (h *Host) finishRecord(jobID string, exitCode *int, errText string, awaitingEvent bool) {
+func (h *Host) finishRecord(jobID string, result BashResult, awaitingEvent bool) {
 	finished := time.Now().UTC()
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -365,9 +393,9 @@ func (h *Host) finishRecord(jobID string, exitCode *int, errText string, awaitin
 	}
 	rec.summary.Status = JobStopped
 	rec.summary.FinishedAt = &finished
-	rec.summary.ExitCode = exitCode
-	rec.summary.Error = errText
-	rec.summary.Truncated = rec.stdout.Truncated() || rec.stderr.Truncated()
+	rec.summary.ExitCode = result.ExitCode
+	rec.summary.Error = result.Error
+	rec.summary.Truncated = result.Truncated || rec.stdout.Truncated() || rec.stderr.Truncated()
 	rec.summary.StdoutLen = rec.stdout.Len()
 	rec.summary.StderrLen = rec.stderr.Len()
 	if !awaitingEvent {
@@ -571,7 +599,7 @@ func (h *Host) listJobs(workspace zeroloop.WorkspaceID) []JobSummary {
 		summary := rec.summary
 		summary.StdoutLen = rec.stdout.Len()
 		summary.StderrLen = rec.stderr.Len()
-		summary.Truncated = rec.stdout.Truncated() || rec.stderr.Truncated()
+		summary.Truncated = summary.Truncated || rec.stdout.Truncated() || rec.stderr.Truncated()
 		out = append(out, summary)
 	}
 	return out
@@ -591,7 +619,7 @@ func (h *Host) readJob(workspace zeroloop.WorkspaceID, req JobReadRequest) (JobS
 	summary := rec.summary
 	summary.StdoutLen = stdoutTotal
 	summary.StderrLen = stderrTotal
-	summary.Truncated = rec.stdout.Truncated() || rec.stderr.Truncated()
+	summary.Truncated = summary.Truncated || rec.stdout.Truncated() || rec.stderr.Truncated()
 	return JobSnapshot{
 		JobSummary:   summary,
 		Stdout:       stdout,

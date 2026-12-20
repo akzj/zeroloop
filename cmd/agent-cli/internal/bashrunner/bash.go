@@ -6,13 +6,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/agentcli"
+	"github.com/akzj/zeroloop/cmd/agent-cli/internal/agentcli"
 )
 
 type Executor struct {
@@ -20,6 +21,15 @@ type Executor struct {
 	dir     string
 	timeout time.Duration
 	limit   int
+}
+
+type process struct {
+	cmd     *exec.Cmd
+	ctx     context.Context
+	cancel  context.CancelFunc
+	timeout time.Duration
+	stdout  *limitedBuffer
+	stderr  *limitedBuffer
 }
 
 var _ agentcli.Executor = (*Executor)(nil)
@@ -47,37 +57,54 @@ func New(dir string, timeout time.Duration, outputLimit int) (*Executor, error) 
 }
 
 func (e *Executor) Execute(ctx context.Context, request agentcli.BashRequest) agentcli.BashResult {
-	if strings.TrimSpace(request.Command) == "" {
-		return agentcli.BashResult{Error: "command is empty"}
+	var stdout, stderr limitedBuffer
+	stdout.limit, stderr.limit = e.limit, e.limit
+	waiter, err := e.Start(ctx, request, &stdout, &stderr)
+	if err != nil {
+		return agentcli.BashResult{Error: err.Error()}
 	}
-	ctx, cancel := context.WithTimeout(ctx, e.timeout)
-	defer cancel()
+	return waiter.Wait()
+}
 
-	stdout := limitedBuffer{limit: e.limit}
-	stderr := limitedBuffer{limit: e.limit}
-	command := exec.CommandContext(ctx, e.bash, "--noprofile", "--norc", "-c", request.Command)
+func (e *Executor) Start(ctx context.Context, request agentcli.BashRequest, stdout, stderr io.Writer) (agentcli.Waiter, error) {
+	if strings.TrimSpace(request.Command) == "" {
+		return nil, fmt.Errorf("command is empty")
+	}
+	runCtx, cancel := context.WithTimeout(ctx, e.timeout)
+	command := exec.CommandContext(runCtx, e.bash, "--noprofile", "--norc", "-c", request.Command)
 	command.Dir = e.dir
 	command.Env = bashEnvironment()
-	command.Stdout, command.Stderr = &stdout, &stderr
+	outBuf := &limitedBuffer{limit: e.limit}
+	errBuf := &limitedBuffer{limit: e.limit}
+	command.Stdout = io.MultiWriter(stdout, outBuf)
+	command.Stderr = io.MultiWriter(stderr, errBuf)
 	command.WaitDelay = time.Second
 	configureProcess(command)
-	err := command.Run()
-
-	result := agentcli.BashResult{
-		Stdout: stdout.data.String(), Stderr: stderr.data.String(),
-		Truncated: stdout.truncated || stderr.truncated,
+	if err := command.Start(); err != nil {
+		cancel()
+		return nil, err
 	}
-	if command.ProcessState != nil {
-		if code := command.ProcessState.ExitCode(); code >= 0 {
+	return &process{cmd: command, ctx: runCtx, cancel: cancel, timeout: e.timeout, stdout: outBuf, stderr: errBuf}, nil
+}
+
+func (p *process) Wait() agentcli.BashResult {
+	defer p.cancel()
+	err := p.cmd.Wait()
+	result := agentcli.BashResult{
+		Stdout: p.stdout.data.String(), Stderr: p.stderr.data.String(),
+		Truncated: p.stdout.truncated || p.stderr.truncated,
+	}
+	if p.cmd.ProcessState != nil {
+		if code := p.cmd.ProcessState.ExitCode(); code >= 0 {
 			result.ExitCode = &code
 		}
 	}
 	var exit *exec.ExitError
 	switch {
-	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		result.Error = fmt.Sprintf("command timed out after %s", e.timeout)
-	case ctx.Err() != nil:
-		result.Error = ctx.Err().Error()
+	case errors.Is(p.ctx.Err(), context.DeadlineExceeded):
+		result.Error = fmt.Sprintf("command timed out after %s", p.timeout)
+	case p.ctx.Err() != nil:
+		result.Error = p.ctx.Err().Error()
 	case err != nil && (!errors.As(err, &exit) || result.ExitCode == nil):
 		result.Error = err.Error()
 	}

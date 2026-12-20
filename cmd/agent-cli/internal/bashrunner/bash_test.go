@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/agentcli"
-	"github.com/akzj/zeroloop/internal/bashrunner"
+	"github.com/akzj/zeroloop/cmd/agent-cli/internal/agentcli"
+	"github.com/akzj/zeroloop/cmd/agent-cli/internal/bashrunner"
 )
 
 func TestBashReportsExitCodeAndTruncatesOutput(t *testing.T) {

@@ -224,11 +224,12 @@ Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、�
 
 ## Bash agent CLI
 
-`agent-cli` 是宿主应用。启动入口组装 Engine、JSON 后端、唤醒队列、模型 client 和 Bash 执行器。终端依赖 SessionEngine，工具回调依赖 Poster 和 Executor。模型适配器由 `provider` 选择：`openairesponses` 或 `chatcompletions`。
+`agent-cli` 是宿主应用。启动入口在 `cmd/agent-cli`；宿主逻辑、Bash 执行器和配置解析放在 `cmd/agent-cli/internal/{agentcli,bashrunner,cliconfig}`。入口组装 Engine、JSON 后端、唤醒队列、模型 client 和 Bash 执行器。终端依赖 SessionEngine，工具回调依赖 Poster 和 Executor。模型适配器由 `provider` 选择：`openairesponses` 或 `chatcompletions`。
 
-- 宿主声明异步 `run_bash`，参数为 JSON 对象 `{"command":"..."}`。结果包含 stdout、stderr、退出码、错误及截断标记。宿主通过独立 worker 执行 Bash，并按原调用 ID 将结果投回邮箱。
+- 宿主声明异步 `run_bash`，参数为 JSON 对象 `{"name":"...","command":"..."}`。`name` 是给用户看的短标签（例如 `read-config`、`start-server`）。调用后立刻以原 `call_id` 回传 `job_id`（状态 `pending`）；默认再延迟一段时间（`-bash-start-delay`，默认 10s）后进入 `running` 并真正启动进程。进程结束时投递 `job_finished` 外部事件（退出码、错误、stdout/stderr 长度等），完整输出用 `read_job` 按 offset/size 读取。
+- 同步工具 `list_jobs` / `read_job` 查询内存中的任务表。交互命令 `:jobs`、`:job <id> [stdout_offset] [stdout_size]` 供用户直接查看。
 - `wait` 是普通工具。Responses 适配器可保存 response ID、已发送的会话位置和未回复的 wait ID；Chat 适配器始终从本地历史回放。只发文本或发出异步请求且没有新事件时，用宿主定义的续接指令发起下一次请求。
-- CLI 使用一个工作目录。退出后，已有 JSON 会话可以恢复。恢复时对仍没有结果的旧 Bash 调用返回中断结果，避免自动重跑可能已有副作用的命令。Engine 的重放仍使用原交付 ID。
+- CLI 使用一个工作目录。退出后，已有 JSON 会话可以恢复。恢复时对仍没有结果的旧工具调用返回中断结果，避免自动重跑可能已有副作用的命令。Engine 的重放仍使用原交付 ID。进程内的 job 表不跨重启保留。
 
 ### 运行 CLI
 
@@ -263,6 +264,6 @@ remote_store_responses = false # true 时允许远端 store 与 previous_respons
 
 部分 Responses 网关会把异步 Bash 调用返回为普通工具调用。配置 `background_receipts = true` 时，CLI 会在需要时先发送任务接收回执，再把实际结果作为关联事件送回模型。原生异步调用继续使用原始 call ID 回传。Chat 适配器对声明为 async 的工具在结果未到时同样回放 pending 收据。
 
-交互模式一行一条消息。每条消息处理到 agent 进入等待且 Bash 工作已结束，再读取下一条。`:status` 查看状态，`:stop` 停止，`:start` / `:resume` 恢复，`:quit` 退出。Ctrl+C 结束 CLI，取消等待中的模型请求和 Bash 命令。使用同一 `-state` 文件重启可继续会话。
+交互模式一行一条消息。每条消息处理到 agent 进入等待且后台 job 已结束，再读取下一条。`:status` 查看状态，`:jobs` / `:job` 查看任务，`:stop` 停止，`:start` / `:resume` 恢复，`:quit` 退出。Ctrl+C 结束 CLI，取消等待中的模型请求和 Bash 命令。使用同一 `-state` 文件重启可继续会话。
 
-Bash 以当前用户权限运行，`-dir` 设置工作目录。命令默认限时 30 秒，stdout、stderr 分别截取到 64 KiB。CLI 只把常用运行环境变量传给 Bash，API key 不会作为环境变量继承。
+Bash 以当前用户权限运行，`-dir` 设置工作目录。命令默认限时 30 秒，stdout、stderr 分别截取到 64 KiB。启动前默认额外等待 10 秒（`-bash-start-delay`）以便观察 `pending`。CLI 只把常用运行环境变量传给 Bash，API key 不会作为环境变量继承。

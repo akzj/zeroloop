@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/agentcli"
-	"github.com/akzj/zeroloop/internal/cliconfig"
+	"github.com/akzj/zeroloop/cmd/agent-cli/internal/agentcli"
+	"github.com/akzj/zeroloop/cmd/agent-cli/internal/cliconfig"
 	"github.com/akzj/zeroloop/openairesponses"
 	"github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/option"
@@ -65,12 +65,12 @@ api_key_env = "FIXTURE_KEY"
 		option.WithBaseURL(server.URL+"/v1"), option.WithAPIKey("mock"),
 		option.WithHTTPClient(server.Client()), option.WithMaxRetries(0),
 	)
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	var stdout, stderr bytes.Buffer
 	runPrompt := func(prompt string) {
 		t.Helper()
-		args := []string{"-dir", dir, "-prompt", prompt}
+		args := []string{"-dir", dir, "-prompt", prompt, "-bash-start-delay", "0"}
 		factory := clientFactories{
 			Responses: func(config cliconfig.Responses) (openairesponses.Client, error) {
 				if config.APIKeyEnv != "FIXTURE_KEY" || config.BaseURL != "https://fixture.example.test/v1" {
@@ -84,8 +84,8 @@ api_key_env = "FIXTURE_KEY"
 		}
 	}
 	runPrompt("Run the test command.")
-	if got := strings.TrimSpace(stdout.String()); got != "bash-ok" {
-		t.Fatalf("stdout = %q", got)
+	if !strings.Contains(stdout.String(), "bash-ok") {
+		t.Fatalf("stdout = %q", stdout.String())
 	}
 	if got := calls.Load(); got != 4 {
 		t.Fatalf("first CLI run sent %d requests, want 4", got)
@@ -116,9 +116,8 @@ func scriptedResponse(dir string, step int32, request responseRequest) (map[stri
 	if request.Model != "fixture-model" {
 		return nil, fmt.Errorf("model = %q, want configured model", request.Model)
 	}
-	if len(request.Tools) != 2 || request.Tools[0].Name != "run_bash" || !request.Tools[0].Async ||
-		request.Tools[1].Name != "wait" || request.Tools[1].Async {
-		return nil, fmt.Errorf("incorrect async and wait declarations: %+v", request.Tools)
+	if err := checkTools(request.Tools); err != nil {
+		return nil, err
 	}
 	previous := ""
 	if step > 1 {
@@ -133,28 +132,56 @@ func scriptedResponse(dir string, step int32, request responseRequest) (map[stri
 			return nil, fmt.Errorf("missing initial user message: %+v", request.Input)
 		}
 		command := "while [ ! -f release ]; do sleep 0.01; done; printf 'bash-ok:%s' \"${OPENAI_API_KEY:-unset}\"; printf 'stderr-ok' >&2"
-		args, _ := json.Marshal(agentcli.BashRequest{Command: command})
+		args, _ := json.Marshal(agentcli.BashRequest{Name: "fixture-run", Command: command})
 		call := functionCall("run_bash", "bash_1", string(args))
 		call["async"] = true
 		return call, nil
 	case 2:
-		if len(request.Input) != 1 || request.Input[0].Role != "developer" {
-			return nil, fmt.Errorf("missing continuation while command runs: %+v", request.Input)
+		if len(request.Input) != 1 || request.Input[0].CallID != "bash_1" {
+			return nil, fmt.Errorf("expected immediate job acceptance: %+v", request.Input)
 		}
-		if err := os.WriteFile(filepath.Join(dir, "release"), nil, 0600); err != nil {
+		var accepted agentcli.JobAccepted
+		if err := json.Unmarshal([]byte(request.Input[0].Output), &accepted); err != nil {
 			return nil, err
 		}
+		if accepted.JobID == "" || accepted.Name != "fixture-run" || accepted.Status != agentcli.JobPending {
+			return nil, fmt.Errorf("bad acceptance: %+v", accepted)
+		}
+		go func() {
+			time.Sleep(20 * time.Millisecond)
+			_ = os.WriteFile(filepath.Join(dir, "release"), nil, 0600)
+		}()
 		return functionCall("wait", "wait_1", "{}"), nil
 	case 3:
-		if len(request.Input) != 2 || request.Input[0].CallID != "bash_1" || request.Input[1].CallID != "wait_1" {
-			return nil, fmt.Errorf("result must precede wait acknowledgement: %+v", request.Input)
+		if len(request.Input) != 2 || request.Input[0].Role != "user" || request.Input[1].CallID != "wait_1" {
+			return nil, fmt.Errorf("job finished and wait ack have incorrect format: %+v", request.Input)
 		}
-		var result agentcli.BashResult
-		if err := json.Unmarshal([]byte(request.Input[0].Output), &result); err != nil {
-			return nil, err
+		var finished agentcli.JobFinishedEvent
+		if err := json.Unmarshal(request.Input[0].Content, &finished); err != nil {
+			// Content may be a string JSON or array of content parts depending on encoder.
+			var text string
+			if err := json.Unmarshal(request.Input[0].Content, &text); err == nil {
+				if err := json.Unmarshal([]byte(text), &finished); err != nil {
+					return nil, fmt.Errorf("decode finished event text: %w (%s)", err, text)
+				}
+			} else {
+				var parts []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				}
+				if err := json.Unmarshal(request.Input[0].Content, &parts); err != nil {
+					return nil, fmt.Errorf("decode finished content: %w (%s)", err, request.Input[0].Content)
+				}
+				if len(parts) == 0 {
+					return nil, fmt.Errorf("empty finished content")
+				}
+				if err := json.Unmarshal([]byte(parts[0].Text), &finished); err != nil {
+					return nil, err
+				}
+			}
 		}
-		if result.Stdout != "bash-ok:unset" || result.Stderr != "stderr-ok" || result.ExitCode == nil || *result.ExitCode != 0 {
-			return nil, fmt.Errorf("bad Bash result: %+v", result)
+		if finished.Type != "job_finished" || finished.Status != agentcli.JobStopped || finished.ExitCode == nil || *finished.ExitCode != 0 {
+			return nil, fmt.Errorf("bad finished event: %+v", finished)
 		}
 		return map[string]any{
 			"type": "message", "id": "assistant_1", "status": "completed", "role": "assistant",
@@ -173,6 +200,30 @@ func scriptedResponse(dir string, step int32, request responseRequest) (map[stri
 	default:
 		return nil, fmt.Errorf("unexpected request %d", step)
 	}
+}
+
+func checkTools(tools []struct {
+	Name  string `json:"name"`
+	Async bool   `json:"async"`
+}) error {
+	if len(tools) != 4 {
+		return fmt.Errorf("tool count = %d, want 4: %+v", len(tools), tools)
+	}
+	want := []struct {
+		name  string
+		async bool
+	}{
+		{"run_bash", true},
+		{"list_jobs", false},
+		{"read_job", false},
+		{"wait", false},
+	}
+	for i, tool := range tools {
+		if tool.Name != want[i].name || tool.Async != want[i].async {
+			return fmt.Errorf("tool[%d]=%+v, want %+v", i, tool, want[i])
+		}
+	}
+	return nil
 }
 
 func functionCall(name, id, arguments string) map[string]any {

@@ -46,6 +46,9 @@ func New(app *apphost.App, opt Options) *Server {
 }
 
 func (s *Server) ListenAndServe(ctx context.Context) error {
+	if s.App.RemoteWorkerEnabled() && !loopbackAddress(s.Addr) {
+		return fmt.Errorf("remote worker mode requires a loopback Web UI address")
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", s.serveIndex)
 	mux.HandleFunc("/ws", s.serveWS)
@@ -171,10 +174,24 @@ func (s *Server) serveIndex(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
+func loopbackAddress(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	return err == nil && net.ParseIP(host).IsLoopback()
+}
+
 func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		OriginPatterns: []string{"*"},
-	})
+	opts := &websocket.AcceptOptions{}
+	if s.App.RemoteWorkerEnabled() {
+		// Reject DNS aliases (including rebinding to loopback); the default
+		// WebSocket origin check also rejects cross-origin browser requests.
+		if !loopbackAddress(r.Host) {
+			http.Error(w, "worker Web UI requires a loopback Host", http.StatusForbidden)
+			return
+		}
+	} else {
+		opts.OriginPatterns = []string{"*"}
+	}
+	conn, err := websocket.Accept(w, r, opts)
 	if err != nil {
 		return
 	}

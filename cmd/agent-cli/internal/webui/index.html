@@ -234,8 +234,8 @@
               <span class="flex items-center gap-1.5 min-w-0">
                 <span class="w-2 h-2 shrink-0 rounded-full" aria-hidden="true" :style="{ background: agentStateColor(a) }"></span>
                 <span class="truncate font-mono font-semibold" x-text="a.id"></span>
+                <span class="truncate text-[10px]" :style="{ color: agentStateColor(a) }" x-text="'· ' + agentState(a)"></span>
               </span>
-              <span class="block truncate text-[#8b93a7] mt-1 text-[10px]" x-text="agentState(a) + ' · ' + a.llm_id"></span>
             </button>
             <button type="button" @mouseenter="showAgentContext(a, $el)" @mouseleave="scheduleContextClose()"
                     @focus="if (!restoringContextFocus) showAgentContext(a, $el)" @blur="scheduleContextClose()"
@@ -1359,7 +1359,7 @@
             this.msgs.push({ ...item, role: it.role === "user" ? "user" : "assistant" });
             added++;
           } else {
-            if (it.kind === "tool_result" && it.sync && it.tool === "run_bash" && it.call_id) {
+            if (it.kind === "tool_result" && it.sync && (it.tool === "run_bash" || it.tool === "run_task") && it.call_id) {
               const callIndex = this.activities.findIndex((entry) =>
                 entry.kind === "tool_call" && entry.tool === it.tool && entry.callID === it.call_id);
               if (callIndex !== -1) this.activities.splice(callIndex, 1);
@@ -1453,7 +1453,7 @@
           if (kind === "send_to") return;
           const id = (p && p.id) || "";
           const tool = (p && p.name) || "";
-          this.pushActivity(("tool " + kind + " " + tool + " " + id).trim(), kind === "bash" ? { jobId: id } : {});
+          this.pushActivity(("tool " + kind + " " + tool + " " + id).trim(), (kind === "bash" || kind === "task") ? { jobId: id } : {});
           return;
         }
         if (ev === "run.done") {

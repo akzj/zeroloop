@@ -88,6 +88,27 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 		return output, err
 	}
 	decoded.Exchange = output.Exchange
+	usage := completion.Usage
+	if usage.PromptTokens > 0 || usage.CompletionTokens > 0 || usage.TotalTokens > 0 || usage.JSON.PromptTokens.Valid() {
+		decoded.Usage = &modelcontext.Usage{Model: completion.Model, InputTokens: usage.PromptTokens, OutputTokens: usage.CompletionTokens, TotalTokens: usage.TotalTokens}
+		if decoded.Usage.Model == "" {
+			decoded.Usage.Model = m.options.Model
+		}
+		if decoded.Usage.TotalTokens == 0 {
+			decoded.Usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+		}
+		if d := usage.PromptTokensDetails; d.JSON.CachedTokens.Valid() || d.CachedTokens > 0 {
+			decoded.Usage.CachedTokens = &d.CachedTokens
+		} else if f, ok := usage.JSON.ExtraFields["prompt_cache_hit_tokens"]; ok {
+			var hits *int64
+			if json.Unmarshal([]byte(f.Raw()), &hits) == nil {
+				decoded.Usage.CachedTokens = hits
+			}
+		}
+		if d := usage.CompletionTokensDetails; d.JSON.ReasoningTokens.Valid() || d.ReasoningTokens > 0 {
+			decoded.Usage.ReasoningTokens = &d.ReasoningTokens
+		}
+	}
 	return decoded, nil
 }
 
@@ -198,7 +219,14 @@ func (m *Model) replay(ctx context.Context, hist modelcontext.History) ([]openai
 			if waitCallID != "" {
 				waitEvents++
 			}
-			messages = append(messages, openai.UserMessage(stringPayload(message.Payload)))
+			if url, text := modelcontext.ImageInput(message.Payload); message.Kind == protocol.UserMessage && url != "" {
+				messages = append(messages, openai.UserMessage([]openai.ChatCompletionContentPartUnionParam{
+					{OfText: &openai.ChatCompletionContentPartTextParam{Text: stringPayload(text)}},
+					{OfImageURL: &openai.ChatCompletionContentPartImageParam{ImageURL: openai.ChatCompletionContentPartImageImageURLParam{URL: url}}},
+				}))
+			} else {
+				messages = append(messages, openai.UserMessage(stringPayload(message.Payload)))
+			}
 		case protocol.ToolResult:
 			latestOutput = false
 			if waitCallID != "" {

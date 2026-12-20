@@ -12,6 +12,7 @@ import (
 
 	"github.com/akzj/zeroloop/cmd/agent-cli/internal/agentcli"
 	"github.com/akzj/zeroloop/cmd/agent-cli/internal/apphost"
+	"github.com/akzj/zeroloop/history"
 	"github.com/akzj/zeroloop/protocol"
 	"github.com/coder/websocket"
 )
@@ -161,6 +162,7 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close(websocket.StatusNormalClosure, "")
+	conn.SetReadLimit(3 << 20)
 
 	s.mu.Lock()
 	s.clients[conn] = struct{}{}
@@ -201,10 +203,19 @@ func (s *Server) handle(ctx context.Context, action string, payload json.RawMess
 		return s.App.Snapshot(ctx)
 	case "history":
 		return s.App.HistoryView(ctx)
+	case "tool_detail":
+		var req struct {
+			Seq   history.Seq `json:"seq"`
+			JobID string      `json:"job_id"`
+		}
+		if err := decodeParams(payload, &req); err != nil || (req.Seq == 0 && req.JobID == "") {
+			return nil, fmt.Errorf("tool_detail requires seq or job_id")
+		}
+		return s.App.ToolDetail(ctx, req.Seq, req.JobID)
 	case "llms":
 		return s.App.Settings.Summaries(), nil
 	case "agents":
-		return s.App.AgentsView(), nil
+		return s.App.AgentCards(ctx), nil
 	case "session":
 		return s.App.SessionView(), nil
 	case "status":
@@ -254,13 +265,24 @@ func (s *Server) handle(ctx context.Context, action string, payload json.RawMess
 		return map[string]any{"accepted": true}, nil
 	case "send":
 		var p struct {
-			Text string `json:"text"`
+			Text    string `json:"text"`
+			Image   string `json:"image"`
+			AgentID string `json:"agent_id"`
 		}
-		if err := decodeParams(payload, &p); err != nil || p.Text == "" {
-			return nil, fmt.Errorf("send requires text")
+		if err := decodeParams(payload, &p); err != nil || (p.Text == "" && p.Image == "") {
+			return nil, fmt.Errorf("send requires text or image")
 		}
 		ref := s.App.Active()
-		if err := s.App.SendAgent(ctx, ref, p.Text); err != nil {
+		if p.AgentID != "" && p.AgentID != string(ref.AgentID) {
+			return nil, fmt.Errorf("active agent changed; retry after selecting the target")
+		}
+		var err error
+		if p.Image != "" {
+			err = s.App.SendImage(ctx, ref, p.Text, p.Image)
+		} else {
+			err = s.App.SendAgent(ctx, ref, p.Text)
+		}
+		if err != nil {
 			return nil, err
 		}
 		go s.runIdle(context.WithoutCancel(ctx), ref)

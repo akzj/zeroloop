@@ -73,35 +73,30 @@
       </div>
       <div class="space-y-1.5 max-h-56 overflow-y-auto">
         <template x-for="a in agents" :key="a.id">
-          <button @click="useAgent(a)" type="button"
-            class="w-full text-left rounded-lg bg-[#12161f] border p-2.5 text-xs"
-            :class="a.active ? 'border-[#3d5f99] bg-[#182033]' : 'border-[#2a3140] hover:border-[#6ea8fe]'">
-            <div class="font-mono font-semibold text-[#e8eaef]">
-              <span x-text="a.id"></span><span class="text-[#6ea8fe]" x-show="a.active"> *</span>
-            </div>
-            <div class="text-[#8b93a7] mt-0.5" x-text="'llm=' + a.llm_id"></div>
-          </button>
-        </template>
-        <div class="text-xs text-[#8b93a7]" x-show="!agents.length">no agents</div>
-      </div>
-    </section>
-
-    <!-- LLMs -->
-    <section>
-      <h2 class="text-[10px] uppercase tracking-widest text-[#8b93a7] mb-2">LLMs</h2>
-      <div class="space-y-1.5 max-h-44 overflow-y-auto">
-        <template x-for="l in llms" :key="l.ID || l.id">
-          <div class="rounded-lg bg-[#12161f] border border-[#2a3140] p-2.5 text-xs"
-               :class="(l.Default || l.default) ? 'border-[#3d5f99] bg-[#182033]' : ''">
-            <div class="font-mono font-semibold text-[#e8eaef]">
-              <span x-text="l.ID || l.id"></span>
-              <span class="text-[#6ea8fe]" x-show="l.Default || l.default"> *</span>
-            </div>
-            <div class="text-[#8b93a7] mt-0.5 break-all"
-                 x-text="(l.Provider || l.provider) + ' · ' + (l.Model || l.model) + ' · ' + (l.KeyPresent || l.key_present ? 'key=set' : 'key=missing')"></div>
+          <div class="flex min-w-0 items-center gap-1 rounded-lg border bg-[#12161f] p-1.5"
+               :class="a.id === agent ? 'border-[#3d5f99] bg-[#182033]' : 'border-[#2a3140] hover:border-[#6ea8fe]'">
+            <button type="button" @click="useAgent(a)" :aria-current="a.id === agent ? 'true' : null"
+                    class="flex-1 min-w-0 text-left rounded px-1 py-1 text-xs">
+              <span class="flex items-center gap-1.5 min-w-0">
+                <span class="w-2 h-2 shrink-0 rounded-full" aria-hidden="true" :style="{ background: agentStateColor(a) }"></span>
+                <span class="truncate font-mono font-semibold" x-text="a.id"></span>
+                <span x-show="a.supports_images" class="text-[#6ea8fe]" title="支持图片" aria-label="支持图片">▧</span>
+              </span>
+              <span class="block truncate text-[#8b93a7] mt-1 text-[10px]" x-text="agentState(a) + ' · ' + a.llm_id"></span>
+            </button>
+            <button type="button" @mouseenter="showAgentContext(a, $el)" @mouseleave="scheduleContextClose()"
+                    @focus="showAgentContext(a, $el)" @blur="scheduleContextClose()"
+                    @click="showAgentContext(a, $el)" @keydown.escape.stop="closeAgentContext()"
+                    :aria-label="a.id + ' 上下文详情'" :aria-expanded="contextPopup?.id === a.id" aria-controls="agent-context-details"
+                    class="shrink-0 flex items-center gap-1 px-1 py-1 rounded hover:bg-[#243044] text-[10px] text-[#8b93a7]">
+              <span aria-hidden="true" class="grid h-3.5 w-3.5 place-items-center rounded-full" :style="contextRingStyle(a)">
+                <span class="h-2 w-2 rounded-full bg-[#12161f]"></span>
+              </span>
+              <span x-text="contextLabel(a)"></span>
+            </button>
           </div>
         </template>
-        <div class="text-xs text-[#8b93a7]" x-show="!llms.length">no llms</div>
+        <div class="text-xs text-[#8b93a7]" x-show="!agents.length">no agents</div>
       </div>
     </section>
 
@@ -127,7 +122,7 @@
 
   <!-- Chat -->
   <section aria-label="Chat" class="order-1 lg:order-none flex flex-col min-h-0 min-w-0">
-    <div id="messages" class="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-3" x-ref="messages">
+    <div id="messages" class="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-2" x-ref="messages">
       <template x-if="!msgs.length">
         <div class="h-full flex flex-col items-center justify-center text-center text-[#8b93a7] px-6">
           <strong class="text-[#e8eaef] text-base block mb-1">Chat with the active agent</strong>
@@ -140,13 +135,14 @@
                  : m.role === 'assistant' ? 'mr-auto bg-[#1a1f2b] border border-[#2a3140]'
                  : m.role === 'err' ? 'msg-err mx-auto'
                  : 'msg-sys mx-auto'"
-          class="max-w-[92%] md:max-w-[720px] rounded-xl px-3.5 py-2.5 break-words">
+          class="max-w-[92%] md:max-w-[720px] rounded-lg px-3 py-2 break-words">
           <template x-if="m.role === 'user' || m.role === 'assistant'">
             <div>
-              <div class="text-[10px] uppercase tracking-widest text-[#8b93a7] mb-1">
+              <div class="text-[10px] uppercase tracking-widest text-[#8b93a7] mb-0.5 flex items-center gap-2">
                 <span x-text="m.role === 'user' ? 'you' : 'agent'"></span>
-                <time class="ml-2 normal-case tracking-normal" :datetime="m.at || null" :title="m.at || '历史时间未记录'" x-text="formatTime(m.at)"></time>
+                <time class="normal-case tracking-normal font-mono" :datetime="m.at || null" :title="m.at || '历史时间未记录'" x-text="formatTime(m.at)"></time>
               </div>
+              <div class="text-xs text-[#6ea8fe] mb-1" x-show="m.hasImage">▧ 图片附件</div>
               <div class="md leading-relaxed" x-html="md(m.text)"></div>
             </div>
           </template>
@@ -169,17 +165,25 @@
           </template>
         </div>
       </template>
+      <div x-show="imageDraft" class="flex gap-2 items-center mb-2 text-xs">
+        <img :src="imageDraft?.data || null" alt="待发送图片" class="max-h-24 max-w-32 rounded object-contain">
+        <span class="truncate" x-text="imageDraft?.name"></span>
+        <button type="button" @click="imageDraft = null" class="text-[#6ea8fe]">移除</button>
+      </div>
       <div class="flex gap-2 items-end">
+        <input type="file" accept="image/png,image/jpeg" class="hidden" x-ref="imageFile" @change="pickImage($event)">
+        <button type="button" x-show="activeSupportsImages" :disabled="sending || loadingImage" @click="$refs.imageFile.click()"
+                aria-label="添加图片" class="px-2 py-2 rounded border border-[#2a3140] text-[#6ea8fe] disabled:opacity-40">＋图片</button>
         <textarea x-model="input" rows="1" placeholder="Message the agent…  ( / for commands)"
           class="flex-1 resize-none bg-[#0c0f15] text-[#e8eaef] border border-[#2a3140] rounded-lg px-3 py-2 focus:outline-none focus:border-[#6ea8fe]"
-          @input="syncSlash()" @keydown="onKeydown($event)"
+          @input="syncSlash()" @keydown="onKeydown($event)" @paste="pasteImage($event)"
           @compositionstart="composing = true" @compositionend="composing = false"></textarea>
-        <button @click="send()" :disabled="sending || conn !== 'connected' || !input.trim()"
+        <button @click="send()" :disabled="sending || loadingImage || conn !== 'connected' || (!input.trim() && !imageDraft)"
           class="h-[42px] px-4 rounded-lg bg-[#6ea8fe] text-[#0b1020] font-semibold disabled:opacity-40">
           Send</button>
       </div>
       <div class="mt-2 text-[11px] text-[#8b93a7]">
-        Enter send · Shift+Enter newline · <code class="text-[#6ea8fe]">/</code> commands open chat controls
+        Enter send · Shift+Enter newline <span x-show="activeSupportsImages">· 可粘贴图片 </span> · <code class="text-[#6ea8fe]">/</code> commands open chat controls
       </div>
     </div>
   </section>
@@ -188,13 +192,25 @@
   <aside aria-label="Tools and jobs" class="order-3 lg:order-none border-l border-[#2a3140] bg-[#161a22] min-w-0 overflow-y-auto p-3 space-y-5">
     <section>
       <h2 class="text-[10px] uppercase tracking-widest text-[#8b93a7] mb-2">Tool calls &amp; activity</h2>
-      <div class="space-y-1.5">
+      <div class="space-y-1">
         <template x-for="entry in activities.slice().reverse()" :key="entry.key">
-          <div class="rounded-lg bg-[#12161f] border border-[#2a3140] p-2.5 font-mono text-xs text-[#c9b27a] whitespace-pre-wrap break-words">
-            <div x-text="entry.text"></div>
-            <div class="mt-1 text-[#8b93a7]">
+          <div class="rounded-md bg-[#12161f] border border-[#2a3140] px-2 py-1.5 font-mono text-[11px] leading-snug"
+               :tabindex="entry.kind === 'tool_call' || entry.kind === 'tool_result' || entry.jobId ? 0 : null"
+               @mouseenter="openToolDetail(entry, $el)" @mouseleave="scheduleToolClose()"
+               @focus="openToolDetail(entry, $el)" @blur="scheduleToolClose()"
+               @click="openToolDetail(entry, $el)" @keydown.escape="closeToolDetail()">
+            <div class="flex items-baseline gap-1.5 min-w-0">
+              <span class="shrink-0 text-[#e8c56a]" x-text="entry.tool || entry.kind || 'event'"></span>
+              <span class="shrink-0 text-[#6ea8fe]" x-show="entry.status" x-text="entry.status"></span>
+              <span class="min-w-0 truncate text-[#c9b27a]" x-text="entry.title || entry.text" :title="entry.title || entry.text"></span>
+            </div>
+            <div class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0 text-[10px] text-[#8b93a7]">
+              <span x-show="entry.jobId" class="truncate" x-text="entry.jobId"></span>
+              <span x-show="entry.exitCode != null && entry.exitCode !== undefined"
+                    :class="entry.exitCode === 0 ? 'text-[#3dd68c]' : 'text-[#ff6b6b]'"
+                    x-text="'exit=' + entry.exitCode"></span>
               <time :datetime="entry.at || null" :title="entry.at || '历史时间未记录'" x-text="formatTime(entry.at)"></time>
-              <span x-show="entry.durationMS != null" x-text="' · 耗时 ' + formatDuration(entry.durationMS)"></span>
+              <span x-show="entry.durationMS != null" x-text="formatDuration(entry.durationMS)"></span>
             </div>
           </div>
         </template>
@@ -208,13 +224,19 @@
         <h2 class="text-[10px] uppercase tracking-widest text-[#8b93a7]">Jobs</h2>
         <button @click="load('jobs')" class="text-[11px] px-2 py-0.5 rounded border border-[#2a3140] hover:border-[#6ea8fe] hover:text-[#6ea8fe]">refresh</button>
       </div>
-      <div class="space-y-1.5 lg:max-h-[36vh] lg:overflow-y-auto">
+      <div class="space-y-1 lg:max-h-[36vh] lg:overflow-y-auto">
         <template x-for="j in jobs" :key="j.job_id || j.JobID">
           <button @click="openJob(j)" type="button"
-            class="w-full text-left rounded-lg bg-[#12161f] border border-[#2a3140] hover:border-[#6ea8fe] p-2.5 text-xs">
-            <div class="font-mono font-semibold text-[#e8eaef]" x-text="j.job_id || j.JobID || 'job'"></div>
-            <div class="text-[#8b93a7] mt-0.5 break-all"
-                 x-text="(j.status || j.Status) + ' · ' + (j.name || j.Name) + ' · out=' + (j.stdout_len ?? j.StdoutLen ?? 0) + (jobDuration(j) == null ? '' : ' · 耗时 ' + formatDuration(jobDuration(j)))"></div>
+            class="w-full text-left rounded-md bg-[#12161f] border border-[#2a3140] hover:border-[#6ea8fe] px-2 py-1.5 text-[11px] leading-snug">
+            <div class="flex items-baseline gap-1.5 min-w-0 font-mono">
+              <span class="shrink-0 font-semibold text-[#e8eaef]" x-text="j.name || j.Name || 'job'"></span>
+              <span class="shrink-0 text-[#6ea8fe]" x-text="j.status || j.Status || ''"></span>
+            </div>
+            <div class="mt-0.5 flex flex-wrap gap-x-2 text-[10px] text-[#8b93a7] font-mono">
+              <span class="truncate" x-text="j.job_id || j.JobID || ''"></span>
+              <span x-text="'out=' + (j.stdout_len ?? j.StdoutLen ?? 0)"></span>
+              <span x-show="jobDuration(j) != null" x-text="formatDuration(jobDuration(j))"></span>
+            </div>
           </button>
         </template>
         <div class="text-xs text-[#8b93a7]" x-show="!jobs.length">no jobs</div>
@@ -222,6 +244,81 @@
     </section>
   </aside>
 </div>
+
+<!-- Fixed outside the scrolling Agent list. -->
+<section id="agent-context-details" x-show="contextCard" x-cloak aria-label="上下文详情"
+         class="fixed z-50 w-64 max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-1rem)] overflow-auto rounded-lg border border-[#3d5f99] bg-[#161a22] p-3 shadow-2xl text-xs select-text"
+         :style="contextPopup?.style" @mouseenter="keepContextOpen()" @mouseleave="scheduleContextClose()"
+         @focusin="keepContextOpen()" @focusout="if (!$el.contains($event.relatedTarget)) scheduleContextClose()"
+         @keydown.escape.stop="closeAgentContext()">
+  <div class="flex justify-between gap-2 mb-2"><b>上下文窗口</b><span class="text-[#8b93a7]" x-text="contextCard?.id"></span></div>
+  <div class="break-words text-[#8b93a7] mb-2" x-text="contextCard?.status?.context_usage?.model || contextCard?.llm_id"></div>
+  <dl class="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1.5">
+    <dt>总用量</dt><dd x-text="formatTokens(contextCard?.status?.context_usage?.total_tokens)"></dd>
+    <dt>窗口上限</dt><dd x-text="contextCard?.context_window_tokens > 0 ? formatTokens(contextCard.context_window_tokens) : '未配置'"></dd>
+    <dt>输入 tokens</dt><dd x-text="formatTokens(contextCard?.status?.context_usage?.input_tokens)"></dd>
+    <dt>输出 tokens</dt><dd x-text="formatTokens(contextCard?.status?.context_usage?.output_tokens)"></dd>
+    <dt>缓存命中率</dt><dd x-text="contextCacheHitRate(contextCard)"></dd>
+    <dt>缓存命中 tokens（输入）</dt><dd x-text="formatTokens(contextCard?.status?.context_usage?.cached_tokens)"></dd>
+    <dt>推理 tokens（输出）</dt><dd x-text="formatTokens(contextCard?.status?.context_usage?.reasoning_tokens)"></dd>
+  </dl>
+  <p class="mt-2 text-[11px] text-[#8b93a7]" x-text="contextCard?.status?.context_usage ? '最近一次成功提交的模型调用；不含后续消息。' : '暂无供应商返回的 token 用量。'"></p>
+</section>
+
+<!-- Kept outside the scrolling sidebar so the detail panel is not clipped. -->
+<section x-show="toolPopup" x-cloak aria-label="Tool details"
+         class="fixed z-40 flex flex-col rounded-lg bg-[#161a22] border border-[#3d5f99] shadow-2xl"
+         :style="toolPopup?.style" @mouseenter="keepToolOpen()" @mouseleave="scheduleToolClose()"
+         @focusin="keepToolOpen()" @focusout="if (!$el.contains($event.relatedTarget)) scheduleToolClose()"
+         @keydown.escape.stop="closeToolDetail()">
+  <div class="shrink-0 px-2.5 py-1.5 border-b border-[#2a3140] space-y-1">
+    <div class="flex items-center gap-2 min-w-0">
+      <strong class="truncate text-[13px]" x-text="toolPopup?.detail?.tool || toolPopup?.title"></strong>
+      <span class="min-w-0 truncate text-[11px] text-[#8b93a7]" x-show="toolDetailTitle(toolPopup?.detail)"
+            x-text="toolDetailTitle(toolPopup?.detail)"></span>
+      <div class="ml-auto flex items-center gap-1.5 shrink-0">
+        <button type="button" x-show="toolPopup?.detail" @click="toolPopup.raw = !toolPopup.raw"
+                :aria-pressed="!!toolPopup?.raw" class="px-1.5 py-0.5 rounded border border-[#2a3140] text-[11px] text-[#6ea8fe]"
+                x-text="toolPopup?.raw ? '格式化' : 'Raw'"></button>
+        <button type="button" @click="loadToolDetail(toolPopup)" class="text-[11px] text-[#6ea8fe]">刷新</button>
+        <button type="button" @click="closeToolDetail()" aria-label="关闭工具详情" class="px-1 text-[#8b93a7] hover:text-[#e8eaef]">×</button>
+      </div>
+    </div>
+    <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono leading-tight"
+         x-show="!toolPopup?.raw && toolPopup?.summary?.length">
+      <template x-for="(field, i) in toolPopup.summary" :key="field.key">
+        <span class="inline-flex items-baseline gap-1 min-w-0">
+          <span class="text-[#8b93a7]" x-text="field.label"></span>
+          <span class="truncate"
+                :class="field.key === 'exit_code' ? (field.raw === 0 || field.value === '0' ? 'text-[#3dd68c]' : 'text-[#ff6b6b]') : 'text-[#e8eaef]'"
+                x-text="field.value"></span>
+          <span class="text-[#2a3140]" x-show="i < toolPopup.summary.length - 1">·</span>
+        </span>
+      </template>
+    </div>
+  </div>
+  <div class="min-h-0 flex-1 overflow-auto overscroll-contain px-2.5 py-2 space-y-2 select-text" tabindex="0">
+    <div x-show="toolPopup?.loading" class="text-xs text-[#8b93a7]">加载中…</div>
+    <div x-show="toolPopup?.error" x-text="toolPopup?.error" class="text-xs text-[#ff6b6b]"></div>
+    <template x-if="toolPopup?.raw && toolPopup.detail">
+      <pre class="p-2 rounded bg-[#0c0f15] text-[11px] leading-snug whitespace-pre-wrap break-words"
+           x-text="JSON.stringify(toolPopup.detail, null, 2)"></pre>
+    </template>
+    <template x-if="!toolPopup?.raw">
+      <div class="space-y-2">
+        <template x-for="part in toolParts(toolPopup?.detail)" :key="part.label">
+          <section class="min-w-0">
+            <div class="flex items-baseline justify-between gap-2 mb-0.5">
+              <h3 class="text-[10px] uppercase tracking-widest text-[#8b93a7]" x-text="part.label"></h3>
+            </div>
+            <pre class="p-1.5 rounded bg-[#0c0f15] border border-[#2a3140] text-[11px] leading-snug whitespace-pre-wrap break-words max-h-[min(22rem,48vh)] overflow-auto"
+                 x-text="part.text"></pre>
+          </section>
+        </template>
+      </div>
+    </template>
+  </div>
+</section>
 
 <!-- ================= Modal: New Agent ================= -->
 <div class="fixed inset-0 z-40 bg-black/60 flex items-center justify-center p-4" x-show="modal === 'new-agent'" x-cloak @click.self="modal = null">
@@ -471,6 +568,8 @@
       state: "—",
       stateColor: "#8b93a7",
       pendingN: 0,
+      contextPopup: null,
+      contextCloseTimer: null,
       failure: "",
 
       // 列表
@@ -478,6 +577,8 @@
       llms: [],
       jobs: [],
       activities: [],
+      toolPopup: null,
+      toolCloseTimer: null,
 
       // 聊天
       msgs: [],
@@ -490,6 +591,8 @@
       // 输入 / 斜杠
       input: "",
       sending: false,
+      imageDraft: null,
+      loadingImage: false,
       composing: false,
       slashOpen: false,
       slashItems: [],
@@ -509,7 +612,6 @@
 
       commands: [
         { cmd: "/status", desc: "Refresh agent status" },
-        { cmd: "/llms", desc: "Refresh LLM list" },
         { cmd: "/agents", desc: "Refresh agents" },
         { cmd: "/jobs", desc: "Refresh jobs" },
         { cmd: "/job ", desc: "Inspect job: /job <id> [off] [size]" },
@@ -609,14 +711,14 @@
         if (!snap || typeof snap !== "object") return;
         const agentChanged = snap.session && snap.session.active_agent && snap.session.active_agent !== this.loadedAgent;
         if (snap.session) {
-          this.agent = snap.session.active_agent || this.agent;
-          this.llm = snap.session.llm_id || this.llm;
+          this.applySession(snap.session);
         }
         if (snap.status) this.applyStatus(snap.status, snap.session);
         if (Array.isArray(snap.agents)) this.agents = snap.agents;
         if (Array.isArray(snap.llms)) this.llms = snap.llms;
         if (Array.isArray(snap.jobs)) this.jobs = snap.jobs;
         if (agentChanged || (opts && opts.force)) {
+          if (agentChanged) this.closeToolDetail();
           this.renderHistory(snap.history || [], true);
           this.loadedAgent = snap.session ? snap.session.active_agent : null;
         } else if (Array.isArray(snap.history)) {
@@ -625,17 +727,84 @@
         }
       },
 
+      agentState(card) {
+        return card.status?.Failure ? "failed" : card.status?.State || "unknown";
+      },
+
+      agentStateColor(card) {
+        return { running: "#3dd68c", waiting: "#e8c56a", stopped: "#8b93a7", failed: "#ff6b6b" }[this.agentState(card)] || "#4a5366";
+      },
+
+      contextPercent(card) {
+        const used = card.status?.context_usage?.total_tokens;
+        const limit = card.context_window_tokens;
+        return limit > 0 && Number.isFinite(used) && used >= 0
+          ? Number((used / limit * 100).toFixed(1)) : null;
+      },
+
+      contextCacheHitRate(card) {
+        const { input_tokens: input, cached_tokens: cached } = card?.status?.context_usage || {};
+        if (!Number.isFinite(input) || input <= 0 || !Number.isFinite(cached) || cached < 0 || cached > input) return "—";
+        return new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 }).format(cached / input);
+      },
+
+      contextLabel(card) {
+        const percent = this.contextPercent(card);
+        return percent == null ? this.formatTokens(card.status?.context_usage?.total_tokens) : percent + "%";
+      },
+
+      contextRingStyle(card) {
+        const percent = this.contextPercent(card);
+        const color = percent >= 90 ? "#ff6b6b" : percent >= 75 ? "#e8c56a" : "#6ea8fe";
+        return { background: `conic-gradient(${color} ${Math.min(100, percent ?? 0)}%, #2a3140 0)` };
+      },
+
+      get contextCard() {
+        return this.agents.find((card) => card.id === this.contextPopup?.id);
+      },
+
+      showAgentContext(card, anchor) {
+        this.keepContextOpen();
+        const rect = anchor.getBoundingClientRect();
+        const left = Math.max(8, Math.min(rect.right + 6, window.innerWidth - 264));
+        const top = Math.max(8, Math.min(rect.top, window.innerHeight - 260));
+        this.contextPopup = { id: card.id, style: { left: left + "px", top: top + "px" } };
+      },
+
+      keepContextOpen() {
+        if (this.contextCloseTimer !== null) clearTimeout(this.contextCloseTimer);
+        this.contextCloseTimer = null;
+      },
+
+      scheduleContextClose() {
+        this.keepContextOpen();
+        this.contextCloseTimer = setTimeout(() => this.closeAgentContext(), 300);
+      },
+
+      closeAgentContext() {
+        this.keepContextOpen();
+        this.contextPopup = null;
+      },
+
+      formatTokens(value) {
+        return Number.isFinite(value) ? new Intl.NumberFormat().format(value) : "—";
+      },
+
+      applySession(session) {
+        if (session.active_agent && session.active_agent !== this.agent) this.imageDraft = null;
+        this.agent = session.active_agent || this.agent;
+        this.llm = session.llm_id || this.llm;
+      },
+
       applyStatus(st, session) {
         if (!st) return;
+        if (session) this.applySession(session);
+        if (st.agent && st.agent !== this.agent) return;
         const s = st.status || st;
         const state = s.State || s.state || this.state;
         this.state = String(state);
         this.pendingN = s.Pending ?? s.pending ?? 0;
         this.failure = s.Failure || s.failure || "";
-        if (session) {
-          this.agent = session.active_agent || this.agent;
-          this.llm = session.llm_id || this.llm;
-        }
       },
 
       renderHistory(items, force) {
@@ -655,7 +824,11 @@
           const s = Number(it.seq || 0);
           if (s <= this.maxSeq) return;
           if (s > this.maxSeq) this.maxSeq = s;
-          const item = { key: "h" + s, text: it.text || "", seq: s, at: it.at, durationMS: it.duration_ms };
+          const item = {
+            key: "h" + s, text: it.text || "", title: it.text || "", seq: s, at: it.at,
+            durationMS: it.duration_ms, hasImage: !!it.has_image, tool: it.tool, kind: it.kind, callID: it.call_id,
+            jobId: it.job_id || "", status: it.status || "", exitCode: it.exit_code,
+          };
           if (it.role === "user" || it.role === "agent" || it.role === "assistant") {
             this.msgs.push({ ...item, role: it.role === "user" ? "user" : "assistant" });
             added++;
@@ -664,9 +837,10 @@
               const callIndex = this.activities.findIndex((entry) =>
                 entry.kind === "tool_call" && entry.tool === it.tool && entry.callID === it.call_id);
               if (callIndex !== -1) this.activities.splice(callIndex, 1);
-              item.text = "run_bash · 同步完成 · " + item.text;
+              if (!item.status) item.status = "同步完成";
+              if (!item.tool) item.tool = "run_bash";
             }
-            this.activities.push({ ...item, kind: it.kind, tool: it.tool, callID: it.call_id });
+            this.activities.push(item);
           }
         });
         if (added) this.scrollBottom();
@@ -686,7 +860,7 @@
         if (ev === "ui.reload") { location.reload(); return; }
         if (ev === "snapshot") { this.applySnapshot(p); return; }
         if (ev === "session") {
-          if (p) { this.agent = p.active_agent || this.agent; this.llm = p.llm_id || this.llm; }
+          if (p) this.applySession(p);
           return;
         }
         if (ev === "agents") { if (Array.isArray(p)) this.agents = p; return; }
@@ -701,8 +875,9 @@
           const from = (p && p.from) || (ev === "user" ? "user" : "");
           const text = (p && p.text) || "";
           if (from === "user" || ev === "user") {
-            if (text && text === this.lastUserText && Date.now() - this.lastUserAt < 2500) return;
-            this.pushMsg("user", text);
+            if (p?.agent && this.agent !== "—" && p.agent !== this.agent) return;
+            if ((text || p?.has_image) && text === this.lastUserText && !!p?.has_image === !!this.lastUserHasImage && Date.now() - this.lastUserAt < 2500) return;
+            this.pushMsg("user", text, !!p?.has_image);
           } else if (from) {
             this.pushActivity("recv_from " + from + ": " + text);
           }
@@ -726,7 +901,7 @@
           if (kind === "send_to") return;
           const id = (p && p.id) || "";
           const tool = (p && p.name) || "";
-          this.pushActivity(("tool " + kind + " " + tool + " " + id).trim());
+          this.pushActivity(("tool " + kind + " " + tool + " " + id).trim(), kind === "bash" ? { jobId: id } : {});
           return;
         }
         if (ev === "run.done") {
@@ -762,14 +937,159 @@
         return Number.isFinite(start) && Number.isFinite(end) && end >= start ? end - start : null;
       },
 
-      pushActivity(text) {
-        this.activities.push({ key: "n" + (++this.seq), text, live: true, at: new Date().toISOString() });
+      openToolDetail(entry, anchor) {
+        const isTool = entry.kind === "tool_call" || entry.kind === "tool_result" || entry.jobId;
+        if (!isTool) return;
+        this.keepToolOpen();
+        if (this.toolPopup?.key === entry.key) return;
+        const rect = anchor.getBoundingClientRect();
+        const width = Math.min(560, window.innerWidth - 16);
+        const maxHeight = Math.min(640, Math.floor(window.innerHeight * 0.82));
+        const left = Math.max(8, Math.min(rect.left - width - 8, window.innerWidth - width - 8));
+        const top = Math.max(8, Math.min(rect.top, window.innerHeight - maxHeight - 8));
+        this.toolPopup = {
+          key: entry.key, seq: entry.seq || 0, jobId: entry.jobId || "", title: entry.title || entry.text,
+          style: { width: width + "px", maxHeight: maxHeight + "px", left: left + "px", top: top + "px" },
+          detail: null, summary: [], loading: false, error: "", raw: false,
+        };
+        this.loadToolDetail(this.toolPopup);
       },
 
-      pushMsg(role, text) {
+      async loadToolDetail(popup) {
+        if (!popup || popup.loading) return;
+        popup.loading = true;
+        popup.error = "";
+        try {
+          popup.detail = await this.request("tool_detail", { seq: popup.seq, job_id: popup.jobId });
+          popup.summary = this.toolSummary(popup.detail);
+        } catch (e) {
+          popup.error = popup.seq ? String(e.message || e) : "详情尚未写入历史，可稍后刷新。";
+          popup.summary = [];
+        } finally {
+          popup.loading = false;
+        }
+      },
+
+      keepToolOpen() {
+        if (this.toolCloseTimer !== null) clearTimeout(this.toolCloseTimer);
+        this.toolCloseTimer = null;
+      },
+
+      scheduleToolClose() {
+        this.keepToolOpen();
+        this.toolCloseTimer = setTimeout(() => this.closeToolDetail(), 300);
+      },
+
+      closeToolDetail() {
+        this.keepToolOpen();
+        this.toolPopup = null;
+      },
+
+      asObject(value) {
+        if (value == null) return null;
+        if (typeof value === "object") return value;
+        if (typeof value === "string") {
+          try { return JSON.parse(value); } catch { return null; }
+        }
+        return null;
+      },
+
+      toolDetailTitle(detail) {
+        const input = this.asObject(detail && detail.input) || {};
+        const result = this.asObject(detail && detail.result) || {};
+        const completion = this.asObject(detail && detail.completion) || {};
+        return input.name || result.name || completion.name || "";
+      },
+
+      formatToolStatus(status) {
+        if (status === "stopped") return "已结束";
+        if (status === "running") return "运行中";
+        if (status === "pending") return "排队中";
+        return status == null ? "" : String(status);
+      },
+
+      toolSummary(detail) {
+        if (!detail) return [];
+        const input = this.asObject(detail.input) || {};
+        const result = this.asObject(detail.result) || {};
+        const completion = this.asObject(detail.completion) || {};
+        const job = detail.job || {};
+        const pick = (...vals) => {
+          for (const v of vals) if (v !== undefined && v !== null && v !== "") return v;
+          return undefined;
+        };
+        const status = pick(completion.status, result.status);
+        const exitCode = pick(completion.exit_code, result.exit_code);
+        const duration = pick(completion.duration_ms, result.duration_ms, this.jobDuration(job));
+        const jobId = pick(completion.job_id, result.job_id, job.job_id, job.JobID);
+        const error = pick(completion.error, result.error, job.error, job.Error);
+        const mode = result.sync ? "同步" : (result.async || completion.type === "job_finished" ? "后台" : "");
+        const fields = [];
+        const pushField = (key, label, value, raw) => {
+          if (value === undefined || value === null || value === "") return;
+          fields.push({ key, label, value: String(value), raw });
+        };
+        pushField("status", "状态", this.formatToolStatus(status));
+        pushField("exit_code", "exit", exitCode == null ? undefined : String(exitCode), exitCode);
+        pushField("duration_ms", "耗时", Number.isFinite(duration) ? this.formatDuration(duration) : undefined);
+        pushField("mode", "模式", mode);
+        pushField("job_id", "job", jobId);
+        pushField("error", "错误", error);
+        if (result.truncated || job.truncated || job.Truncated) pushField("truncated", "截断", "是");
+        if (!fields.length && !Object.keys(input).length && !detail.result) {
+          pushField("pending", "状态", "结果尚未写入历史");
+        }
+        return fields;
+      },
+
+      // 格式化正文只放命令/输出；概要进 header，避免顶部占满屏。
+      toolParts(detail) {
+        if (!detail) return [];
+        const parts = [];
+        const input = this.asObject(detail.input) || {};
+        const result = this.asObject(detail.result) || {};
+        const completion = this.asObject(detail.completion) || {};
+        const job = detail.job || {};
+        const pick = (...vals) => {
+          for (const v of vals) if (v !== undefined && v !== null && v !== "") return v;
+          return undefined;
+        };
+
+        const command = typeof input.command === "string" ? input.command
+          : (typeof result.command === "string" ? result.command : "");
+        if (command) parts.push({ label: "命令", text: command });
+
+        const stdout = pick(job.stdout, job.Stdout, result.stdout);
+        const stderr = pick(job.stderr, job.Stderr, result.stderr);
+        if (stdout != null && String(stdout).length) parts.push({ label: "stdout", text: String(stdout) });
+        if (stderr != null && String(stderr).length) parts.push({ label: "stderr", text: String(stderr) });
+        if (completion.type === "job_finished" && !detail.job && result.stdout == null && result.stderr == null) {
+          const outBytes = completion.stdout_total;
+          const errBytes = completion.stderr_total;
+          if ((outBytes || errBytes) && stdout == null && stderr == null) {
+            const sizes = [];
+            if (outBytes != null) sizes.push("stdout " + outBytes + "B");
+            if (errBytes != null) sizes.push("stderr " + errBytes + "B");
+            parts.push({
+              label: "输出",
+              text: "任务已结束，但当前进程没有保留输出缓冲" + (sizes.length ? "（" + sizes.join(", ") + "）" : ""),
+            });
+          }
+        }
+        return parts;
+      },
+
+      pushActivity(text, extra) {
+        this.activities.push({
+          key: "n" + (++this.seq), text, title: text, live: true, at: new Date().toISOString(),
+          ...(extra || {}),
+        });
+      },
+
+      pushMsg(role, text, hasImage = false) {
         // live 是实时推送的过渡视图；下一次历史渲染以已提交 history 为准，
         // 清理 live 后按 seq 增量追加，保证同一条消息只渲染一次。
-        this.msgs.push({ key: "n" + (++this.seq), role, text: text || "", seq: 0, live: true, at: new Date().toISOString() });
+        this.msgs.push({ key: "n" + (++this.seq), role, text: text || "", hasImage, seq: 0, live: true, at: new Date().toISOString() });
         this.scrollBottom();
       },
 
@@ -811,23 +1131,74 @@
         this.runCommand(c.cmd);
       },
 
+      get activeSupportsImages() {
+        return !!this.agents.find((card) => card.id === this.agent)?.supports_images;
+      },
+
+      async pickImage(event) {
+        const file = event.target.files?.[0];
+        event.target.value = "";
+        return this.attachImage(file);
+      },
+
+      pasteImage(event) {
+        if (!this.activeSupportsImages || this.sending || this.loadingImage) return;
+        const clipboard = event.clipboardData;
+        const files = Array.from(clipboard?.items || [])
+          .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+          .map((item) => item.getAsFile()).filter(Boolean);
+        const images = files.length ? files : Array.from(clipboard?.files || []).filter((file) => file.type.startsWith("image/"));
+        const file = images.find((image) => ["image/png", "image/jpeg"].includes(image.type)) || images[0];
+        if (!file) return;
+        // Let the browser insert plain text normally when both are present.
+        if (!clipboard.getData("text/plain")) event.preventDefault();
+        return this.attachImage(file);
+      },
+
+      async attachImage(file) {
+        if (!file || !this.activeSupportsImages || this.loadingImage || this.sending) return;
+        if (!["image/png", "image/jpeg"].includes(file.type) || file.size > 2 * 1024 * 1024) {
+          this.toast("请选择不超过 2 MiB 的 PNG 或 JPEG 图片。", true);
+          return;
+        }
+        const agent = this.agent;
+        this.loadingImage = true;
+        try {
+          const data = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = () => reject(reader.error || new Error("无法读取图片"));
+            reader.readAsDataURL(file);
+          });
+          if (this.agent === agent && this.activeSupportsImages) this.imageDraft = { data, name: file.name || (file.type === "image/jpeg" ? "clipboard.jpg" : "clipboard.png") };
+        } catch (e) {
+          this.toast(String(e.message || e), true);
+        } finally {
+          this.loadingImage = false;
+        }
+      },
+
       async send() {
         const text = this.input.trim();
-        if (!text || this.sending || this.conn !== "connected") return;
-        if (text.startsWith("/")) {
+        const image = this.imageDraft;
+        if ((!text && !image) || this.loadingImage || this.sending || this.conn !== "connected") return;
+        if (image && !this.activeSupportsImages) { this.toast("当前 Agent 不支持图片。", true); return; }
+        if (!image && text.startsWith("/")) {
           await this.runCommand(text);
           this.input = "";
           return;
         }
         this.input = "";
         this.lastUserText = text;
+        this.lastUserHasImage = !!image;
         this.lastUserAt = Date.now();
-        this.pushMsg("user", text);
+        this.pushMsg("user", text, !!image);
         const optimisticKey = "n" + this.seq;
         // Lock only while waiting for the send acknowledgement, not run.done.
         this.sending = true;
         try {
-          await this.request("send", { text });
+          await this.request("send", image ? { text, image: image.data, agent_id: this.agent } : { text });
+          if (image && this.imageDraft === image) this.imageDraft = null;
         } catch (e) {
           this.msgs = this.msgs.filter((m) => m.key !== optimisticKey);
           if (!this.input) this.input = text;
@@ -856,7 +1227,6 @@
               return;
             }
             case "/status": return this.request("status").then((s) => this.applyStatus(s));
-            case "/llms": return this.request("llms").then((l) => { if (Array.isArray(l)) this.llms = l; });
             case "/agents": return this.request("agents").then((a) => { if (Array.isArray(a)) this.agents = a; });
             case "/jobs": return this.request("jobs").then((j) => { if (Array.isArray(j)) this.jobs = j; });
             case "/snapshot": return this.reload();
@@ -879,8 +1249,7 @@
               }
               if (fields.length !== 2) throw new Error("usage: /use <agent_id>");
               return this.request("use", { agent_id: fields[1] }).then((s) => {
-                this.toast("use ok");
-                if (s && s.active_agent) { this.agent = s.active_agent; this.llm = s.llm_id; }
+                if (s && s.active_agent) this.applySession(s);
                 this.reload();
               });
             }
@@ -908,10 +1277,9 @@
 
       // ---------------- 侧栏交互 ----------------
       async useAgent(a) {
-        if (a.active) return;
+        if (a.id === this.agent) return;
         try {
           await this.request("use", { agent_id: a.id });
-          this.toast("use ok");
           await this.reload();
         } catch (e) {
           this.toast(String(e.message || e), true);
@@ -950,7 +1318,6 @@
         try {
           await this.request("use", { agent_id: this.useAgentId });
           this.modal = null;
-          this.toast("use ok");
           await this.reload();
         } catch (e) {
           this.modalErr = String(e.message || e);

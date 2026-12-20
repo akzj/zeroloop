@@ -39,9 +39,10 @@ type SendToResult struct {
 // RecvFromEvent is the inbound message protocol.
 // from="user" is a human message; from=<agent_id> is a peer send_to.
 type RecvFromEvent struct {
-	Type string `json:"type"` // recv_from
-	From string `json:"from"` // user | agent_id
-	Text string `json:"text"`
+	Image string `json:"image,omitempty"`
+	Type  string `json:"type"` // recv_from
+	From  string `json:"from"` // user | agent_id
+	Text  string `json:"text"`
 }
 
 // AgentMessageEvent is the legacy peer-message shape; prefer RecvFromEvent.
@@ -61,7 +62,7 @@ func MarshalRecvFrom(from, text string) json.RawMessage {
 // plain JSON strings (treated as from=user) and agent_message events.
 func ParseRecvFrom(payload json.RawMessage) (RecvFromEvent, bool) {
 	var ev RecvFromEvent
-	if json.Unmarshal(payload, &ev) == nil && ev.Type == RecvFromType && ev.From != "" && ev.Text != "" {
+	if json.Unmarshal(payload, &ev) == nil && ev.Type == RecvFromType && ev.From != "" && (ev.Text != "" || ev.Image != "") {
 		return ev, true
 	}
 	var legacy AgentMessageEvent

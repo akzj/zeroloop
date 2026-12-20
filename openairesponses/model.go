@@ -141,6 +141,22 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 	if response.Status != "completed" || response.ID == "" {
 		return output, fmt.Errorf("Responses API returned status %q for response %q: %s", response.Status, response.ID, response.Error.Message)
 	}
+	usage := response.Usage
+	if usage.InputTokens > 0 || usage.OutputTokens > 0 || usage.TotalTokens > 0 || usage.JSON.InputTokens.Valid() {
+		output.Usage = &modelcontext.Usage{Model: string(response.Model), InputTokens: usage.InputTokens, OutputTokens: usage.OutputTokens, TotalTokens: usage.TotalTokens}
+		if output.Usage.Model == "" {
+			output.Usage.Model = m.options.Model
+		}
+		if output.Usage.TotalTokens == 0 {
+			output.Usage.TotalTokens = usage.InputTokens + usage.OutputTokens
+		}
+		if d := usage.InputTokensDetails; d.JSON.CachedTokens.Valid() || d.CachedTokens > 0 {
+			output.Usage.CachedTokens = &d.CachedTokens
+		}
+		if d := usage.OutputTokensDetails; d.JSON.ReasoningTokens.Valid() || d.ReasoningTokens > 0 {
+			output.Usage.ReasoningTokens = &d.ReasoningTokens
+		}
+	}
 	next := continuation{ReceiptSent: state.ReceiptSent}
 	if remote {
 		next.ResponseID = response.ID
@@ -257,6 +273,13 @@ func (m *Model) inputs(messages []protocol.Message, state *continuation) (respon
 	for _, message := range messages {
 		switch message.Kind {
 		case protocol.UserMessage, protocol.ExternalEvent:
+			if url, text := modelcontext.ImageInput(message.Payload); message.Kind == protocol.UserMessage && url != "" {
+				items = append(items, responses.ResponseInputItemParamOfMessage(responses.ResponseInputMessageContentListParam{
+					responses.ResponseInputContentParamOfInputText(string(text)),
+					{OfInputImage: &responses.ResponseInputImageParam{ImageURL: openai.String(url), Detail: "auto"}},
+				}, responses.EasyInputMessageRoleUser))
+				continue
+			}
 			var text string
 			if json.Unmarshal(message.Payload, &text) != nil {
 				text = string(message.Payload)

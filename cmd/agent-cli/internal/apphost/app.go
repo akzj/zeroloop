@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -229,7 +230,7 @@ func (a *App) EnsureAgent(ctx context.Context, agentID, llmID string) error {
 	}
 	a.Meta.Agents[agentID] = SessionAgentMeta{LLMID: llmID}
 	a.mu.Unlock()
-	a.Bus.Publish("agents", a.AgentsView())
+	a.Bus.Publish("agents", a.AgentCards(ctx))
 	return nil
 }
 
@@ -336,7 +337,20 @@ func (a *App) AgentStatus(ctx context.Context, ref zeroloop.AgentRef) (map[strin
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"agent": ref.AgentID, "llm": a.agentLLMID(string(ref.AgentID)), "status": status}, nil
+	id := a.agentLLMID(string(ref.AgentID))
+	return map[string]any{"agent": ref.AgentID, "llm": id, "status": status, "context_window_tokens": a.contextWindow(id)}, nil
+}
+
+func (a *App) contextWindow(id string) int64 {
+	llm, err := a.Settings.LLM(id)
+	if err != nil {
+		return 0
+	}
+	// A command-line model override can select a different context window.
+	if id == a.DefaultLLMID && a.ModelOverride != "" && a.ModelOverride != llm.Model {
+		return 0
+	}
+	return llm.ContextWindowTokens
 }
 
 func (a *App) agentLLMID(agentID string) string {
@@ -357,6 +371,35 @@ func (a *App) AgentsView() []map[string]any {
 	return out
 }
 
+// AgentCard is the Web UI's per-agent status snapshot.
+type AgentCard struct {
+	ID             string           `json:"id"`
+	LLMID          string           `json:"llm_id"`
+	Status         *zeroloop.Status `json:"status,omitempty"`
+	SupportsImages bool             `json:"supports_images,omitempty"`
+	ContextWindow  int64            `json:"context_window_tokens,omitempty"`
+}
+
+func (a *App) AgentCards(ctx context.Context) []AgentCard {
+	a.mu.Lock()
+	cards := make([]AgentCard, 0, len(a.Meta.Agents))
+	for id, meta := range a.Meta.Agents {
+		cards = append(cards, AgentCard{ID: id, LLMID: meta.LLMID})
+	}
+	a.mu.Unlock()
+	sort.Slice(cards, func(i, j int) bool { return cards[i].ID < cards[j].ID })
+	for i := range cards {
+		card := &cards[i]
+		card.ContextWindow = a.contextWindow(card.LLMID)
+		card.SupportsImages = a.supportsImages(card.LLMID)
+		ref := zeroloop.AgentRef{WorkspaceID: a.Workspace, AgentID: zeroloop.AgentID(card.ID)}
+		if status, err := a.Engine.Status(ctx, ref); err == nil {
+			card.Status = &status
+		}
+	}
+	return cards
+}
+
 func (a *App) SessionView() map[string]any {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -367,15 +410,16 @@ func (a *App) SessionView() map[string]any {
 }
 
 func (a *App) Snapshot(ctx context.Context) (map[string]any, error) {
-	status, err := a.Engine.Status(ctx, a.Active())
+	ref := a.Active()
+	status, err := a.AgentStatus(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
-	record, err := a.Store.Load(ctx, a.Active())
+	record, err := a.Store.Load(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
-	items, err := a.HistoryView(ctx)
+	items, err := a.HistoryViewFor(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
@@ -384,8 +428,8 @@ func (a *App) Snapshot(ctx context.Context) (map[string]any, error) {
 		exchange = record.Checkpoint.LastExchange
 	}
 	return map[string]any{
-		"session":       a.SessionView(),
-		"agents":        a.AgentsView(),
+		"session":       map[string]any{"active_agent": ref.AgentID, "llm_id": status["llm"]},
+		"agents":        a.AgentCards(ctx),
 		"llms":          a.Settings.Summaries(),
 		"jobs":          a.Host.ListJobs(),
 		"status":        status,

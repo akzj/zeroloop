@@ -257,7 +257,7 @@ func (e *engine) Status(ctx context.Context, ref AgentRef) (Status, error) {
 	}
 	return Status{
 		State: checkpoint.State, Revision: record.Revision, Pending: len(pending),
-		ResumeRequested: checkpoint.ResumeRequested, Failure: failure,
+		ResumeRequested: checkpoint.ResumeRequested, Failure: failure, ContextUsage: checkpoint.ContextUsage,
 	}, nil
 }
 

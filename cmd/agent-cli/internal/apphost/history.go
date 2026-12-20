@@ -18,6 +18,7 @@ import (
 // recv_from(from=user) and send_to(to=user) become the human-facing column;
 // other tools and peer traffic are activity lines.
 type HistoryItem struct {
+	HasImage   bool      `json:"has_image,omitempty"`
 	At         time.Time `json:"at,omitzero"`
 	DurationMS *int64    `json:"duration_ms,omitempty"`
 	Seq        uint64    `json:"seq"`
@@ -26,6 +27,9 @@ type HistoryItem struct {
 	Text       string    `json:"text"`
 	Tool       string    `json:"tool,omitempty"`
 	CallID     string    `json:"call_id,omitempty"`
+	JobID      string    `json:"job_id,omitempty"`
+	Status     string    `json:"status,omitempty"`
+	ExitCode   *int      `json:"exit_code,omitempty"`
 	Sync       bool      `json:"sync,omitempty"`
 	From       string    `json:"from,omitempty"`
 	To         string    `json:"to,omitempty"`
@@ -85,6 +89,7 @@ func historyItemFromEntry(entry history.Entry) (HistoryItem, bool) {
 		if ev, ok := agentcli.ParseRecvFrom(entry.Payload); ok {
 			item.From = ev.From
 			item.Text = ev.Text
+			item.HasImage = ev.Image != ""
 			if ev.From == agentcli.UserID {
 				item.Role = "user"
 			} else {
@@ -99,6 +104,7 @@ func historyItemFromEntry(entry history.Entry) (HistoryItem, bool) {
 			var finished agentcli.JobFinishedEvent
 			if json.Unmarshal(entry.Payload, &finished) == nil && finished.Type == "job_finished" {
 				item.DurationMS = finished.DurationMS
+				item.JobID = finished.JobID
 			}
 			return item, true
 		}
@@ -127,7 +133,12 @@ func historyItemFromEntry(entry history.Entry) (HistoryItem, bool) {
 			}
 		}
 		item.Role = "tool"
-		item.Text = fmt.Sprintf("call %s %s", name, entry.CallID)
+		item.Status = "started"
+		item.Text = name
+		var bashReq agentcli.BashRequest
+		if name == agentcli.BashTool && json.Unmarshal(entry.Payload, &bashReq) == nil && bashReq.Name != "" {
+			item.Text = bashReq.Name
+		}
 		return item, true
 	case zeroloop.ToolResult:
 		var delivered agentcli.SendToResult
@@ -142,12 +153,12 @@ func historyItemFromEntry(entry history.Entry) (HistoryItem, bool) {
 			item.Sync = true
 			item.DurationMS = bash.DurationMS
 			item.Tool = agentcli.BashTool
-			item.Text = fmt.Sprintf("%s · %s", bash.Name, bash.JobID)
-			if bash.ExitCode != nil {
-				item.Text += fmt.Sprintf(" · exit=%d", *bash.ExitCode)
-			}
+			item.JobID = bash.JobID
+			item.ExitCode = bash.ExitCode
+			item.Status = "同步完成"
+			item.Text = bash.Name
 			if bash.Error != "" {
-				item.Text += " · " + truncate(bash.Error, 160)
+				item.Text = strings.TrimSpace(bash.Name + " · " + truncate(bash.Error, 160))
 			}
 		}
 		return item, true

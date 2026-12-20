@@ -17,10 +17,12 @@ const (
 )
 
 type Endpoint struct {
-	Model              string `yaml:"model"`
-	BaseURL            string `yaml:"base_url"`
-	APIKeyEnv          string `yaml:"api_key_env"`
-	BackgroundReceipts bool   `yaml:"background_receipts"`
+	SupportsImages      bool   `yaml:"supports_images"`
+	ContextWindowTokens int64  `yaml:"context_window_tokens"`
+	Model               string `yaml:"model"`
+	BaseURL             string `yaml:"base_url"`
+	APIKeyEnv           string `yaml:"api_key_env"`
+	BackgroundReceipts  bool   `yaml:"background_receipts"`
 }
 
 type Responses struct {
@@ -35,6 +37,8 @@ type Chat struct {
 
 // LLM is a named model endpoint the CLI can assign to agents.
 type LLM struct {
+	SupportsImages       bool   `yaml:"supports_images"`
+	ContextWindowTokens  int64  `yaml:"context_window_tokens"`
 	ID                   string `yaml:"id"`
 	Provider             string `yaml:"provider"`
 	Model                string `yaml:"model"`
@@ -124,7 +128,7 @@ func (c *Config) normalize() error {
 			return fmt.Errorf("llms[%d].provider must be %q or %q", i, ProviderResponses, ProviderChat)
 		}
 		if err := validateEndpoint("llms."+llm.ID, Endpoint{
-			Model: llm.Model, BaseURL: llm.BaseURL, APIKeyEnv: llm.APIKeyEnv,
+			Model: llm.Model, BaseURL: llm.BaseURL, APIKeyEnv: llm.APIKeyEnv, ContextWindowTokens: llm.ContextWindowTokens, SupportsImages: llm.SupportsImages,
 		}); err != nil {
 			return err
 		}
@@ -138,6 +142,9 @@ func (c *Config) normalize() error {
 }
 
 func validateEndpoint(section string, endpoint Endpoint) error {
+	if endpoint.ContextWindowTokens < 0 {
+		return fmt.Errorf("%s.context_window_tokens must be nonnegative", section)
+	}
 	if base := endpoint.BaseURL; base != "" {
 		parsed, err := url.Parse(base)
 		if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" ||
@@ -160,7 +167,7 @@ func (c Config) ActiveEndpoint() Endpoint {
 		return c.Responses.Endpoint
 	}
 	return Endpoint{
-		Model: llm.Model, BaseURL: llm.BaseURL, APIKeyEnv: llm.APIKeyEnv,
+		Model: llm.Model, BaseURL: llm.BaseURL, APIKeyEnv: llm.APIKeyEnv, ContextWindowTokens: llm.ContextWindowTokens, SupportsImages: llm.SupportsImages,
 		BackgroundReceipts: llm.BackgroundReceipts,
 	}
 }
@@ -175,12 +182,12 @@ func (c Config) Profiles() []LLM {
 	}
 	return []LLM{
 		{
-			ID: ProviderResponses, Provider: ProviderResponses,
+			ID: ProviderResponses, Provider: ProviderResponses, ContextWindowTokens: c.Responses.ContextWindowTokens, SupportsImages: c.Responses.SupportsImages,
 			Model: c.Responses.Model, BaseURL: c.Responses.BaseURL, APIKeyEnv: c.Responses.APIKeyEnv,
 			BackgroundReceipts: c.Responses.BackgroundReceipts, RemoteStoreResponses: c.Responses.RemoteStoreResponses,
 		},
 		{
-			ID: ProviderChat, Provider: ProviderChat,
+			ID: ProviderChat, Provider: ProviderChat, ContextWindowTokens: c.Chat.ContextWindowTokens, SupportsImages: c.Chat.SupportsImages,
 			Model: c.Chat.Model, BaseURL: c.Chat.BaseURL, APIKeyEnv: c.Chat.APIKeyEnv,
 			BackgroundReceipts: c.Chat.BackgroundReceipts,
 		},

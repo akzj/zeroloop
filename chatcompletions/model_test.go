@@ -112,7 +112,7 @@ func TestChatReplaysHistoryWithoutRemoteState(t *testing.T) {
 
 func TestChatDecodesToolCallAndWait(t *testing.T) {
 	client := stubClient(func(openai.ChatCompletionNewParams) (*openai.ChatCompletion, error) {
-		raw := `{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"w1","type":"function","function":{"name":"wait","arguments":"{}"}}]}}]}`
+		raw := `{"usage":{"prompt_tokens":1200,"completion_tokens":20,"total_tokens":1220,"prompt_cache_hit_tokens":512},"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"w1","type":"function","function":{"name":"wait","arguments":"{}"}}]}}]}`
 		var completion openai.ChatCompletion
 		if err := json.Unmarshal([]byte(raw), &completion); err != nil {
 			t.Fatal(err)
@@ -133,6 +133,10 @@ func TestChatDecodesToolCallAndWait(t *testing.T) {
 	if len(output.Messages) != 1 || output.Messages[0].Kind != zeroloop.Wait || output.Messages[0].CallID != "w1" {
 		t.Fatalf("unexpected output: %+v", output)
 	}
+	if u := output.Usage; u == nil || u.TotalTokens != 1220 || u.CachedTokens == nil || *u.CachedTokens != 512 {
+		t.Fatalf("usage = %+v", u)
+	}
+
 	if len(output.Exchange.Request) == 0 || len(output.Exchange.Response) == 0 {
 		t.Fatalf("expected exchange payloads, got %+v", output.Exchange)
 	}

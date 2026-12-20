@@ -92,7 +92,7 @@ func TestHistoryMarksOnlySynchronousBashResult(t *testing.T) {
 		if !ok || item.CallID != "c1" || item.Sync != test.sync {
 			t.Fatalf("projection: %+v ok=%v", item, ok)
 		}
-		if test.sync && (item.Tool != agentcli.BashTool || item.Text != "quick · job_sync · exit=0") {
+		if test.sync && (item.Tool != agentcli.BashTool || item.Text != "quick" || item.JobID != "job_sync" || item.Status != "同步完成" || item.ExitCode == nil || *item.ExitCode != 0) {
 			t.Fatalf("sync result: %+v", item)
 		}
 	}

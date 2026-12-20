@@ -48,12 +48,24 @@ type Exchange struct {
 	Response json.RawMessage
 }
 
+// Usage is provider-reported token usage for one model response. Cached input
+// and reasoning are subsets, not additional context tokens.
+type Usage struct {
+	Model           string `json:"model,omitempty"`
+	InputTokens     int64  `json:"input_tokens"`
+	OutputTokens    int64  `json:"output_tokens"`
+	TotalTokens     int64  `json:"total_tokens"`
+	CachedTokens    *int64 `json:"cached_tokens,omitempty"`
+	ReasoningTokens *int64 `json:"reasoning_tokens,omitempty"`
+}
+
 // Output contains one completed response. If Wait is present it must be last.
 // ModelState replaces the previous adapter state in the same commit as the new history.
 type Output struct {
 	Messages   []protocol.Message
 	ModelState json.RawMessage
 	Exchange   Exchange
+	Usage      *Usage
 }
 
 // Model generates a complete response without dispatching tools itself.

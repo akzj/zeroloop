@@ -16,11 +16,13 @@ llms:
   - id: gpt
     provider: responses
     model: gpt-test
+    context_window_tokens: 128000
     base_url: https://api.openai.com/v1
     api_key_env: OPENAI_API_KEY
   - id: deepseek
     provider: chat
     model: deepseek-chat
+    context_window_tokens: 64000
     base_url: https://api.deepseek.com
     api_key_env: DEEPSEEK_API_KEY
 `
@@ -35,6 +37,12 @@ llms:
 	}
 	if config.ResolveDefaultLLMID() != "deepseek" {
 		t.Fatalf("default = %q", config.ResolveDefaultLLMID())
+	}
+	for id, want := range map[string]int64{"gpt": 128000, "deepseek": 64000} {
+		profile, err := config.LLM(id)
+		if err != nil || profile.ContextWindowTokens != want {
+			t.Fatalf("%s: limit=%d, err=%v", id, profile.ContextWindowTokens, err)
+		}
 	}
 	summaries := config.Summaries()
 	if len(summaries) != 2 {
@@ -57,6 +65,7 @@ func TestLegacyProfiles(t *testing.T) {
 	raw := `
 provider: chat
 chat:
+  context_window_tokens: 64000
   model: deepseek-chat
   api_key_env: DEEPSEEK_API_KEY
 responses:
@@ -73,7 +82,23 @@ responses:
 	if config.ResolveDefaultLLMID() != "chat" {
 		t.Fatalf("default = %q", config.ResolveDefaultLLMID())
 	}
+	if got := config.ActiveEndpoint().ContextWindowTokens; got != 64000 {
+		t.Fatalf("legacy context window = %d", got)
+	}
+
 	if len(config.Profiles()) != 2 {
 		t.Fatalf("profiles = %+v", config.Profiles())
+	}
+}
+
+func TestRejectsNegativeContextWindow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	for _, raw := range []string{"chat:\n  context_window_tokens: -1\n", "llms:\n  - id: test\n    context_window_tokens: -1\n"} {
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cliconfig.Read(path); err == nil {
+			t.Fatalf("accepted negative window for %s", raw)
+		}
 	}
 }

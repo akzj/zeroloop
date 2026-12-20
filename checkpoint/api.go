@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 
 	"github.com/akzj/zeroloop/history"
+	"github.com/akzj/zeroloop/modelcontext"
 	"github.com/akzj/zeroloop/protocol"
 )
 
@@ -24,7 +25,8 @@ type Status struct {
 	Pending         int
 	ResumeRequested bool
 	// Failure describes the last run failure. It is cleared on explicit resume.
-	Failure string
+	Failure      string
+	ContextUsage *modelcontext.Usage `json:"context_usage,omitempty"`
 }
 
 // Delivery.ID is stable across retries and unique within an agent.
@@ -40,12 +42,13 @@ type ModelExchange struct {
 }
 
 type Checkpoint struct {
-	State           State             `json:"state"`
-	ResumeRequested bool              `json:"resume_requested,omitempty"`
-	Failure         string            `json:"failure,omitempty"`
-	HistoryThrough  history.Seq       `json:"history_through,omitempty"`
-	ConsumedThrough protocol.EventSeq `json:"consumed_through,omitempty"`
-	ModelState      json.RawMessage   `json:"model_state,omitempty"`
+	State           State               `json:"state"`
+	ResumeRequested bool                `json:"resume_requested,omitempty"`
+	Failure         string              `json:"failure,omitempty"`
+	HistoryThrough  history.Seq         `json:"history_through,omitempty"`
+	ConsumedThrough protocol.EventSeq   `json:"consumed_through,omitempty"`
+	ModelState      json.RawMessage     `json:"model_state,omitempty"`
+	ContextUsage    *modelcontext.Usage `json:"context_usage,omitempty"`
 	// LastExchange is the most recent provider payload pair. It is overwritten
 	// each model call and is not required for recovery.
 	LastExchange *ModelExchange `json:"last_exchange,omitempty"`

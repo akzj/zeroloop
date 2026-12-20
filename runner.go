@@ -172,6 +172,7 @@ func (e *engine) accept(ctx context.Context, ref AgentRef, a *agent, output Mode
 		return false, fmt.Errorf("%w: invalid model state JSON", ErrModelProtocol)
 	}
 	next.ModelState = output.ModelState
+	next.ContextUsage = output.Usage
 	next.LastExchange = modelExchange(output.Exchange)
 	if err := validateModelOutput(output.Messages); err != nil {
 		return false, err

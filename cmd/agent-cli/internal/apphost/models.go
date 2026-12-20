@@ -21,17 +21,27 @@ job_id with async=true while the job keeps running. Use list_jobs to see job_id,
 name, and status. Use read_job with job_id (and optional stdout/stderr offset and
 size) to inspect output while a job is running or after it stops. When an async
 job stops, you receive a job_finished external event with exit metadata; read_job
-still has the buffered stdout/stderr. Inbound messages use the recv_from protocol
-({"type":"recv_from","from":"user"|"<agent_id>","text":"..."}): from="user" is the
-human, from=<agent_id> is another agent. Reply with send_to(to="user"|<agent_id>,
-text). The human only sees send_to(to="user"); plain assistant text is not a
-user-facing channel. After sending an answer or starting jobs, continue if you
-have more work. When you have no work until the next event, call wait last. You
-may send tool calls before wait, but never call wait before other tool calls.
-Never claim a command succeeded until you see a sync result, job_finished, or
-read_job status stopped with a successful exit.`
+still has the buffered stdout/stderr.
 
-const Continuation = "Continue the current agent run. If you have no remaining action before a new event, call wait last."
+Messaging: inbound events use recv_from
+({"type":"recv_from","from":"user"|"<agent_id>","text":"..."}). Outbound messaging
+has exactly one channel: the send_to tool. Call send_to(to="user", text=...) for
+every reply the human must see (answers, status, questions, errors). Call
+send_to(to=<agent_id>, text=...) to message another agent. Plain assistant/model
+text is never delivered to the user or to other agents — if you do not call
+send_to, nobody receives your words. Do not rely on free-form assistant text as a
+substitute for send_to.
+
+After send_to or starting jobs, continue if you have more work. When you have no
+work until the next event, call wait last. You may send tool calls before wait,
+but never call wait before other tool calls. Never claim a command succeeded
+until you see a sync result, job_finished, or read_job status stopped with a
+successful exit.`
+
+const Continuation = "Continue the current agent run. Reminder: send_to is the only outbound message channel; plain assistant text is not delivered to the user. If you have no remaining action before a new event, call wait last."
+
+// SendToToolDesc is the shared tool description for chat and responses adapters.
+const SendToToolDesc = `ONLY outbound message channel. Deliver text with send_to; plain assistant text is never sent to the user or peers. to="user" reaches the human (CLI/WebUI); to=<agent_id> reaches that agent. Put every user-visible answer, status, question, or error in send_to(to="user", text=...).`
 
 type ClientFactories struct {
 	Responses func(cliconfig.Responses) (openairesponses.Client, error)
@@ -71,9 +81,9 @@ func toolSchemas() (bash, listJobs, readJob, sendTo, wait map[string]any) {
 		"properties": map[string]any{
 			"to": map[string]any{
 				"type":        "string",
-				"description": `Recipient: "user" for the human, or another agent's id.`,
+				"description": `Required recipient id. "user" = human (only way the human sees your words). Otherwise an existing agent_id.`,
 			},
-			"text": map[string]any{"type": "string", "description": "Message body to deliver."},
+			"text": map[string]any{"type": "string", "description": "Message body. This is what the recipient actually receives."},
 		},
 	}
 	wait = map[string]any{
@@ -111,7 +121,7 @@ func NewModelFromLLM(llm cliconfig.LLM, modelOverride string, clients ClientFact
 				{Name: agentcli.BashTool, Description: "Run a named Bash command. Returns the result if it finishes quickly; otherwise returns job_id and continues asynchronously.", Async: true, Parameters: bashTool},
 				{Name: agentcli.ListJobsTool, Description: "List jobs with job_id, name, and status.", Parameters: listJobsTool},
 				{Name: agentcli.ReadJobTool, Description: "Read one job's status and a stdout/stderr window. Always pass stdout/stderr offset and size (0 size means through the end).", Parameters: readJobTool},
-				{Name: agentcli.SendToTool, Description: `Send a message to the human (to="user") or another agent (to=<agent_id>).`, Parameters: sendToTool},
+				{Name: agentcli.SendToTool, Description: SendToToolDesc, Parameters: sendToTool},
 				{Name: "wait", Description: "Yield until the next external event. Call last in the response.", Parameters: waitParams},
 			},
 		})
@@ -137,7 +147,7 @@ func NewModelFromLLM(llm cliconfig.LLM, modelOverride string, clients ClientFact
 				{Name: agentcli.BashTool, Description: "Run a named Bash command. Returns the result if it finishes quickly; otherwise returns job_id and continues asynchronously.", Async: true, Parameters: bashTool},
 				{Name: agentcli.ListJobsTool, Description: "List jobs with job_id, name, and status.", Parameters: listJobsTool},
 				{Name: agentcli.ReadJobTool, Description: "Read one job's status and a stdout/stderr window. Always pass stdout/stderr offset and size (0 size means through the end).", Parameters: readJobTool},
-				{Name: agentcli.SendToTool, Description: `Send a message to the human (to="user") or another agent (to=<agent_id>).`, Parameters: sendToTool},
+				{Name: agentcli.SendToTool, Description: SendToToolDesc, Parameters: sendToTool},
 				{Name: "wait", Description: "Yield until the next external event. Call last in the response.", Parameters: waitParams},
 			},
 		})

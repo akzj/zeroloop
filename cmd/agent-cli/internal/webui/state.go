@@ -44,6 +44,9 @@ func (s *Server) watchState(ctx context.Context) {
 					s.broadcast(notifyMsg("status", payload))
 				}
 			}
+			if payload, ok := feed.changed("agents", s.App.AgentCards(ctx)); ok {
+				s.broadcast(notifyMsg("agents", payload))
+			}
 			if payload, ok := feed.changed("jobs", s.App.Host.ListJobs()); ok {
 				s.broadcast(notifyMsg("jobs", payload))
 			}

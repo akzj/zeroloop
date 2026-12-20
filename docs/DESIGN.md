@@ -228,7 +228,7 @@ Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、�
 
 - 宿主声明异步 `run_bash`，参数为 JSON 对象 `{"name":"...","command":"..."}`。`name` 是给用户看的短标签（例如 `read-config`、`start-server`）。命令立即启动；在 `-bash-sync-wait`（默认 3s）内结束则直接以 ToolResult 返回 stdout/stderr/exit（`sync=true`），否则先回传 `job_id`（`async=true`，状态 `running`），结束后再投递 `job_finished` 外部事件。完整输出仍可用 `read_job` 按 offset/size 读取。
 - 同步工具 `list_jobs` / `read_job` 查询内存中的任务表。交互命令 `/jobs`、`/job <id> [stdout_offset] [stdout_size]` 供用户直接查看。
-- 消息协议（对称）：出站 `send_to(to, text)`，入站 `recv_from(from, text)`。`user` 与 `<agent_id>` 共用同一 id 空间。人类输入以 `UserMessage` + `recv_from{from:"user"}` 入邮箱；`send_to(to=<agent_id>)` 向对方投递 `ExternalEvent` + `recv_from{from:<sender>}`。`send_to(to="user")` 写 CLI stdout / WebUI 人机面。History 是工具/事件 stream，不是 chat；WebUI 过滤 `recv_from(from=user)` 与 `send_to(to=user)` 做人机列，其它工具走 activity。裸 `AssistantMessage` 不是用户通道。
+- 消息协议（对称）：出站唯一通道是工具 `send_to(to, text)`，入站是 `recv_from(from, text)`。`user` 与 `<agent_id>` 共用同一 id 空间。人类输入以 `UserMessage` + `recv_from{from:"user"}` 入邮箱；`send_to(to=<agent_id>)` 向对方投递 `ExternalEvent` + `recv_from{from:<sender>}`。`send_to(to="user")` 写 CLI stdout / WebUI 人机面。裸 `AssistantMessage` / 模型自由文本**不会**发给用户或其它 agent。History 是工具/事件 stream；WebUI 过滤 `recv_from(from=user)` 与 `send_to(to=user)` 做人机列，其它工具走 activity。
 - `wait` 是普通工具。Responses 适配器可保存 response ID、已发送的会话位置和未回复的 wait ID；Chat 适配器始终从本地历史回放。只发文本或发出异步请求且没有新事件时，用宿主定义的续接指令发起下一次请求。
 - CLI 使用一个工作目录。退出后，已有 JSON 会话可以恢复。恢复时对仍没有结果的旧工具调用返回中断结果，避免自动重跑可能已有副作用的命令。Engine 的重放仍使用原交付 ID。进程内的 job 表不跨重启保留。
 
@@ -259,6 +259,7 @@ llms:
     base_url: https://api.openai.com/v1
     api_key_env: OPENAI_API_KEY
     remote_store_responses: false
+    # context_window_tokens: 128000 # 示例：换成所用端点的实际窗口上限
   - id: deepseek
     provider: chat
     model: deepseek-chat
@@ -280,3 +281,11 @@ llms:
 agent 与 LLM 绑定保存在工作目录 `.zeroloop/session.json`。Ctrl+C 结束 CLI，取消等待中的模型请求和 Bash 命令。使用同一 `-state` 文件重启可继续会话。
 
 Bash 以当前用户权限运行，`-dir` 设置工作目录。命令默认限时 30 秒，stdout、stderr 分别截取到 64 KiB。`run_bash` 默认最多同步等待 3 秒（`-bash-sync-wait`）：快命令直接出结果，慢命令才走 job_id。CLI 只把常用运行环境变量传给 Bash，API key 不会作为环境变量继承。
+
+### Web UI 上下文用量
+
+在所用的 `llms` 项（或旧式 `responses` / `chat` 配置段）中设置 `context_window_tokens` 为模型实际窗口大小。Web UI 的 Agents 列表为每个 agent 显示状态色和上下文环形指示器，指示器显示最近一次成功提交的模型调用的 `total_tokens / context_window_tokens`，悬浮可看输入、输出、缓存及推理 token，以及最近一次调用的缓存命中率（缓存命中 token ÷ 输入 token；缺少数据或输入为零时不计算）。未配置窗口时只显示已知用量，供应商未返回用量时显示未知。缓存和推理用量分别属于输入和输出，不叠加到总量。它不是实时 tokenizer 估算，不包含尚未提交的新输入，也不触发压缩。
+
+### 图片输入
+
+对确认支持视觉输入的 LLM 配置 `supports_images: true`（可写在对应 `llms` 项或旧式 `responses` / `chat` 段）。重启后，绑定该模型的 Agent 会显示图片标记，聊天区可从文件选择或向输入框粘贴一张 PNG/JPEG（最多 2 MiB），可单独发送或附在文字里。图片作为多模态输入发送给配置的模型，并保存在本地会话历史中；历史 UI 只显示附件标记。此开关声明端点能力，不会让仅支持文本的端点获得视觉能力。

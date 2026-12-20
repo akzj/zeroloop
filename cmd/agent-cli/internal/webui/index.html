@@ -6,190 +6,766 @@
 <title>zeroloop</title>
 <style>
   :root {
-    --bg: #12141a;
-    --panel: #1a1d26;
-    --line: #2a2f3a;
+    --bg: #0f1117;
+    --panel: #161a22;
+    --line: #2a3140;
     --text: #e8eaef;
     --muted: #8b93a7;
     --accent: #6ea8fe;
     --ok: #3dd68c;
     --warn: #f0b429;
     --err: #ff6b6b;
+    --user: #243044;
+    --bot: #1a1f2b;
     --mono: "IBM Plex Mono", "SF Mono", ui-monospace, monospace;
     --sans: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
   }
   * { box-sizing: border-box; }
   html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 var(--sans); }
-  body { display: grid; grid-template-rows: auto 1fr auto; min-height: 100%; }
+  body { display: grid; grid-template-rows: auto 1fr; min-height: 100%; }
   header {
-    display: flex; align-items: center; gap: 1rem; padding: .75rem 1rem;
-    border-bottom: 1px solid var(--line); background: linear-gradient(180deg, #1c2030, var(--bg));
+    display: flex; align-items: center; gap: .85rem; padding: .7rem 1rem;
+    border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #171c28, var(--bg));
   }
-  header h1 { margin: 0; font: 600 1.1rem/1 var(--sans); letter-spacing: .02em; }
-  header .meta { color: var(--muted); font-family: var(--mono); font-size: .8rem; }
-  #conn { font-family: var(--mono); font-size: .75rem; }
+  header h1 { margin: 0; font: 600 1.05rem/1 var(--sans); letter-spacing: .02em; }
+  .pill {
+    display: inline-flex; align-items: center; gap: .35rem;
+    font: .75rem/1 var(--mono); color: var(--muted);
+    background: #12161f; border: 1px solid var(--line); border-radius: 999px;
+    padding: .35rem .65rem;
+  }
+  .pill b { color: var(--text); font-weight: 600; }
+  .pill .dot { width: .45rem; height: .45rem; border-radius: 50%; background: var(--muted); }
+  .pill .dot.waiting { background: var(--ok); }
+  .pill .dot.running, .pill .dot.busy { background: var(--warn); }
+  .pill .dot.stopped, .pill .dot.failed { background: var(--err); }
+  #conn { margin-left: auto; font: .75rem var(--mono); }
   #conn.ok { color: var(--ok); }
   #conn.bad { color: var(--err); }
-  main {
-    display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(280px, .9fr);
-    gap: 0; min-height: 0;
+  .layout {
+    display: grid; grid-template-columns: minmax(0, 1fr) 300px;
+    min-height: 0; height: 100%;
   }
   @media (max-width: 900px) {
-    main { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
+    .layout { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
+    .side { max-height: 38vh; border-left: 0; border-top: 1px solid var(--line); }
   }
-  .feed, .side { min-height: 0; overflow: auto; }
-  .feed { border-right: 1px solid var(--line); padding: .75rem 1rem; }
-  .side { padding: .75rem 1rem; background: var(--panel); }
-  .event {
-    font-family: var(--mono); font-size: .78rem; padding: .55rem .65rem;
-    border-left: 3px solid var(--line); margin: 0 0 .5rem; background: #161922;
+  .chat {
+    display: grid; grid-template-rows: 1fr auto; min-height: 0; min-width: 0;
+  }
+  #messages {
+    overflow: auto; padding: 1rem 1.1rem 1.25rem;
+    display: flex; flex-direction: column; gap: .75rem;
+  }
+  .msg {
+    max-width: min(720px, 92%);
+    padding: .7rem .9rem;
+    border-radius: 12px;
     white-space: pre-wrap; word-break: break-word;
   }
-  .event .t { color: var(--muted); margin-right: .5rem; }
-  .event .n { color: var(--accent); font-weight: 600; }
-  .event.user { border-color: var(--accent); }
-  .event.assistant { border-color: var(--ok); }
-  .event.tool { border-color: var(--warn); }
-  .event.err { border-color: var(--err); }
-  .side h2 { margin: 0 0 .5rem; font-size: .75rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
-  .side section { margin-bottom: 1.1rem; }
-  .side pre {
-    margin: 0; padding: .55rem .65rem; background: #12151d; border: 1px solid var(--line);
-    font: .75rem/1.4 var(--mono); white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto;
+  .msg.user {
+    align-self: flex-end;
+    background: var(--user);
+    border: 1px solid #31425c;
   }
-  footer {
-    display: flex; gap: .5rem; padding: .75rem 1rem; border-top: 1px solid var(--line); background: #151821;
+  .msg.assistant {
+    align-self: flex-start;
+    background: var(--bot);
+    border: 1px solid var(--line);
   }
-  footer input {
-    flex: 1; min-width: 0; background: #0f1218; color: var(--text); border: 1px solid var(--line);
-    border-radius: 6px; padding: .65rem .8rem; font: 14px var(--sans);
+  .msg .who {
+    font: .68rem/1 var(--mono); color: var(--muted);
+    margin-bottom: .35rem; text-transform: uppercase; letter-spacing: .06em;
   }
-  footer input:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
-  footer button, .side button {
-    background: var(--accent); color: #0b1020; border: 0; border-radius: 6px;
-    padding: .65rem 1rem; font-weight: 600; cursor: pointer;
+  .msg .body { font-size: .95rem; line-height: 1.5; }
+  .msg.tool-line, .msg.sys, .msg.err {
+    align-self: center; max-width: 92%;
+    background: transparent; border: 0; padding: .15rem 0;
+    font: .75rem/1.4 var(--mono); color: var(--muted);
   }
-  footer button:disabled { opacity: .45; cursor: default; }
-  .row { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .5rem; }
-  .row button { padding: .4rem .7rem; font-size: .8rem; background: #2a3348; color: var(--text); }
-  .hint { color: var(--muted); font-size: .75rem; margin-top: .35rem; }
+  .msg.tool-line { color: #c9b27a; }
+  .msg.err { color: var(--err); }
+  .empty-chat {
+    margin: auto; text-align: center; color: var(--muted); padding: 2rem 1rem;
+  }
+  .empty-chat strong { display: block; color: var(--text); font-size: 1rem; margin-bottom: .35rem; }
+  .composer {
+    position: relative;
+    border-top: 1px solid var(--line);
+    background: #12161f;
+    padding: .85rem 1rem 1rem;
+  }
+  .composer-row { display: flex; gap: .55rem; align-items: flex-end; }
+  .composer textarea {
+    flex: 1; min-width: 0; min-height: 44px; max-height: 160px; resize: none;
+    background: #0c0f15; color: var(--text); border: 1px solid var(--line);
+    border-radius: 10px; padding: .7rem .85rem; font: 14px/1.4 var(--sans);
+  }
+  .composer textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+  .composer button.send {
+    background: var(--accent); color: #0b1020; border: 0; border-radius: 10px;
+    padding: .7rem 1.05rem; font-weight: 650; cursor: pointer; height: 44px;
+  }
+  .composer button.send:disabled { opacity: .45; cursor: default; }
+  .hint { color: var(--muted); font-size: .72rem; margin-top: .45rem; }
+  #slash {
+    display: none;
+    position: absolute; left: 1rem; right: 1rem; bottom: calc(100% - .2rem);
+    max-height: min(42vh, 320px); overflow: auto;
+    background: #0e1118; border: 1px solid var(--line); border-radius: 10px 10px 0 0;
+    box-shadow: 0 -12px 32px rgba(0,0,0,.4); z-index: 5;
+  }
+  #slash.open { display: block; }
+  #slash .hd {
+    padding: .45rem .75rem; font-size: .68rem; letter-spacing: .08em; text-transform: uppercase;
+    color: var(--muted); border-bottom: 1px solid var(--line);
+  }
+  #slash .item {
+    display: grid; grid-template-columns: 9.5rem 1fr; gap: .75rem; align-items: baseline;
+    width: 100%; text-align: left; background: transparent; color: var(--text);
+    border: 0; border-bottom: 1px solid #1a1e28; padding: .55rem .75rem; cursor: pointer;
+    font: 13px/1.35 var(--sans);
+  }
+  #slash .item:hover, #slash .item.active { background: #1a2438; }
+  #slash .item .cmd { font-family: var(--mono); color: var(--accent); font-weight: 600; }
+  #slash .item .desc { color: var(--muted); font-size: .8rem; }
+  #slash .empty { padding: .75rem; color: var(--muted); font-size: .85rem; }
+  .side {
+    border-left: 1px solid var(--line); background: var(--panel);
+    overflow: auto; padding: .85rem .9rem 1.2rem;
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  .side h2 {
+    margin: 0 0 .55rem; font-size: .68rem; text-transform: uppercase;
+    letter-spacing: .08em; color: var(--muted);
+  }
+  .side section { margin-bottom: 1.15rem; }
+  .side section.jobs-sec { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+  .list { display: flex; flex-direction: column; gap: .35rem; }
+  .list.scroll {
+    max-height: 220px; overflow: auto; padding-right: .15rem;
+    border: 1px solid transparent;
+  }
+  .list.scroll.jobs {
+    max-height: min(42vh, 360px); min-height: 120px;
+  }
+  .card {
+    background: #12161f; border: 1px solid var(--line); border-radius: 8px;
+    padding: .55rem .65rem; font-size: .82rem;
+  }
+  .card button {
+    all: unset; cursor: pointer; display: block; width: 100%;
+  }
+  .card button:hover .title { color: var(--accent); }
+  .card .title { font-family: var(--mono); font-weight: 600; }
+  .card .sub { color: var(--muted); font-size: .75rem; margin-top: .2rem; word-break: break-all; }
+  .card.active { border-color: #3d5f99; background: #182033; }
+  .card .mark { color: var(--accent); margin-left: .25rem; }
+  .status-line { font-family: var(--mono); font-size: .78rem; color: var(--text); }
+  .status-line span { color: var(--muted); }
+  .toast {
+    font: .75rem/1.35 var(--mono); color: var(--muted);
+    padding: .4rem .5rem; border-left: 2px solid var(--accent);
+    margin-bottom: .5rem; white-space: pre-wrap; word-break: break-word;
+  }
+  .toast.err { border-color: var(--err); color: #ffb4b4; }
+  .side-hd { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .55rem; }
+  .side-hd h2 { margin: 0; }
+  .side-hd button {
+    background: #243044; color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: .25rem .55rem; font-size: .72rem; cursor: pointer;
+  }
+  .side-hd button:hover { border-color: var(--accent); color: var(--accent); }
+  .modal-backdrop {
+    display: none; position: fixed; inset: 0; z-index: 40;
+    background: rgba(6, 8, 14, .62); align-items: center; justify-content: center;
+    padding: 1rem;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    width: min(420px, 100%); background: #141821; border: 1px solid var(--line);
+    border-radius: 12px; box-shadow: 0 18px 48px rgba(0,0,0,.45); padding: 1rem 1.05rem 1.05rem;
+  }
+  .modal h3 { margin: 0 0 .85rem; font-size: 1rem; }
+  .modal label {
+    display: block; font-size: .72rem; letter-spacing: .06em; text-transform: uppercase;
+    color: var(--muted); margin: 0 0 .35rem;
+  }
+  .modal .field { margin-bottom: .85rem; }
+  .modal input, .modal select {
+    width: 100%; background: #0c0f15; color: var(--text); border: 1px solid var(--line);
+    border-radius: 8px; padding: .6rem .7rem; font: 14px var(--sans);
+  }
+  .modal input:focus, .modal select:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+  .modal .actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
+  .modal .actions button {
+    border: 0; border-radius: 8px; padding: .55rem .9rem; font-weight: 600; cursor: pointer;
+  }
+  .modal .actions .cancel { background: #243044; color: var(--text); }
+  .modal .actions .ok { background: var(--accent); color: #0b1020; }
+  .modal .actions .ok:disabled { opacity: .45; cursor: default; }
+  .modal .err { color: var(--err); font-size: .8rem; min-height: 1.1em; margin-top: .25rem; }
+  .modal.wide { width: min(720px, 100%); max-height: min(86vh, 900px); display: flex; flex-direction: column; }
+  .modal.wide .detail-meta {
+    font: .78rem/1.45 var(--mono); color: var(--muted); margin-bottom: .65rem;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .modal.wide .detail-body {
+    flex: 1; min-height: 0; overflow: auto;
+    background: #0c0f15; border: 1px solid var(--line); border-radius: 8px;
+    padding: .7rem .8rem; font: .78rem/1.45 var(--mono); white-space: pre-wrap; word-break: break-word;
+  }
+  .modal.wide .detail-body h4 {
+    margin: .85rem 0 .35rem; font-size: .68rem; letter-spacing: .08em;
+    text-transform: uppercase; color: var(--accent);
+  }
+  .modal.wide .detail-body h4:first-child { margin-top: 0; }
 </style>
 </head>
 <body>
 <header>
   <h1>zeroloop</h1>
-  <div class="meta" id="sessionMeta">—</div>
-  <div style="margin-left:auto" id="conn" class="bad">disconnected</div>
+  <div class="pill" id="sessionPill"><b id="agentLabel">—</b> · <span id="llmLabel">—</span></div>
+  <div class="pill" id="statePill"><span class="dot" id="stateDot"></span><b id="stateLabel">—</b></div>
+  <div id="conn" class="bad">disconnected</div>
 </header>
-<main>
-  <section class="feed" id="feed" aria-label="event feed"></section>
+<div class="layout">
+  <section class="chat">
+    <div id="messages" aria-label="chat">
+      <div class="empty-chat" id="emptyHint">
+        <strong>Chat with the active agent</strong>
+        Type a message below. Use <code>/</code> for commands — results stay in the side panel.
+      </div>
+    </div>
+    <div class="composer">
+      <div id="slash" role="listbox" aria-label="slash commands"></div>
+      <div class="composer-row">
+        <textarea id="prompt" rows="1" placeholder="Message the agent…  (/ for commands)" autocomplete="off" spellcheck="true"></textarea>
+        <button class="send" id="send" type="button">Send</button>
+      </div>
+      <div class="hint">Enter send · Shift+Enter newline · / commands update the right panel</div>
+    </div>
+  </section>
   <aside class="side">
     <section>
-      <h2>Controls</h2>
-      <div class="row">
-        <button type="button" data-cmd="status">status</button>
-        <button type="button" data-cmd="snapshot">snapshot</button>
-        <button type="button" data-cmd="jobs">jobs</button>
-        <button type="button" data-cmd="stop">stop</button>
-        <button type="button" data-cmd="start">start</button>
-      </div>
-      <div class="hint">WS is message-driven; the page correlates req/res by id.</div>
-    </section>
-    <section>
-      <h2>Session</h2>
-      <pre id="sessionBox">{}</pre>
-    </section>
-    <section>
-      <h2>Agents</h2>
-      <pre id="agentsBox">[]</pre>
-    </section>
-    <section>
-      <h2>Jobs</h2>
-      <pre id="jobsBox">[]</pre>
-    </section>
-    <section>
       <h2>Status</h2>
-      <pre id="statusBox">{}</pre>
+      <div class="card status-line" id="statusBox"><span>waiting for snapshot…</span></div>
+      <div id="cmdToast"></div>
+    </section>
+    <section>
+      <div class="side-hd">
+        <h2>Agents</h2>
+        <button type="button" id="btnNewAgent">+ new</button>
+      </div>
+      <div class="list scroll" id="agentsBox"></div>
     </section>
     <section>
       <h2>LLMs</h2>
-      <pre id="llmsBox">[]</pre>
+      <div class="list scroll" id="llmsBox"></div>
+    </section>
+    <section class="jobs-sec">
+      <h2>Jobs</h2>
+      <div class="list scroll jobs" id="jobsBox"></div>
     </section>
   </aside>
-</main>
-<footer>
-  <input id="prompt" placeholder="Message the active agent…" autocomplete="off"/>
-  <button id="send" type="button">Send</button>
-</footer>
+</div>
+<div class="modal-backdrop" id="detailBackdrop" aria-hidden="true">
+  <div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
+    <h3 id="detailTitle">Job</h3>
+    <div class="detail-meta" id="detailMeta"></div>
+    <div class="detail-body" id="detailBody"></div>
+    <div class="actions">
+      <button type="button" class="cancel" id="detailClose">Close</button>
+    </div>
+  </div>
+</div>
+<div class="modal-backdrop" id="modalBackdrop" aria-hidden="true">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <h3 id="modalTitle">New agent</h3>
+    <div class="field" id="fieldAgentId">
+      <label for="modalAgentId">Agent id</label>
+      <input id="modalAgentId" placeholder="e.g. explorer" autocomplete="off" spellcheck="false"/>
+    </div>
+    <div class="field" id="fieldAgentSelect" hidden>
+      <label for="modalAgentSelect">Agent</label>
+      <select id="modalAgentSelect"></select>
+    </div>
+    <div class="field" id="fieldLLM">
+      <label for="modalLLM">LLM</label>
+      <select id="modalLLM"></select>
+    </div>
+    <div class="err" id="modalErr"></div>
+    <div class="actions">
+      <button type="button" class="cancel" id="modalCancel">Cancel</button>
+      <button type="button" class="ok" id="modalOk">Create</button>
+    </div>
+  </div>
+</div>
 <script>
 (() => {
-  const feed = document.getElementById("feed");
+  const messages = document.getElementById("messages");
+  const emptyHint = document.getElementById("emptyHint");
   const connEl = document.getElementById("conn");
-  const sessionMeta = document.getElementById("sessionMeta");
   const promptEl = document.getElementById("prompt");
   const sendBtn = document.getElementById("send");
-  const boxes = {
-    session: document.getElementById("sessionBox"),
-    agents: document.getElementById("agentsBox"),
-    jobs: document.getElementById("jobsBox"),
-    status: document.getElementById("statusBox"),
-    llms: document.getElementById("llmsBox"),
-  };
+  const slashEl = document.getElementById("slash");
+  const agentLabel = document.getElementById("agentLabel");
+  const llmLabel = document.getElementById("llmLabel");
+  const stateLabel = document.getElementById("stateLabel");
+  const stateDot = document.getElementById("stateDot");
+  const statusBox = document.getElementById("statusBox");
+  const agentsBox = document.getElementById("agentsBox");
+  const llmsBox = document.getElementById("llmsBox");
+  const jobsBox = document.getElementById("jobsBox");
+  const cmdToast = document.getElementById("cmdToast");
+  const btnNewAgent = document.getElementById("btnNewAgent");
+  const modalBackdrop = document.getElementById("modalBackdrop");
+  const modalTitle = document.getElementById("modalTitle");
+  const modalAgentId = document.getElementById("modalAgentId");
+  const modalAgentSelect = document.getElementById("modalAgentSelect");
+  const modalLLM = document.getElementById("modalLLM");
+  const modalErr = document.getElementById("modalErr");
+  const modalOk = document.getElementById("modalOk");
+  const modalCancel = document.getElementById("modalCancel");
+  const fieldAgentId = document.getElementById("fieldAgentId");
+  const fieldAgentSelect = document.getElementById("fieldAgentSelect");
+  const fieldLLM = document.getElementById("fieldLLM");
+  const detailBackdrop = document.getElementById("detailBackdrop");
+  const detailTitle = document.getElementById("detailTitle");
+  const detailMeta = document.getElementById("detailMeta");
+  const detailBody = document.getElementById("detailBody");
+  const detailClose = document.getElementById("detailClose");
 
-  let ws;
-  let seq = 0;
+  const COMMANDS = [
+    { cmd: "/status", desc: "Refresh agent status" },
+    { cmd: "/llms", desc: "Refresh LLM list" },
+    { cmd: "/agents", desc: "Refresh agents" },
+    { cmd: "/jobs", desc: "Refresh jobs" },
+    { cmd: "/job", desc: "Inspect job: /job <id> [off] [size]", fill: "/job " },
+    { cmd: "/new-agent", desc: "Create agent (dialog)", dialog: "new-agent" },
+    { cmd: "/use", desc: "Switch agent (dialog / click list)", dialog: "use" },
+    { cmd: "/stop", desc: "Stop active agent" },
+    { cmd: "/start", desc: "Resume / start agent" },
+    { cmd: "/resume", desc: "Alias of /start" },
+    { cmd: "/snapshot", desc: "Refresh all panels" },
+    { cmd: "/history", desc: "Reload committed chat history" },
+    { cmd: "/help", desc: "Show command list" },
+    { cmd: "/clear", desc: "Clear on-screen chat (not disk)" },
+  ];
+
+  let ws, seq = 0;
   const pending = new Map();
+  let slashOpen = false, slashItems = [], slashIndex = 0;
+  let lastUserText = "";
+  let lastUserAt = 0;
+  let busy = false;
+  let loadedAgent = null;
+  let lastHistorySeq = 0;
+  let cachedLLMs = [];
+  let cachedAgents = [];
+  let modalMode = "";
 
   function pretty(v) {
     try { return JSON.stringify(v, null, 2); } catch { return String(v); }
   }
 
-  function addEvent(name, payload, cls) {
-    const el = document.createElement("div");
-    el.className = "event" + (cls ? " " + cls : "");
-    const ts = new Date().toISOString().slice(11, 19);
-    el.innerHTML = `<span class="t">${ts}</span><span class="n">${name}</span>`;
-    if (payload !== undefined) {
-      const body = document.createElement("div");
-      body.textContent = typeof payload === "string" ? payload : pretty(payload);
-      el.appendChild(body);
-    }
-    feed.appendChild(el);
-    feed.scrollTop = feed.scrollHeight;
+  function hideEmpty() {
+    if (emptyHint) emptyHint.style.display = "none";
   }
 
-  function applySnapshot(snap) {
-    if (!snap || typeof snap !== "object") return;
-    if (snap.session) {
-      boxes.session.textContent = pretty(snap.session);
-      const a = snap.session.active_agent || "—";
-      const l = snap.session.llm_id || "—";
-      sessionMeta.textContent = `agent=${a}  llm=${l}`;
+  function scrollChat() {
+    messages.scrollTop = messages.scrollHeight;
+  }
+
+  function appendMsg(role, text, meta) {
+    hideEmpty();
+    const el = document.createElement("div");
+    el.className = "msg " + role;
+    if (meta && meta.seq) el.dataset.seq = String(meta.seq);
+    if (role === "user" || role === "assistant") {
+      const who = document.createElement("div");
+      who.className = "who";
+      who.textContent = role === "user" ? "you" : "agent";
+      const body = document.createElement("div");
+      body.className = "body";
+      body.textContent = text;
+      el.appendChild(who);
+      el.appendChild(body);
+    } else {
+      el.textContent = text;
     }
-    if (snap.agents) boxes.agents.textContent = pretty(snap.agents);
-    if (snap.jobs) boxes.jobs.textContent = pretty(snap.jobs);
-    if (snap.status) boxes.status.textContent = pretty(snap.status);
-    if (snap.llms) boxes.llms.textContent = pretty(snap.llms);
+    messages.appendChild(el);
+    scrollChat();
+    return el;
+  }
+
+  function clearChat() {
+    messages.innerHTML = "";
+    messages.appendChild(emptyHint);
+    emptyHint.style.display = "";
+    lastHistorySeq = 0;
+  }
+
+  function renderHistory(items, opts) {
+    const force = opts && opts.force;
+    const list = Array.isArray(items) ? items : [];
+    if (force) clearChat();
+    if (!list.length) {
+      if (force) emptyHint.style.display = "";
+      return;
+    }
+    let added = 0;
+    list.forEach((item) => {
+      const seq = Number(item.seq || 0);
+      if (!force && seq && seq <= lastHistorySeq) return;
+      const role = item.role === "user" || item.role === "assistant" ? item.role
+        : item.role === "tool" ? "tool-line" : "sys";
+      appendMsg(role, item.text || "", { seq });
+      if (seq > lastHistorySeq) lastHistorySeq = seq;
+      added++;
+    });
+    if (added) hideEmpty();
+  }
+
+  function toast(text, isErr) {
+    const el = document.createElement("div");
+    el.className = "toast" + (isErr ? " err" : "");
+    el.textContent = text;
+    cmdToast.prepend(el);
+    while (cmdToast.children.length > 4) cmdToast.removeChild(cmdToast.lastChild);
+  }
+
+  function setSession(session) {
+    if (!session) return;
+    agentLabel.textContent = session.active_agent || "—";
+    llmLabel.textContent = session.llm_id || "—";
+  }
+
+  function setStatus(st) {
+    if (!st) return;
+    const state = st.state || (st.State) || (typeof st === "object" && st.status && st.status.State) || "—";
+    const pendingN = st.pending ?? st.Pending ?? (st.status && st.status.Pending) ?? 0;
+    const failure = st.failure || st.Failure || (st.status && st.status.Failure) || "";
+    const agent = st.agent || agentLabel.textContent;
+    const llm = st.llm || llmLabel.textContent;
+    stateLabel.textContent = String(state);
+    stateDot.className = "dot " + String(state).toLowerCase();
+    let html = `<div>agent <b>${esc(agent)}</b> · llm <b>${esc(llm)}</b></div>`;
+    html += `<div style="margin-top:.25rem">state <b>${esc(state)}</b> · pending <b>${esc(pendingN)}</b></div>`;
+    if (failure) html += `<div style="margin-top:.25rem;color:var(--err)">${esc(failure)}</div>`;
+    statusBox.innerHTML = html;
+  }
+
+  function esc(v) {
+    return String(v)
+      .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;");
+  }
+
+  function renderAgents(list) {
+    cachedAgents = Array.isArray(list) ? list : [];
+    agentsBox.innerHTML = "";
+    cachedAgents.forEach((a) => {
+      const card = document.createElement("div");
+      card.className = "card" + (a.active ? " active" : "");
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.innerHTML = `<div class="title">${esc(a.id)}${a.active ? '<span class="mark">*</span>' : ""}</div>
+        <div class="sub">llm=${esc(a.llm_id)}</div>`;
+      btn.addEventListener("click", () => {
+        if (a.active) return;
+        runSlashLine("/use " + a.id).catch((e) => toast(String(e), true));
+      });
+      card.appendChild(btn);
+      agentsBox.appendChild(card);
+    });
+    if (!cachedAgents.length) agentsBox.innerHTML = `<div class="card sub">no agents</div>`;
+  }
+
+  function renderLLMs(list) {
+    cachedLLMs = Array.isArray(list) ? list : [];
+    llmsBox.innerHTML = "";
+    cachedLLMs.forEach((llm) => {
+      const card = document.createElement("div");
+      card.className = "card" + (llm.default || llm.Default ? " active" : "");
+      const id = llm.id || llm.ID;
+      const provider = llm.provider || llm.Provider;
+      const model = llm.model || llm.Model;
+      const key = (llm.key_present || llm.KeyPresent) ? "key=set" : "key=missing";
+      card.innerHTML = `<div class="title">${esc(id)}${(llm.default || llm.Default) ? '<span class="mark">*</span>' : ""}</div>
+        <div class="sub">${esc(provider)} · ${esc(model)} · ${esc(key)}</div>`;
+      llmsBox.appendChild(card);
+    });
+    if (!cachedLLMs.length) llmsBox.innerHTML = `<div class="card sub">no llms</div>`;
+  }
+
+  function fillLLMSelect(selected) {
+    const preferred = selected || llmLabel.textContent || "";
+    modalLLM.innerHTML = "";
+    if (!cachedLLMs.length) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "(no llms loaded — /llms first)";
+      modalLLM.appendChild(opt);
+      return;
+    }
+    cachedLLMs.forEach((llm) => {
+      const id = llm.id || llm.ID;
+      const model = llm.model || llm.Model || "";
+      const isDefault = llm.default || llm.Default;
+      const opt = document.createElement("option");
+      opt.value = id;
+      opt.textContent = id + (model ? " · " + model : "") + (isDefault ? " *" : "");
+      if (id === preferred || (!preferred && isDefault)) opt.selected = true;
+      modalLLM.appendChild(opt);
+    });
+  }
+
+  function fillAgentSelect() {
+    modalAgentSelect.innerHTML = "";
+    const others = cachedAgents.filter((a) => !a.active);
+    const source = others.length ? others : cachedAgents;
+    source.forEach((a) => {
+      const opt = document.createElement("option");
+      opt.value = a.id;
+      opt.textContent = a.id + " · llm=" + a.llm_id + (a.active ? " *" : "");
+      modalAgentSelect.appendChild(opt);
+    });
+    if (!source.length) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "(no agents)";
+      modalAgentSelect.appendChild(opt);
+    }
+  }
+
+  function openDialog(mode) {
+    modalMode = mode;
+    modalErr.textContent = "";
+    closeSlash();
+    if (mode === "new-agent") {
+      modalTitle.textContent = "New agent";
+      modalOk.textContent = "Create";
+      fieldAgentId.hidden = false;
+      fieldAgentSelect.hidden = true;
+      fieldLLM.hidden = false;
+      modalAgentId.value = "";
+      fillLLMSelect(llmLabel.textContent);
+      modalBackdrop.classList.add("open");
+      modalBackdrop.setAttribute("aria-hidden", "false");
+      setTimeout(() => modalAgentId.focus(), 0);
+      return;
+    }
+    if (mode === "use") {
+      modalTitle.textContent = "Switch agent";
+      modalOk.textContent = "Switch";
+      fieldAgentId.hidden = true;
+      fieldAgentSelect.hidden = false;
+      fieldLLM.hidden = true;
+      fillAgentSelect();
+      modalBackdrop.classList.add("open");
+      modalBackdrop.setAttribute("aria-hidden", "false");
+      setTimeout(() => modalAgentSelect.focus(), 0);
+    }
+  }
+
+  function closeDialog() {
+    modalBackdrop.classList.remove("open");
+    modalBackdrop.setAttribute("aria-hidden", "true");
+    modalMode = "";
+    modalErr.textContent = "";
+  }
+
+  async function submitDialog() {
+    modalErr.textContent = "";
+    modalOk.disabled = true;
+    try {
+      if (modalMode === "new-agent") {
+        const agentID = modalAgentId.value.trim();
+        const llmID = modalLLM.value;
+        if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(agentID)) {
+          throw new Error("agent id: letter then letters/digits/_/- (max 64)");
+        }
+        if (!llmID) throw new Error("select an LLM");
+        await runMethod("new_agent", { agent_id: agentID, llm_id: llmID });
+        closeDialog();
+        promptEl.value = "";
+        return;
+      }
+      if (modalMode === "use") {
+        const agentID = modalAgentSelect.value;
+        if (!agentID) throw new Error("select an agent");
+        await runMethod("use", { agent_id: agentID });
+        closeDialog();
+        promptEl.value = "";
+      }
+    } catch (e) {
+      modalErr.textContent = String(e.message || e);
+    } finally {
+      modalOk.disabled = false;
+    }
+  }
+
+  function renderJobs(list) {
+    jobsBox.innerHTML = "";
+    (list || []).forEach((j) => {
+      const card = document.createElement("div");
+      card.className = "card";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const id = j.job_id || j.JobID;
+      btn.innerHTML = `<div class="title">${esc(id)}</div>
+        <div class="sub">${esc(j.status || j.Status)} · ${esc(j.name || j.Name)} · out=${esc(j.stdout_len ?? j.StdoutLen ?? 0)}</div>`;
+      btn.addEventListener("click", () => {
+        openJobDetail(id).catch((e) => toast(String(e), true));
+      });
+      card.appendChild(btn);
+      jobsBox.appendChild(card);
+    });
+    if (!list || !list.length) jobsBox.innerHTML = `<div class="card sub">no jobs</div>`;
+  }
+
+  function closeDetail() {
+    detailBackdrop.classList.remove("open");
+    detailBackdrop.setAttribute("aria-hidden", "true");
+    detailBody.textContent = "";
+    detailMeta.textContent = "";
+  }
+
+  function showJobDetail(snap) {
+    if (!snap) return;
+    const id = snap.job_id || snap.JobID || "job";
+    const name = snap.name || snap.Name || "";
+    const status = snap.status || snap.Status || "";
+    const exit = snap.exit_code ?? snap.ExitCode;
+    const err = snap.error || snap.Error || "";
+    detailTitle.textContent = id;
+    let meta = `name=${name}\nstatus=${status}`;
+    if (exit !== undefined && exit !== null) meta += `\nexit_code=${exit}`;
+    if (err) meta += `\nerror=${err}`;
+    meta += `\nstdout=${snap.stdout_len ?? snap.StdoutLen ?? 0}B  stderr=${snap.stderr_len ?? snap.StderrLen ?? 0}B`;
+    detailMeta.textContent = meta;
+
+    const stdout = snap.stdout ?? snap.Stdout ?? "";
+    const stderr = snap.stderr ?? snap.Stderr ?? "";
+    detailBody.innerHTML = "";
+    const outH = document.createElement("h4");
+    outH.textContent = "stdout";
+    const outP = document.createElement("div");
+    outP.textContent = stdout || "(empty)";
+    detailBody.appendChild(outH);
+    detailBody.appendChild(outP);
+    if (stderr || (snap.stderr_len ?? snap.StderrLen ?? 0) > 0) {
+      const errH = document.createElement("h4");
+      errH.textContent = "stderr";
+      const errP = document.createElement("div");
+      errP.textContent = stderr || "(empty)";
+      detailBody.appendChild(errH);
+      detailBody.appendChild(errP);
+    }
+    detailBackdrop.classList.add("open");
+    detailBackdrop.setAttribute("aria-hidden", "false");
+  }
+
+  async function openJobDetail(jobID) {
+    const snap = await request("job", {
+      job_id: jobID,
+      stdout_offset: 0, stdout_size: 0,
+      stderr_offset: 0, stderr_size: 0,
+    });
+    showJobDetail(snap);
+  }
+
+  function applySnapshot(snap, opts) {
+    if (!snap || typeof snap !== "object") return;
+    const agent = snap.session && snap.session.active_agent;
+    const agentChanged = agent && agent !== loadedAgent;
+    if (snap.session) setSession(snap.session);
+    if (snap.status) setStatus({
+      agent: snap.session && snap.session.active_agent,
+      llm: snap.session && snap.session.llm_id,
+      state: snap.status.State || snap.status.state,
+      pending: snap.status.Pending ?? snap.status.pending,
+      failure: snap.status.Failure || snap.status.failure,
+    });
+    if (snap.agents) renderAgents(snap.agents);
+    if (snap.llms) renderLLMs(snap.llms);
+    if (snap.jobs) renderJobs(snap.jobs);
+    if (snap.history) {
+      const force = (opts && opts.forceChat) || agentChanged || loadedAgent === null;
+      renderHistory(snap.history, { force });
+      if (agent) loadedAgent = agent;
+    } else if (agentChanged) {
+      loadedAgent = agent;
+      clearChat();
+    }
   }
 
   function onEvent(msg) {
     const name = msg.name || "event";
-    let cls = "";
-    if (name === "user") cls = "user";
-    else if (name === "assistant") cls = "assistant";
-    else if (name === "tool") cls = "tool";
-    else if (name === "run.done" && msg.payload && msg.payload.error) cls = "err";
-    addEvent(name, msg.payload, cls);
-    if (name === "snapshot") applySnapshot(msg.payload);
-    if (name === "session") {
-      boxes.session.textContent = pretty(msg.payload);
-      if (msg.payload) {
-        sessionMeta.textContent = `agent=${msg.payload.active_agent || "—"}  llm=${msg.payload.llm_id || "—"}`;
-      }
+    const p = msg.payload;
+    if (name === "ui.reload") {
+      location.reload();
+      return;
     }
-    if (name === "agents") boxes.agents.textContent = pretty(msg.payload);
-    if (name === "jobs") boxes.jobs.textContent = pretty(msg.payload);
-    if (name === "status") boxes.status.textContent = pretty(msg.payload);
+    if (name === "snapshot") {
+      applySnapshot(p);
+      return;
+    }
+    if (name === "session") {
+      setSession(p);
+      return;
+    }
+    if (name === "agents") {
+      renderAgents(p);
+      return;
+    }
+    if (name === "jobs") {
+      renderJobs(p);
+      return;
+    }
+    if (name === "status") {
+      setStatus(p);
+      return;
+    }
+    if (name === "user") {
+      const text = (p && p.text) || "";
+      if (text && text === lastUserText && Date.now() - lastUserAt < 2500) return;
+      appendMsg("user", text);
+      return;
+    }
+    if (name === "assistant") {
+      appendMsg("assistant", (p && p.text) || "");
+      return;
+    }
+    if (name === "tool") {
+      const kind = (p && p.type) || "tool";
+      const id = (p && p.id) || "";
+      const tool = (p && p.name) || "";
+      appendMsg("tool-line", `tool ${kind} ${tool} ${id}`.trim());
+      return;
+    }
+    if (name === "run.done") {
+      setBusy(false);
+      if (p && p.status) {
+        setStatus({
+          agent: p.agent,
+          state: p.status.State || p.status.state,
+          pending: p.status.Pending ?? p.status.pending,
+          failure: p.status.Failure || p.status.failure || p.error,
+          llm: llmLabel.textContent,
+        });
+      }
+      if (p && p.error) appendMsg("err", "run error: " + p.error);
+      request("jobs").then(renderJobs).catch(() => {});
+      return;
+    }
+  }
+
+  function setBusy(on) {
+    busy = on;
+    sendBtn.disabled = on;
   }
 
   function request(method, params) {
@@ -212,8 +788,7 @@
     ws.onopen = () => {
       connEl.textContent = "connected";
       connEl.className = "ok";
-      addEvent("sys", "websocket open");
-      request("snapshot").then(applySnapshot).catch((e) => addEvent("error", String(e), "err"));
+      request("snapshot").then((snap) => applySnapshot(snap, { forceChat: true })).catch((e) => toast(String(e), true));
     };
     ws.onclose = () => {
       connEl.textContent = "disconnected";
@@ -222,11 +797,11 @@
       pending.clear();
       setTimeout(connect, 1200);
     };
-    ws.onerror = () => addEvent("error", "websocket error", "err");
+    ws.onerror = () => toast("websocket error", true);
     ws.onmessage = (ev) => {
       let msg;
       try { msg = JSON.parse(ev.data); } catch {
-        addEvent("error", "bad json", "err");
+        toast("bad json", true);
         return;
       }
       if (msg.type === "event") {
@@ -243,42 +818,289 @@
     };
   }
 
-  async function sendPrompt() {
+  function closeSlash() {
+    slashOpen = false;
+    slashEl.classList.remove("open");
+    slashEl.innerHTML = "";
+    slashItems = [];
+    slashIndex = 0;
+  }
+
+  function filterCommands(query) {
+    const q = query.toLowerCase();
+    return COMMANDS.filter((c) =>
+      c.cmd.toLowerCase().startsWith(q) ||
+      c.cmd.slice(1).startsWith(q.replace(/^\//, ""))
+    );
+  }
+
+  function renderSlash(query) {
+    slashItems = filterCommands(query);
+    if (!slashItems.length) {
+      slashEl.innerHTML = `<div class="hd">commands</div><div class="empty">No match for ${esc(query)}</div>`;
+      slashEl.classList.add("open");
+      slashOpen = true;
+      slashIndex = 0;
+      return;
+    }
+    if (slashIndex >= slashItems.length) slashIndex = slashItems.length - 1;
+    slashEl.innerHTML = `<div class="hd">commands</div>` + slashItems.map((c, i) => {
+      const active = i === slashIndex ? " active" : "";
+      return `<button type="button" class="item${active}" data-i="${i}" role="option">
+        <span class="cmd">${esc(c.cmd)}</span><span class="desc">${esc(c.desc)}</span>
+      </button>`;
+    }).join("");
+    slashEl.classList.add("open");
+    slashOpen = true;
+    slashEl.querySelectorAll(".item").forEach((btn) => {
+      btn.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        pickSlash(Number(btn.getAttribute("data-i")));
+      });
+    });
+    const active = slashEl.querySelector(".item.active");
+    if (active) active.scrollIntoView({ block: "nearest" });
+  }
+
+  function syncSlashFromInput() {
+    const v = promptEl.value;
+    if (!v.startsWith("/")) {
+      closeSlash();
+      return;
+    }
+    if (v.indexOf(" ") !== -1) {
+      closeSlash();
+      return;
+    }
+    renderSlash(v);
+  }
+
+  async function applyResult(method, result) {
+    if (method === "snapshot") applySnapshot(result, { forceChat: true });
+    else if (method === "history") {
+      renderHistory(result, { force: true });
+      toast("history " + ((result && result.length) || 0) + " items");
+    }
+    else if (method === "jobs") renderJobs(result);
+    else if (method === "status") setStatus(result);
+    else if (method === "llms") renderLLMs(result);
+    else if (method === "agents") renderAgents(result);
+    else if (method === "session" || method === "new_agent" || method === "use") {
+      setSession(result);
+      loadedAgent = null; // force chat reload for the new agent
+      const snap = await request("snapshot").catch(() => null);
+      if (snap) applySnapshot(snap, { forceChat: true });
+      toast(method + " ok");
+    } else if (method === "job") {
+      showJobDetail(result);
+      toast("job " + ((result && (result.job_id || result.JobID)) || ""));
+    } else if (method === "stop" || method === "start" || method === "resume") {
+      toast(method + " ok");
+      const st = await request("status").catch(() => null);
+      if (st) setStatus(st);
+    }
+  }
+
+  async function runMethod(method, params) {
+    toast("/" + method.replace("_", "-"));
+    const result = await request(method, params);
+    await applyResult(method, result);
+    return result;
+  }
+
+  async function runSlashLine(text) {
+    const fields = text.trim().split(/\s+/);
+    const name = fields[0];
+    switch (name) {
+      case "/help":
+        toast(COMMANDS.map((c) => c.cmd).join("  "));
+        renderSlash("/");
+        return;
+      case "/clear":
+        clearChat();
+        return;
+      case "/history": return runMethod("history");
+      case "/status": return runMethod("status");
+      case "/llms": return runMethod("llms");
+      case "/agents": return runMethod("agents");
+      case "/jobs": return runMethod("jobs");
+      case "/snapshot": return runMethod("snapshot");
+      case "/stop": return runMethod("stop");
+      case "/start":
+      case "/resume": {
+        setBusy(true);
+        return runMethod(name.slice(1));
+      }
+      case "/use": {
+        if (fields.length === 1) {
+          openDialog("use");
+          return;
+        }
+        if (fields.length !== 2) throw new Error("usage: /use <agent_id>");
+        return runMethod("use", { agent_id: fields[1] });
+      }
+      case "/new-agent": {
+        if (fields.length === 1) {
+          if (!cachedLLMs.length) {
+            const llms = await request("llms").catch(() => []);
+            renderLLMs(llms);
+          }
+          openDialog("new-agent");
+          return;
+        }
+        if (fields.length < 2 || fields.length > 3) throw new Error("usage: /new-agent <agent_id> [llm_id]");
+        const params = { agent_id: fields[1] };
+        if (fields[2]) params.llm_id = fields[2];
+        return runMethod("new_agent", params);
+      }
+      case "/job": {
+        if (fields.length < 2) throw new Error("usage: /job <job_id> [stdout_offset] [stdout_size]");
+        const params = { job_id: fields[1], stdout_offset: 0, stdout_size: 0, stderr_offset: 0, stderr_size: 0 };
+        if (fields[2]) params.stdout_offset = Number(fields[2]);
+        if (fields[3]) params.stdout_size = Number(fields[3]);
+        return runMethod("job", params);
+      }
+      default:
+        throw new Error(`unknown command ${name}`);
+    }
+  }
+
+  function pickSlash(i) {
+    const item = slashItems[i];
+    if (!item) return;
+    if (item.dialog) {
+      promptEl.value = "";
+      closeSlash();
+      if (item.dialog === "new-agent" && !cachedLLMs.length) {
+        request("llms").then((llms) => {
+          renderLLMs(llms);
+          openDialog("new-agent");
+        }).catch((e) => toast(String(e), true));
+        return;
+      }
+      openDialog(item.dialog);
+      return;
+    }
+    if (item.fill) {
+      promptEl.value = item.fill;
+      closeSlash();
+      promptEl.focus();
+      return;
+    }
+    promptEl.value = item.cmd;
+    closeSlash();
+    submit();
+  }
+
+  function autoSize() {
+    promptEl.style.height = "auto";
+    promptEl.style.height = Math.min(160, Math.max(44, promptEl.scrollHeight)) + "px";
+  }
+
+  async function submit() {
     const text = promptEl.value.trim();
-    if (!text) return;
+    if (!text || busy) return;
     sendBtn.disabled = true;
     try {
-      await request("send", { text });
+      if (text.startsWith("/")) {
+        await runSlashLine(text);
+      } else {
+        lastUserText = text;
+        lastUserAt = Date.now();
+        appendMsg("user", text);
+        setBusy(true);
+        await request("send", { text });
+      }
       promptEl.value = "";
+      autoSize();
+      closeSlash();
     } catch (e) {
-      addEvent("error", String(e), "err");
+      setBusy(false);
+      toast(String(e), true);
+      appendMsg("err", String(e));
     } finally {
-      sendBtn.disabled = false;
+      if (!busy) sendBtn.disabled = false;
       promptEl.focus();
     }
   }
 
-  sendBtn.addEventListener("click", sendPrompt);
-  promptEl.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+  sendBtn.addEventListener("click", submit);
+  btnNewAgent.addEventListener("click", async () => {
+    if (!cachedLLMs.length) {
+      try { renderLLMs(await request("llms")); } catch (e) { toast(String(e), true); return; }
+    }
+    openDialog("new-agent");
+  });
+  modalCancel.addEventListener("click", closeDialog);
+  modalOk.addEventListener("click", submitDialog);
+  modalBackdrop.addEventListener("click", (e) => {
+    if (e.target === modalBackdrop) closeDialog();
+  });
+  detailClose.addEventListener("click", closeDetail);
+  detailBackdrop.addEventListener("click", (e) => {
+    if (e.target === detailBackdrop) closeDetail();
+  });
+  modalAgentId.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
       e.preventDefault();
-      sendPrompt();
+      submitDialog();
     }
   });
-
-  document.querySelectorAll("[data-cmd]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const method = btn.getAttribute("data-cmd");
-      try {
-        const result = await request(method);
-        if (method === "snapshot") applySnapshot(result);
-        else if (method === "jobs") boxes.jobs.textContent = pretty(result);
-        else if (method === "status") boxes.status.textContent = pretty(result);
-        else addEvent(method, result);
-      } catch (e) {
-        addEvent("error", String(e), "err");
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (detailBackdrop.classList.contains("open")) {
+      e.preventDefault();
+      closeDetail();
+      return;
+    }
+    if (modalBackdrop.classList.contains("open")) {
+      e.preventDefault();
+      closeDialog();
+    }
+  });
+  promptEl.addEventListener("input", () => {
+    autoSize();
+    syncSlashFromInput();
+  });
+  promptEl.addEventListener("keydown", (e) => {
+    if (modalBackdrop.classList.contains("open")) return;
+    if (slashOpen) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        slashIndex = (slashIndex + 1) % Math.max(slashItems.length, 1);
+        renderSlash(promptEl.value);
+        return;
       }
-    });
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        slashIndex = (slashIndex - 1 + Math.max(slashItems.length, 1)) % Math.max(slashItems.length, 1);
+        renderSlash(promptEl.value);
+        return;
+      }
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const item = slashItems[slashIndex];
+        if (!item) return;
+        promptEl.value = item.fill || item.cmd;
+        if (item.fill) closeSlash();
+        else renderSlash(promptEl.value);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeSlash();
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        if (slashItems[slashIndex]) pickSlash(slashIndex);
+        return;
+      }
+    }
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      submit();
+    }
   });
 
   connect();

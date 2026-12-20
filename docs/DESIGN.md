@@ -226,7 +226,7 @@ Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、�
 
 `agent-cli` 是宿主应用。启动入口在 `cmd/agent-cli`；共享运行时在 `cmd/agent-cli/internal/apphost`（Engine 组装、多 agent/LLM 路由、事件 Bus、session meta），宿主工具与会话在 `internal/{agentcli,bashrunner,cliconfig}`，观察面在 `internal/webui`（HTML + WebSocket）。CLI 与 WebUI 共用同一 `apphost.App`；模型适配器由 `provider` 选择：`openairesponses` 或 `chatcompletions`。
 
-- 宿主声明异步 `run_bash`，参数为 JSON 对象 `{"name":"...","command":"..."}`。`name` 是给用户看的短标签（例如 `read-config`、`start-server`）。调用后立刻以原 `call_id` 回传 `job_id`（状态 `pending`）；默认再随机等待一段时间（`-bash-start-delay`，默认最多 3s，均匀分布在 `[0, delay]`）后进入 `running` 并真正启动进程。进程结束时投递 `job_finished` 外部事件（退出码、错误、stdout/stderr 长度等），完整输出用 `read_job` 按 offset/size 读取。
+- 宿主声明异步 `run_bash`，参数为 JSON 对象 `{"name":"...","command":"..."}`。`name` 是给用户看的短标签（例如 `read-config`、`start-server`）。命令立即启动；在 `-bash-sync-wait`（默认 3s）内结束则直接以 ToolResult 返回 stdout/stderr/exit（`sync=true`），否则先回传 `job_id`（`async=true`，状态 `running`），结束后再投递 `job_finished` 外部事件。完整输出仍可用 `read_job` 按 offset/size 读取。
 - 同步工具 `list_jobs` / `read_job` 查询内存中的任务表。交互命令 `/jobs`、`/job <id> [stdout_offset] [stdout_size]` 供用户直接查看。
 - `wait` 是普通工具。Responses 适配器可保存 response ID、已发送的会话位置和未回复的 wait ID；Chat 适配器始终从本地历史回放。只发文本或发出异步请求且没有新事件时，用宿主定义的续接指令发起下一次请求。
 - CLI 使用一个工作目录。退出后，已有 JSON 会话可以恢复。恢复时对仍没有结果的旧工具调用返回中断结果，避免自动重跑可能已有副作用的命令。Engine 的重放仍使用原交付 ID。进程内的 job 表不跨重启保留。
@@ -243,7 +243,7 @@ go run ./cmd/agent-cli cli -dir /path/to/workspace -prompt '运行 pwd 并报告
 go run ./cmd/agent-cli webui -dir /path/to/workspace -addr 127.0.0.1:8787
 ```
 
-子命令：默认/`cli` 为终端；`webui` 提供嵌入式 HTML 页面与 `/ws`。WebSocket 为消息驱动（`event` 推送 agent/tool/status/jobs）；浏览器侧用 `{id,type:"req",method,params}` / `{id,type:"res",ok,result|error}` 做 req-resp。
+子命令：默认/`cli` 为终端；`webui` 提供嵌入式 HTML 页面与 `/ws`。WebSocket 为消息驱动（`event` 推送 agent/tool/status/jobs）；浏览器侧用 `{id,type:"req",method,params}` / `{id,type:"res",ok,result|error}` 做 req-resp。输入框以 `/` 打开命令列表（与 CLI 的 `/status`、`/jobs`、`/use` 等对齐），便于开发交互。Chat 页从 agent 已提交的 `history` 恢复对话（`snapshot`/`history`，切换 agent 时重载）；实时 `user`/`assistant`/`tool` 事件追加。开发时若能发现仓库内 `index.html`（或 `-ui` 指定），则从磁盘实时读取并监视变更，通过 `ui.reload` 事件热刷新页面；`-no-hot` 关闭监视。
 
 zeroloop 的配置文件位于 `$XDG_CONFIG_HOME/zeroloop/config.yaml`。未设置 `XDG_CONFIG_HOME` 时使用 `~/.config/zeroloop/config.yaml`。也可以用 `-config` 指定文件。`-model` 覆盖默认 LLM 的模型名，凭据只通过 `api_key_env` 指向的环境变量读取（不会写入或打印密钥）。
 
@@ -278,4 +278,4 @@ llms:
 
 agent 与 LLM 绑定保存在工作目录 `.zeroloop/session.json`。Ctrl+C 结束 CLI，取消等待中的模型请求和 Bash 命令。使用同一 `-state` 文件重启可继续会话。
 
-Bash 以当前用户权限运行，`-dir` 设置工作目录。命令默认限时 30 秒，stdout、stderr 分别截取到 64 KiB。启动前默认额外随机等待最多 3 秒（`-bash-start-delay`）以便短暂观察 `pending`。CLI 只把常用运行环境变量传给 Bash，API key 不会作为环境变量继承。
+Bash 以当前用户权限运行，`-dir` 设置工作目录。命令默认限时 30 秒，stdout、stderr 分别截取到 64 KiB。`run_bash` 默认最多同步等待 3 秒（`-bash-sync-wait`）：快命令直接出结果，慢命令才走 job_id。CLI 只把常用运行环境变量传给 Bash，API key 不会作为环境变量继承。

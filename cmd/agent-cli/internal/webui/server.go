@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -14,19 +15,32 @@ import (
 	"github.com/coder/websocket"
 )
 
+type Options struct {
+	Addr             string
+	IndexHTML        string // live HTML path; empty auto-discovers for hot reload
+	DisableHotReload bool   // force embedded/static even when a disk file is found
+}
+
 type Server struct {
-	App  *apphost.App
-	Addr string
+	App       *apphost.App
+	Addr      string
+	IndexPath string
+	HotReload bool
 
 	mu      sync.Mutex
 	clients map[*websocket.Conn]struct{}
 }
 
-func New(app *apphost.App, addr string) *Server {
-	if addr == "" {
-		addr = "127.0.0.1:8787"
+func New(app *apphost.App, opt Options) *Server {
+	if opt.Addr == "" {
+		opt.Addr = "127.0.0.1:8787"
 	}
-	return &Server{App: app, Addr: addr, clients: make(map[*websocket.Conn]struct{})}
+	path := ResolveIndexPath(opt.IndexHTML)
+	hot := path != "" && !opt.DisableHotReload
+	return &Server{
+		App: app, Addr: opt.Addr, IndexPath: path, HotReload: hot,
+		clients: make(map[*websocket.Conn]struct{}),
+	}
 }
 
 func (s *Server) ListenAndServe(ctx context.Context) error {
@@ -40,6 +54,14 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	}
 	httpServer := &http.Server{Handler: mux}
 	go s.fanout(ctx)
+	if s.HotReload {
+		go s.watchIndex(ctx)
+		fmt.Fprintf(s.App.Log, "webui hot-reload enabled (%s)\n", s.IndexPath)
+	} else if s.IndexPath != "" {
+		fmt.Fprintf(s.App.Log, "webui serving %s (hot-reload off)\n", s.IndexPath)
+	} else {
+		fmt.Fprintf(s.App.Log, "webui serving embedded index.html\n")
+	}
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -76,13 +98,55 @@ func (s *Server) fanout(ctx context.Context) {
 	}
 }
 
+func (s *Server) watchIndex(ctx context.Context) {
+	var lastMod time.Time
+	var lastSize int64
+	if st, err := os.Stat(s.IndexPath); err == nil {
+		lastMod = st.ModTime()
+		lastSize = st.Size()
+	}
+	ticker := time.NewTicker(300 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			st, err := os.Stat(s.IndexPath)
+			if err != nil {
+				continue
+			}
+			if st.ModTime().Equal(lastMod) && st.Size() == lastSize {
+				continue
+			}
+			lastMod = st.ModTime()
+			lastSize = st.Size()
+			time.Sleep(80 * time.Millisecond)
+			if st2, err := os.Stat(s.IndexPath); err == nil {
+				lastMod = st2.ModTime()
+				lastSize = st2.Size()
+			}
+			s.broadcast(eventMsg("ui.reload", map[string]any{
+				"path": s.IndexPath,
+				"at":   time.Now().UTC().Format(time.RFC3339Nano),
+			}))
+		}
+	}
+}
+
 func (s *Server) serveIndex(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
 		http.NotFound(w, r)
 		return
 	}
+	body, err := loadIndex(s.IndexPath)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = w.Write(indexHTML)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(body)
 }
 
 func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
@@ -131,6 +195,8 @@ func (s *Server) handle(ctx context.Context, env Envelope) (any, error) {
 	switch env.Method {
 	case "snapshot":
 		return s.App.Snapshot(ctx)
+	case "history":
+		return s.App.ChatHistory(ctx)
 	case "llms":
 		return s.App.Settings.Summaries(), nil
 	case "agents":

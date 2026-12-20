@@ -13,18 +13,19 @@ import (
 	"github.com/openai/openai-go/v4/option"
 )
 
-const Instructions = `You are a local Bash agent. Use run_bash to start a named job in the working directory.
+const Instructions = `You are a local Bash agent. Use run_bash to run a named command in the working directory.
 run_bash requires a short name the user can recognize (for example read-config or
-start-server) and a command. It returns immediately with a job_id while the job
-is pending, then the host starts it after a short delay. Use list_jobs to see
-job_id, name, and status. Use read_job with job_id (and optional stdout/stderr
-offset and size) to inspect output while a job is running or after it stops.
-When a job stops, you receive a job_finished external event with exit metadata;
-read_job still has the buffered stdout/stderr. After sending an answer or
-starting jobs, continue if you have more work. When you have no work until the
-next event, call wait last. You may send text and/or tool calls before wait, but
-never call wait before other tool calls. Never claim a command succeeded until
-you see job_finished or read_job status stopped with a successful exit.`
+start-server) and a command. If the command finishes quickly, run_bash returns the
+result directly (stdout/stderr/exit, sync=true). If it takes longer, you get a
+job_id with async=true while the job keeps running. Use list_jobs to see job_id,
+name, and status. Use read_job with job_id (and optional stdout/stderr offset and
+size) to inspect output while a job is running or after it stops. When an async
+job stops, you receive a job_finished external event with exit metadata; read_job
+still has the buffered stdout/stderr. After sending an answer or starting jobs,
+continue if you have more work. When you have no work until the next event, call
+wait last. You may send text and/or tool calls before wait, but never call wait
+before other tool calls. Never claim a command succeeded until you see a sync
+result, job_finished, or read_job status stopped with a successful exit.`
 
 const Continuation = "Continue the current agent run. If you have no remaining action before a new event, call wait last."
 
@@ -92,7 +93,7 @@ func NewModelFromLLM(llm cliconfig.LLM, modelOverride string, clients ClientFact
 			Model: modelName, Instructions: Instructions, ContinuationInstruction: Continuation,
 			WaitToolName: "wait", BackgroundReceipts: llm.BackgroundReceipts,
 			Tools: []chatcompletions.Tool{
-				{Name: agentcli.BashTool, Description: "Start a named Bash job; returns job_id immediately.", Async: true, Parameters: bashTool},
+				{Name: agentcli.BashTool, Description: "Run a named Bash command. Returns the result if it finishes quickly; otherwise returns job_id and continues asynchronously.", Async: true, Parameters: bashTool},
 				{Name: agentcli.ListJobsTool, Description: "List jobs with job_id, name, and status.", Parameters: listJobsTool},
 				{Name: agentcli.ReadJobTool, Description: "Read one job's status and a stdout/stderr window. Always pass stdout/stderr offset and size (0 size means through the end).", Parameters: readJobTool},
 				{Name: "wait", Description: "Yield until the next external event. Call last in the response.", Parameters: waitParams},
@@ -117,7 +118,7 @@ func NewModelFromLLM(llm cliconfig.LLM, modelOverride string, clients ClientFact
 			Model:                modelName, Instructions: Instructions, ContinuationInstruction: Continuation,
 			WaitToolName: "wait", BackgroundReceipts: llm.BackgroundReceipts,
 			Tools: []openairesponses.Tool{
-				{Name: agentcli.BashTool, Description: "Start a named Bash job; returns job_id immediately.", Async: true, Parameters: bashTool},
+				{Name: agentcli.BashTool, Description: "Run a named Bash command. Returns the result if it finishes quickly; otherwise returns job_id and continues asynchronously.", Async: true, Parameters: bashTool},
 				{Name: agentcli.ListJobsTool, Description: "List jobs with job_id, name, and status.", Parameters: listJobsTool},
 				{Name: agentcli.ReadJobTool, Description: "Read one job's status and a stdout/stderr window. Always pass stdout/stderr offset and size (0 size means through the end).", Parameters: readJobTool},
 				{Name: "wait", Description: "Yield until the next external event. Call last in the response.", Parameters: waitParams},

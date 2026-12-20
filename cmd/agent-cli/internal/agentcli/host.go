@@ -3,12 +3,10 @@ package agentcli
 import (
 	"context"
 	"crypto/rand"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
-	"math/big"
 	"slices"
 	"sync"
 	"time"
@@ -17,11 +15,10 @@ import (
 )
 
 type HostOptions struct {
-	// StartDelay is the pending delay before a job starts. Zero disables it.
-	// When RandomizeStartDelay is true, each job waits uniformly in [0, StartDelay].
-	StartDelay time.Duration
-	// RandomizeStartDelay selects a per-job delay in [0, StartDelay].
-	RandomizeStartDelay bool
+	// SyncWait is how long run_bash waits for completion before returning a
+	// job_id. If the command finishes within SyncWait, the ToolResult is the
+	// full stdout/stderr/exit payload (sync). Zero always returns job_id.
+	SyncWait time.Duration
 	// Color enables ANSI colors on developer tool traces when writing to a TTY.
 	Color bool
 	// Notify receives host-side observation events (tool traces, assistant text).
@@ -181,9 +178,10 @@ func (h *Host) startBash(ctx context.Context, ref zeroloop.AgentRef, message zer
 		summary: JobSummary{
 			JobID:     jobID,
 			Name:      request.Name,
-			Status:    JobPending,
+			Status:    JobRunning,
 			Command:   request.Command,
 			CreatedAt: now,
+			StartedAt: &now,
 		},
 		stdout: newStreamBuffer(limit),
 		stderr: newStreamBuffer(limit),
@@ -206,58 +204,74 @@ func (h *Host) startBash(ctx context.Context, ref zeroloop.AgentRef, message zer
 	h.state.Active++
 	h.state.Revision++
 	h.mu.Unlock()
-
-	accepted := JobAccepted{JobID: jobID, Name: request.Name, Status: JobPending, Command: request.Command}
-	if err := h.replyJSON(ctx, ref, message.CallID, "bash-accept:"+message.CallID, accepted); err != nil {
-		cancel()
-		h.finishRecord(jobID, nil, "failed to accept job: "+err.Error())
-		return err
-	}
 	h.logTool("bash", jobID, request.Name)
 
+	waiter, err := h.executor.Start(jobCtx, request, rec.stdout, rec.stderr)
+	if err != nil {
+		cancel()
+		h.finishRecord(jobID, nil, err.Error())
+		return h.replyJSON(ctx, ref, message.CallID, "bash-result:"+message.CallID, BashCompleted{
+			JobID: jobID, Name: request.Name, Status: JobStopped, Error: err.Error(), Sync: true,
+		})
+	}
+
+	done := make(chan BashResult, 1)
 	h.wg.Add(1)
 	go func() {
 		defer h.wg.Done()
-		h.runJob(jobCtx, poster, rec, request)
+		defer cancel()
+		done <- waiter.Wait()
 	}()
-	return nil
+
+	syncWait := h.options.SyncWait
+	if syncWait < 0 {
+		syncWait = 0
+	}
+	timer := time.NewTimer(syncWait)
+	defer timer.Stop()
+	select {
+	case result := <-done:
+		h.finishRecord(jobID, result.ExitCode, result.Error)
+		return h.replyJSON(ctx, ref, message.CallID, "bash-result:"+message.CallID, h.completedPayload(jobID, true))
+	case <-timer.C:
+		accepted := JobAccepted{
+			JobID: jobID, Name: request.Name, Status: JobRunning, Command: request.Command, Async: true,
+		}
+		if err := h.replyJSON(ctx, ref, message.CallID, "bash-accept:"+message.CallID, accepted); err != nil {
+			cancel()
+			return err
+		}
+		h.wg.Add(1)
+		go func() {
+			defer h.wg.Done()
+			result := <-done
+			h.finishRecord(jobID, result.ExitCode, result.Error)
+			h.postFinished(poster, rec)
+		}()
+		return nil
+	}
 }
 
-func (h *Host) runJob(ctx context.Context, poster Poster, rec *jobRecord, request BashRequest) {
-	defer rec.cancel()
-	delay := h.options.StartDelay
-	if h.options.RandomizeStartDelay {
-		delay = randomDelay(delay)
-	}
-	if delay > 0 {
-		timer := time.NewTimer(delay)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			h.finishRecord(rec.summary.JobID, nil, ctx.Err().Error())
-			h.postFinished(poster, rec)
-			return
-		case <-timer.C:
-		}
-	}
-	started := time.Now().UTC()
+func (h *Host) completedPayload(jobID string, sync bool) BashCompleted {
 	h.mu.Lock()
-	if current := h.byID[rec.summary.JobID]; current != nil && current.summary.Status == JobPending {
-		current.summary.Status = JobRunning
-		current.summary.StartedAt = &started
-		h.state.Revision++
+	defer h.mu.Unlock()
+	rec := h.byID[jobID]
+	if rec == nil {
+		return BashCompleted{JobID: jobID, Status: JobStopped, Sync: sync, Error: "job missing"}
 	}
-	h.mu.Unlock()
-
-	waiter, err := h.executor.Start(ctx, request, rec.stdout, rec.stderr)
-	if err != nil {
-		h.finishRecord(rec.summary.JobID, nil, err.Error())
-		h.postFinished(poster, rec)
-		return
+	stdout, _ := rec.stdout.Slice(0, 0)
+	stderr, _ := rec.stderr.Slice(0, 0)
+	return BashCompleted{
+		JobID:     jobID,
+		Name:      rec.summary.Name,
+		Status:    rec.summary.Status,
+		ExitCode:  rec.summary.ExitCode,
+		Error:     rec.summary.Error,
+		Stdout:    stdout,
+		Stderr:    stderr,
+		Truncated: rec.stdout.truncated || rec.stderr.truncated,
+		Sync:      sync,
 	}
-	result := waiter.Wait()
-	h.finishRecord(rec.summary.JobID, result.ExitCode, result.Error)
-	h.postFinished(poster, rec)
 }
 
 func (h *Host) finishRecord(jobID string, exitCode *int, errText string) {
@@ -443,21 +457,6 @@ func newJobID() string {
 		return fmt.Sprintf("job_%d", time.Now().UnixNano())
 	}
 	return "job_" + hex.EncodeToString(b[:])
-}
-
-func randomDelay(max time.Duration) time.Duration {
-	if max <= 0 {
-		return 0
-	}
-	n, err := rand.Int(rand.Reader, big.NewInt(int64(max)+1))
-	if err != nil {
-		var b [8]byte
-		if _, readErr := rand.Read(b[:]); readErr != nil {
-			return max / 2
-		}
-		return time.Duration(binary.LittleEndian.Uint64(b[:]) % uint64(max+1))
-	}
-	return time.Duration(n.Int64())
 }
 
 type streamBuffer struct {

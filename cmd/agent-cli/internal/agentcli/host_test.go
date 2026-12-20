@@ -14,6 +14,7 @@ import (
 
 type fakeExecutor struct {
 	started chan struct{}
+	delay   time.Duration
 }
 
 func (f fakeExecutor) Execute(ctx context.Context, req agentcli.BashRequest) agentcli.BashResult {
@@ -29,12 +30,17 @@ func (f fakeExecutor) Start(ctx context.Context, req agentcli.BashRequest, stdou
 	case f.started <- struct{}{}:
 	default:
 	}
-	return delayWaiter{ctx: ctx, stdout: stdout}, nil
+	delay := f.delay
+	if delay == 0 {
+		delay = 30 * time.Millisecond
+	}
+	return delayWaiter{ctx: ctx, stdout: stdout, delay: delay}, nil
 }
 
 type delayWaiter struct {
 	ctx    context.Context
 	stdout io.Writer
+	delay  time.Duration
 }
 
 func (d delayWaiter) Wait() agentcli.BashResult {
@@ -42,7 +48,7 @@ func (d delayWaiter) Wait() agentcli.BashResult {
 	select {
 	case <-d.ctx.Done():
 		return agentcli.BashResult{Error: d.ctx.Err().Error()}
-	case <-time.After(30 * time.Millisecond):
+	case <-time.After(d.delay):
 		code := 0
 		return agentcli.BashResult{Stdout: "hello-out", ExitCode: &code}
 	}
@@ -60,10 +66,10 @@ func (m *memoryPoster) Post(_ context.Context, _ zeroloop.AgentRef, event zerolo
 	return zeroloop.EventSeq(len(m.events)), nil
 }
 
-func TestHostAcceptsNamedJobAndStreamsStatus(t *testing.T) {
+func TestHostSyncCompletesWithinWait(t *testing.T) {
 	started := make(chan struct{}, 1)
-	host := agentcli.NewHost(fakeExecutor{started: started}, io.Discard, agentcli.HostOptions{
-		StartDelay: 40 * time.Millisecond,
+	host := agentcli.NewHost(fakeExecutor{started: started, delay: 20 * time.Millisecond}, io.Discard, agentcli.HostOptions{
+		SyncWait: 200 * time.Millisecond,
 	})
 	poster := &memoryPoster{}
 	host.SetPoster(poster)
@@ -85,53 +91,87 @@ func TestHostAcceptsNamedJobAndStreamsStatus(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	jobs := host.ListJobs()
-	if len(jobs) != 1 || jobs[0].Status != agentcli.JobPending || jobs[0].Name != "read-file" {
-		t.Fatalf("pending jobs = %+v", jobs)
-	}
-	select {
-	case <-started:
-		t.Fatal("process started before pending delay")
-	case <-time.After(20 * time.Millisecond):
-	}
 	select {
 	case <-started:
 	case <-time.After(time.Second):
 		t.Fatal("process did not start")
 	}
-	var snap agentcli.JobSnapshot
-	deadline := time.Now().Add(time.Second)
-	for {
-		var err error
-		snap, err = host.ReadJob(agentcli.JobReadRequest{JobID: jobs[0].JobID, StdoutOffset: 0, StdoutSize: 4})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if snap.Status == agentcli.JobRunning || snap.Status == agentcli.JobStopped {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("job never left pending: %+v", snap)
-		}
-		time.Sleep(5 * time.Millisecond)
+	poster.mu.Lock()
+	defer poster.mu.Unlock()
+	if len(poster.events) != 1 || poster.events[0].Kind != zeroloop.ToolResult {
+		t.Fatalf("events = %+v", poster.events)
 	}
-	deadline = time.Now().Add(time.Second)
+	var completed agentcli.BashCompleted
+	if err := json.Unmarshal(poster.events[0].Payload, &completed); err != nil {
+		t.Fatal(err)
+	}
+	if !completed.Sync || completed.Status != agentcli.JobStopped || completed.Stdout != "hello-out" {
+		t.Fatalf("completed = %+v", completed)
+	}
+	if host.State().Active != 0 {
+		t.Fatalf("active = %d", host.State().Active)
+	}
+	cancel()
+	<-done
+}
+
+func TestHostAsyncAfterSyncWait(t *testing.T) {
+	started := make(chan struct{}, 1)
+	host := agentcli.NewHost(fakeExecutor{started: started, delay: 150 * time.Millisecond}, io.Discard, agentcli.HostOptions{
+		SyncWait: 40 * time.Millisecond,
+	})
+	poster := &memoryPoster{}
+	host.SetPoster(poster)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		host.Run(ctx)
+	}()
+
+	ref := zeroloop.AgentRef{WorkspaceID: "ws", AgentID: "a"}
+	args, _ := json.Marshal(agentcli.BashRequest{Name: "slow", Command: "sleep"})
+	if err := host.Handle(t.Context(), ref, zeroloop.Delivery{
+		ID: "1",
+		Message: zeroloop.Message{
+			Kind: zeroloop.ToolCall, ToolName: agentcli.BashTool, CallID: "c1", Payload: args,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	poster.mu.Lock()
+	if len(poster.events) != 1 || poster.events[0].Kind != zeroloop.ToolResult {
+		poster.mu.Unlock()
+		t.Fatalf("want async accept, got %+v", poster.events)
+	}
+	var accepted agentcli.JobAccepted
+	if err := json.Unmarshal(poster.events[0].Payload, &accepted); err != nil {
+		poster.mu.Unlock()
+		t.Fatal(err)
+	}
+	poster.mu.Unlock()
+	if !accepted.Async || accepted.Status != agentcli.JobRunning || accepted.JobID == "" {
+		t.Fatalf("accepted = %+v", accepted)
+	}
+
+	deadline := time.Now().Add(time.Second)
 	for host.State().Active != 0 {
 		if time.Now().After(deadline) {
 			t.Fatal("job did not become inactive")
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
-	snap, err := host.ReadJob(agentcli.JobReadRequest{JobID: jobs[0].JobID})
+	snap, err := host.ReadJob(agentcli.JobReadRequest{JobID: accepted.JobID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snap.Status != agentcli.JobStopped || snap.ExitCode == nil || *snap.ExitCode != 0 || snap.Stdout != "hello-out" {
+	if snap.Status != agentcli.JobStopped || snap.Stdout != "hello-out" {
 		t.Fatalf("stopped snapshot = %+v", snap)
 	}
 	poster.mu.Lock()
 	defer poster.mu.Unlock()
-	if len(poster.events) < 2 || poster.events[0].Kind != zeroloop.ToolResult || poster.events[len(poster.events)-1].Kind != zeroloop.ExternalEvent {
+	if len(poster.events) < 2 || poster.events[len(poster.events)-1].Kind != zeroloop.ExternalEvent {
 		t.Fatalf("events = %+v", poster.events)
 	}
 	cancel()

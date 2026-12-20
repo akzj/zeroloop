@@ -29,12 +29,26 @@ type BashRequest struct {
 	Command string `json:"command"`
 }
 
-// JobAccepted is the immediate ToolResult for run_bash.
+// JobAccepted is the ToolResult when run_bash exceeds SyncWait and stays async.
 type JobAccepted struct {
 	JobID   string    `json:"job_id"`
 	Name    string    `json:"name"`
 	Status  JobStatus `json:"status"`
 	Command string    `json:"command,omitempty"`
+	Async   bool      `json:"async"`
+}
+
+// BashCompleted is the ToolResult when run_bash finishes within SyncWait.
+type BashCompleted struct {
+	JobID     string    `json:"job_id"`
+	Name      string    `json:"name"`
+	Status    JobStatus `json:"status"`
+	ExitCode  *int      `json:"exit_code,omitempty"`
+	Error     string    `json:"error,omitempty"`
+	Stdout    string    `json:"stdout"`
+	Stderr    string    `json:"stderr"`
+	Truncated bool      `json:"truncated,omitempty"`
+	Sync      bool      `json:"sync"`
 }
 
 // JobFinishedEvent is posted as an ExternalEvent when a bash job stops.

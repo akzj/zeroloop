@@ -56,8 +56,10 @@ func run(ctx context.Context, args []string, input io.Reader, out, log io.Writer
 	modelName := flags.String("model", "", "override the default LLM model name")
 	prompt := flags.String("prompt", "", "send one message and exit when the agent is waiting (cli only)")
 	timeout := flags.Duration("bash-timeout", 30*time.Second, "maximum duration per Bash command")
-	startDelay := flags.Duration("bash-start-delay", 3*time.Second, "max random delay before a bash job leaves pending (uniform in [0, delay])")
+	syncWait := flags.Duration("bash-sync-wait", 3*time.Second, "wait this long for run_bash to finish before returning a job_id (0 = always async)")
 	addr := flags.String("addr", "127.0.0.1:8787", "HTTP listen address (webui only)")
+	uiPath := flags.String("ui", "", "path to index.html for live serve/hot-reload (default: auto-discover)")
+	noHot := flags.Bool("no-hot", false, "disable HTML hot-reload (webui only)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -70,7 +72,7 @@ func run(ctx context.Context, args []string, input io.Reader, out, log io.Writer
 
 	app, err := apphost.Open(ctx, apphost.Options{
 		Dir: *dir, StatePath: *state, ConfigPath: *configPath, ModelOverride: *modelName,
-		BashTimeout: *timeout, StartDelay: *startDelay, Output: out, Log: log,
+		BashTimeout: *timeout, SyncWait: *syncWait, Output: out, Log: log,
 		Color: apphost.ColorEnabled(out), Clients: clients,
 	})
 	if err != nil {
@@ -84,7 +86,9 @@ func run(ctx context.Context, args []string, input io.Reader, out, log io.Writer
 
 	switch mode {
 	case "webui":
-		return webui.New(app, *addr).ListenAndServe(ctx)
+		return webui.New(app, webui.Options{
+			Addr: *addr, IndexHTML: *uiPath, DisableHotReload: *noHot,
+		}).ListenAndServe(ctx)
 	default:
 		return runCLI(ctx, app, input, *prompt, terminal)
 	}

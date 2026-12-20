@@ -71,7 +71,7 @@ func TestCLIExecutesBashAndResumesWaitingConversation(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	runPrompt := func(prompt string) {
 		t.Helper()
-		args := []string{"-dir", dir, "-prompt", prompt, "-bash-start-delay", "0"}
+		args := []string{"-dir", dir, "-prompt", prompt, "-bash-sync-wait", "0"}
 		factory := apphost.ClientFactories{
 			Responses: func(config cliconfig.Responses) (openairesponses.Client, error) {
 				if config.APIKeyEnv != "FIXTURE_KEY" || config.BaseURL != "https://fixture.example.test/v1" {
@@ -145,7 +145,7 @@ func scriptedResponse(dir string, step int32, request responseRequest) (map[stri
 		if err := json.Unmarshal([]byte(request.Input[0].Output), &accepted); err != nil {
 			return nil, err
 		}
-		if accepted.JobID == "" || accepted.Name != "fixture-run" || accepted.Status != agentcli.JobPending {
+		if accepted.JobID == "" || accepted.Name != "fixture-run" || accepted.Status != agentcli.JobRunning || !accepted.Async {
 			return nil, fmt.Errorf("bad acceptance: %+v", accepted)
 		}
 		go func() {

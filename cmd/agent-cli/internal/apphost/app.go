@@ -30,9 +30,9 @@ type Options struct {
 	StatePath    string
 	ConfigPath   string
 	ModelOverride string
-	BashTimeout  time.Duration
-	StartDelay   time.Duration
-	Output       io.Writer
+	BashTimeout time.Duration
+	SyncWait    time.Duration
+	Output      io.Writer
 	Log          io.Writer
 	Color        bool
 	Clients      ClientFactories
@@ -100,9 +100,8 @@ func Open(ctx context.Context, opt Options) (*App, error) {
 		return nil, err
 	}
 	host := agentcli.NewHost(executor, opt.Output, agentcli.HostOptions{
-		StartDelay:          opt.StartDelay,
-		RandomizeStartDelay: opt.StartDelay > 0,
-		Color:               opt.Color,
+		SyncWait: opt.SyncWait,
+		Color:    opt.Color,
 		Notify: func(topic string, payload any) {
 			bus.Publish(topic, payload)
 		},
@@ -360,6 +359,10 @@ func (a *App) Snapshot(ctx context.Context) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
+	chat, err := a.ChatHistory(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var exchange any
 	if record.Checkpoint.LastExchange != nil {
 		exchange = record.Checkpoint.LastExchange
@@ -370,6 +373,7 @@ func (a *App) Snapshot(ctx context.Context) (map[string]any, error) {
 		"llms":          a.Settings.Summaries(),
 		"jobs":          a.Host.ListJobs(),
 		"status":        status,
+		"history":       chat,
 		"last_exchange": exchange,
 	}, nil
 }

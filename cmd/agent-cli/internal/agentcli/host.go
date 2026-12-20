@@ -23,6 +23,8 @@ type HostOptions struct {
 	Color bool
 	// Notify receives host-side observation events (tool traces, assistant text).
 	Notify func(topic string, payload any)
+	// ResolveAgent maps an agent_id to a mailbox ref for send_to. Optional until set.
+	ResolveAgent func(agentID string) (zeroloop.AgentRef, bool)
 }
 
 type Host struct {
@@ -65,8 +67,13 @@ func NewHost(executor Executor, output io.Writer, options HostOptions) *Host {
 		executor: executor,
 		output:   output,
 		options:  options,
-		seen:     make(map[callKey]bool),
-		byID:     make(map[string]*jobRecord),
+		// rootCtx falls back to Background until Run provides the real
+		// lifecycle context. Handlers may fire before the Run goroutine has
+		// executed past the assignment; a nil root would otherwise reject
+		// jobs with a misleading "poster not configured" error.
+		rootCtx: context.Background(),
+		seen:    make(map[callKey]bool),
+		byID:    make(map[string]*jobRecord),
 	}
 }
 
@@ -75,6 +82,13 @@ func (h *Host) SetPoster(poster Poster) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.poster = poster
+}
+
+// SetResolveAgent installs the peer lookup used by send_to.
+func (h *Host) SetResolveAgent(fn func(agentID string) (zeroloop.AgentRef, bool)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.options.ResolveAgent = fn
 }
 
 // Recover prepares a result for each interrupted call that does not already
@@ -153,6 +167,8 @@ func (h *Host) Handle(ctx context.Context, ref zeroloop.AgentRef, delivery zerol
 			}
 			h.logTool("read_job", snap.JobID, snap.Name)
 			return h.replyJSON(ctx, ref, message.CallID, "read-job:"+message.CallID, snap)
+		case SendToTool:
+			return h.sendTo(ctx, ref, message)
 		default:
 			h.logTool(message.ToolName, message.CallID, "")
 			return h.replyJSON(ctx, ref, message.CallID, "unknown-tool:"+message.CallID, map[string]string{
@@ -162,6 +178,61 @@ func (h *Host) Handle(ctx context.Context, ref zeroloop.AgentRef, delivery zerol
 	default:
 		return fmt.Errorf("unexpected CLI output %q", message.Kind)
 	}
+}
+
+func (h *Host) sendTo(ctx context.Context, from zeroloop.AgentRef, message zeroloop.Message) error {
+	var req SendToRequest
+	if err := json.Unmarshal(message.Payload, &req); err != nil || req.To == "" || req.Text == "" {
+		h.logTool("send_to", message.CallID, "")
+		return h.replyJSON(ctx, from, message.CallID, "send-to:"+message.CallID, map[string]string{
+			"error": "send_to requires nonempty to and text",
+		})
+	}
+	h.logTool("send_to", message.CallID, req.To)
+	fromID := string(from.AgentID)
+	if req.To == UserID {
+		line := fmt.Sprintf("[%s → user] %s", fromID, req.Text)
+		h.mu.Lock()
+		_, err := fmt.Fprintln(h.output, line)
+		h.mu.Unlock()
+		if err != nil {
+			return h.replyJSON(ctx, from, message.CallID, "send-to:"+message.CallID, map[string]string{"error": err.Error()})
+		}
+		h.notify("assistant", map[string]string{"text": req.Text, "from": fromID, "to": UserID})
+		h.notify("send_to", map[string]string{"from": fromID, "to": UserID, "text": req.Text})
+		return h.replyJSON(ctx, from, message.CallID, "send-to:"+message.CallID, SendToResult{To: UserID, Status: "delivered"})
+	}
+	if req.To == fromID {
+		return h.replyJSON(ctx, from, message.CallID, "send-to:"+message.CallID, map[string]string{
+			"error": "cannot send_to self",
+		})
+	}
+	h.mu.Lock()
+	resolve := h.options.ResolveAgent
+	poster := h.poster
+	h.mu.Unlock()
+	if resolve == nil || poster == nil {
+		return h.replyJSON(ctx, from, message.CallID, "send-to:"+message.CallID, map[string]string{
+			"error": "send_to peer routing is not configured",
+		})
+	}
+	target, ok := resolve(req.To)
+	if !ok {
+		return h.replyJSON(ctx, from, message.CallID, "send-to:"+message.CallID, map[string]string{
+			"error": fmt.Sprintf("unknown agent %q", req.To),
+		})
+	}
+	payload, _ := json.Marshal(AgentMessageEvent{Type: "agent_message", From: fromID, Text: req.Text})
+	eventID := "agent-message:" + message.CallID
+	if _, err := poster.Post(ctx, target, zeroloop.Event{
+		ID: eventID, Kind: zeroloop.ExternalEvent, Payload: payload,
+	}); err != nil {
+		return h.replyJSON(ctx, from, message.CallID, "send-to:"+message.CallID, map[string]string{
+			"error": err.Error(),
+		})
+	}
+	h.notify("send_to", map[string]string{"from": fromID, "to": req.To, "text": req.Text})
+	return h.replyJSON(ctx, from, message.CallID, "send-to:"+message.CallID, SendToResult{To: req.To, Status: "delivered"})
 }
 
 func (h *Host) startBash(ctx context.Context, ref zeroloop.AgentRef, message zeroloop.Message) error {
@@ -192,8 +263,11 @@ func (h *Host) startBash(ctx context.Context, ref zeroloop.AgentRef, message zer
 	root := h.rootCtx
 	poster := h.poster
 	h.mu.Unlock()
-	if poster == nil || root == nil {
+	if poster == nil {
 		return fmt.Errorf("host poster is not configured")
+	}
+	if root == nil {
+		return fmt.Errorf("host has no root context")
 	}
 	jobCtx, cancel := context.WithCancel(root)
 	rec.cancel = cancel
@@ -358,6 +432,8 @@ func colorizeTool(kind, line string) string {
 		color = "\033[35m" // magenta
 	case "read_job":
 		color = "\033[33m" // yellow
+	case "send_to":
+		color = "\033[32m" // green
 	}
 	return color + line + reset
 }

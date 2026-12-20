@@ -207,8 +207,8 @@ func checkTools(tools []struct {
 	Name  string `json:"name"`
 	Async bool   `json:"async"`
 }) error {
-	if len(tools) != 4 {
-		return fmt.Errorf("tool count = %d, want 4: %+v", len(tools), tools)
+	if len(tools) != 5 {
+		return fmt.Errorf("tool count = %d, want 5: %+v", len(tools), tools)
 	}
 	want := []struct {
 		name  string
@@ -217,6 +217,7 @@ func checkTools(tools []struct {
 		{"run_bash", true},
 		{"list_jobs", false},
 		{"read_job", false},
+		{"send_to", false},
 		{"wait", false},
 	}
 	for i, tool := range tools {

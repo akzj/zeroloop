@@ -1,9 +1,11 @@
 package agentcli_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -173,6 +175,61 @@ func TestHostAsyncAfterSyncWait(t *testing.T) {
 	defer poster.mu.Unlock()
 	if len(poster.events) < 2 || poster.events[len(poster.events)-1].Kind != zeroloop.ExternalEvent {
 		t.Fatalf("events = %+v", poster.events)
+	}
+	cancel()
+	<-done
+}
+
+func TestHostSendToUserAndPeer(t *testing.T) {
+	var out bytes.Buffer
+	host := agentcli.NewHost(fakeExecutor{started: make(chan struct{}, 1)}, &out, agentcli.HostOptions{})
+	poster := &memoryPoster{}
+	host.SetPoster(poster)
+	host.SetResolveAgent(func(id string) (zeroloop.AgentRef, bool) {
+		if id != "peer" {
+			return zeroloop.AgentRef{}, false
+		}
+		return zeroloop.AgentRef{WorkspaceID: "ws", AgentID: "peer"}, true
+	})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		host.Run(ctx)
+	}()
+
+	from := zeroloop.AgentRef{WorkspaceID: "ws", AgentID: "bash"}
+	userArgs, _ := json.Marshal(agentcli.SendToRequest{To: agentcli.UserID, Text: "hello user"})
+	if err := host.Handle(t.Context(), from, zeroloop.Delivery{
+		ID: "d1", Message: zeroloop.Message{Kind: zeroloop.ToolCall, ToolName: agentcli.SendToTool, CallID: "s1", Payload: userArgs},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "hello user") {
+		t.Fatalf("stdout = %q", out.String())
+	}
+
+	peerArgs, _ := json.Marshal(agentcli.SendToRequest{To: "peer", Text: "hello peer"})
+	if err := host.Handle(t.Context(), from, zeroloop.Delivery{
+		ID: "d2", Message: zeroloop.Message{Kind: zeroloop.ToolCall, ToolName: agentcli.SendToTool, CallID: "s2", Payload: peerArgs},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	poster.mu.Lock()
+	defer poster.mu.Unlock()
+	var found bool
+	for _, ev := range poster.events {
+		if ev.Kind != zeroloop.ExternalEvent {
+			continue
+		}
+		var msg agentcli.AgentMessageEvent
+		if json.Unmarshal(ev.Payload, &msg) == nil && msg.Type == "agent_message" && msg.From == "bash" && msg.Text == "hello peer" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("missing peer agent_message in %+v", poster.events)
 	}
 	cancel()
 	<-done

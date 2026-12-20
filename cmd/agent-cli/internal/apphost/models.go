@@ -21,11 +21,13 @@ job_id with async=true while the job keeps running. Use list_jobs to see job_id,
 name, and status. Use read_job with job_id (and optional stdout/stderr offset and
 size) to inspect output while a job is running or after it stops. When an async
 job stops, you receive a job_finished external event with exit metadata; read_job
-still has the buffered stdout/stderr. After sending an answer or starting jobs,
-continue if you have more work. When you have no work until the next event, call
-wait last. You may send text and/or tool calls before wait, but never call wait
-before other tool calls. Never claim a command succeeded until you see a sync
-result, job_finished, or read_job status stopped with a successful exit.`
+still has the buffered stdout/stderr. Use send_to to message the human user
+(to="user") or another agent (to=<agent_id>). Prefer send_to for anything the
+user should see. After sending an answer or starting jobs, continue if you have
+more work. When you have no work until the next event, call wait last. You may
+send text and/or tool calls before wait, but never call wait before other tool
+calls. Never claim a command succeeded until you see a sync result, job_finished,
+or read_job status stopped with a successful exit.`
 
 const Continuation = "Continue the current agent run. If you have no remaining action before a new event, call wait last."
 
@@ -38,7 +40,7 @@ func DefaultClients() ClientFactories {
 	return ClientFactories{Responses: NewResponsesClient, Chat: NewChatClient}
 }
 
-func toolSchemas() (bash, listJobs, readJob, wait map[string]any) {
+func toolSchemas() (bash, listJobs, readJob, sendTo, wait map[string]any) {
 	bash = map[string]any{
 		"type": "object", "additionalProperties": false,
 		"required": []string{"name", "command"},
@@ -61,11 +63,22 @@ func toolSchemas() (bash, listJobs, readJob, wait map[string]any) {
 			"stderr_size":   map[string]any{"type": "integer", "minimum": 0, "description": "Max stderr bytes to return; 0 means through the end."},
 		},
 	}
+	sendTo = map[string]any{
+		"type": "object", "additionalProperties": false,
+		"required": []string{"to", "text"},
+		"properties": map[string]any{
+			"to": map[string]any{
+				"type":        "string",
+				"description": `Recipient: "user" for the human, or another agent's id.`,
+			},
+			"text": map[string]any{"type": "string", "description": "Message body to deliver."},
+		},
+	}
 	wait = map[string]any{
 		"type": "object", "additionalProperties": false, "properties": map[string]any{},
 		"required": []string{},
 	}
-	return bash, listJobs, readJob, wait
+	return bash, listJobs, readJob, sendTo, wait
 }
 
 func NewModelFromLLM(llm cliconfig.LLM, modelOverride string, clients ClientFactories) (zeroloop.Model, error) {
@@ -76,7 +89,7 @@ func NewModelFromLLM(llm cliconfig.LLM, modelOverride string, clients ClientFact
 	if modelName == "" {
 		modelName = DefaultModelName(llm.Provider)
 	}
-	bashTool, listJobsTool, readJobTool, waitParams := toolSchemas()
+	bashTool, listJobsTool, readJobTool, sendToTool, waitParams := toolSchemas()
 	switch llm.Provider {
 	case cliconfig.ProviderChat:
 		if clients.Chat == nil {
@@ -96,6 +109,7 @@ func NewModelFromLLM(llm cliconfig.LLM, modelOverride string, clients ClientFact
 				{Name: agentcli.BashTool, Description: "Run a named Bash command. Returns the result if it finishes quickly; otherwise returns job_id and continues asynchronously.", Async: true, Parameters: bashTool},
 				{Name: agentcli.ListJobsTool, Description: "List jobs with job_id, name, and status.", Parameters: listJobsTool},
 				{Name: agentcli.ReadJobTool, Description: "Read one job's status and a stdout/stderr window. Always pass stdout/stderr offset and size (0 size means through the end).", Parameters: readJobTool},
+				{Name: agentcli.SendToTool, Description: `Send a message to the human (to="user") or another agent (to=<agent_id>).`, Parameters: sendToTool},
 				{Name: "wait", Description: "Yield until the next external event. Call last in the response.", Parameters: waitParams},
 			},
 		})
@@ -121,6 +135,7 @@ func NewModelFromLLM(llm cliconfig.LLM, modelOverride string, clients ClientFact
 				{Name: agentcli.BashTool, Description: "Run a named Bash command. Returns the result if it finishes quickly; otherwise returns job_id and continues asynchronously.", Async: true, Parameters: bashTool},
 				{Name: agentcli.ListJobsTool, Description: "List jobs with job_id, name, and status.", Parameters: listJobsTool},
 				{Name: agentcli.ReadJobTool, Description: "Read one job's status and a stdout/stderr window. Always pass stdout/stderr offset and size (0 size means through the end).", Parameters: readJobTool},
+				{Name: agentcli.SendToTool, Description: `Send a message to the human (to="user") or another agent (to=<agent_id>).`, Parameters: sendToTool},
 				{Name: "wait", Description: "Yield until the next external event. Call last in the response.", Parameters: waitParams},
 			},
 		})

@@ -129,6 +129,14 @@ func Open(ctx context.Context, opt Options) (*App, error) {
 		Clients: opt.Clients, ModelOverride: opt.ModelOverride, Log: opt.Log,
 		MetaPath: SessionMetaPath(opt.StatePath), cancelJobs: cancelJobs, jobsDone: jobsDone,
 	}
+	host.SetResolveAgent(func(agentID string) (zeroloop.AgentRef, bool) {
+		app.mu.Lock()
+		defer app.mu.Unlock()
+		if _, ok := app.Meta.Agents[agentID]; !ok {
+			return zeroloop.AgentRef{}, false
+		}
+		return zeroloop.AgentRef{WorkspaceID: app.Workspace, AgentID: zeroloop.AgentID(agentID)}, true
+	})
 	meta, err := LoadSessionMeta(app.MetaPath)
 	if err != nil {
 		cancelJobs()

@@ -86,6 +86,15 @@ func chatItemFromEntry(entry history.Entry) (ChatItem, bool) {
 		return item, true
 	case zeroloop.ExternalEvent:
 		item.Role = "system"
+		var msg struct {
+			Type string `json:"type"`
+			From string `json:"from"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(entry.Payload, &msg) == nil && msg.Type == "agent_message" && msg.Text != "" {
+			item.Text = fmt.Sprintf("from %s: %s", msg.From, msg.Text)
+			return item, true
+		}
 		item.Text = "event " + summarizeJSONPayload(entry.Payload)
 		return item, true
 	case zeroloop.Wait:

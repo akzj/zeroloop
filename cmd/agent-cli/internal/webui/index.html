@@ -461,6 +461,7 @@
       lastUserText: "",
       lastUserAt: 0,
       loadedAgent: null,
+      maxSeq: 0, // 已渲染的最高 history seq，统一去重游标
 
       // 输入 / 斜杠
       input: "",
@@ -579,9 +580,13 @@
         if (Array.isArray(snap.llms)) this.llms = snap.llms;
         if (Array.isArray(snap.jobs)) this.jobs = snap.jobs;
         if (opts && opts.force) {
+          // Agent 切换或强制刷新：清空并重放一次完整历史
+          this.msgs = [];
+          this.maxSeq = 0;
           if (Array.isArray(snap.history)) this.renderHistory(snap.history, true);
           this.loadedAgent = snap.session ? snap.session.active_agent : null;
         } else if (Array.isArray(snap.history)) {
+          // 增量：只追加 seq > maxSeq 的条目
           this.renderHistory(snap.history, false);
         }
       },
@@ -601,11 +606,19 @@
 
       renderHistory(items, force) {
         if (!Array.isArray(items)) return;
-        const last = force ? 0 : (this.msgs.length ? this.msgs[this.msgs.length - 1].seq : 0);
+        // 历史是唯一事实源：force 时整体重放（先清空），非 force 时移除实时
+        // 推送的 live 过渡消息后按 maxSeq 增量追加，避免"推送一次+拉取一次"双份。
+        if (force) {
+          this.msgs = [];
+          this.maxSeq = 0;
+        } else {
+          this.msgs = this.msgs.filter((m) => !m.live);
+        }
         let added = 0;
         items.forEach((it) => {
           const s = Number(it.seq || 0);
-          if (s <= last) return;
+          if (s <= this.maxSeq) return;
+          if (s > this.maxSeq) this.maxSeq = s;
           const role = it.role === "user" || it.role === "assistant" ? it.role
             : it.role === "tool" ? "tool-line" : "sys";
           this.msgs.push({ key: "h" + s, role, text: it.text || "", seq: s });
@@ -642,7 +655,13 @@
           return;
         }
         if (ev === "assistant") {
-          this.pushMsg("assistant", (p && p.text) || "");
+          const text = (p && p.text) || "";
+          const from = p && p.from;
+          this.pushMsg("assistant", from ? ("[" + from + "] " + text) : text);
+          return;
+        }
+        if (ev === "send_to" && p && p.to && p.to !== "user") {
+          this.pushMsg("sys", "send_to " + (p.from || "?") + " → " + p.to + ": " + (p.text || ""));
           return;
         }
         if (ev === "tool") {
@@ -657,12 +676,18 @@
           if (p && p.status) this.applyStatus({ status: p.status });
           if (p && p.error) this.pushMsg("err", "run error: " + p.error);
           this.request("jobs").then((j) => { if (Array.isArray(j)) this.jobs = j; }).catch(() => {});
+          // 增量拉取 history：把 seq > maxSeq 的新增消息补进来，不会重复已有推送
+          this.request("history").then((h) => {
+            if (Array.isArray(h)) this.renderHistory(h, false);
+          }).catch(() => {});
           return;
         }
       },
 
       pushMsg(role, text) {
-        this.msgs.push({ key: "n" + (++this.seq), role, text: text || "", seq: 0 });
+        // live 是实时推送的过渡视图；下一次历史渲染以已提交 history 为准，
+        // 清理 live 后按 seq 增量追加，保证同一条消息只渲染一次。
+        this.msgs.push({ key: "n" + (++this.seq), role, text: text || "", seq: 0, live: true });
         this.scrollBottom();
       },
 
@@ -731,6 +756,7 @@
               return;
             case "/clear":
               this.msgs = [];
+              this.maxSeq = 0;
               return;
             case "/history": {
               const h = await this.request("history");

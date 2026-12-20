@@ -13,7 +13,31 @@ const (
 	BashTool     = "run_bash"
 	ListJobsTool = "list_jobs"
 	ReadJobTool  = "read_job"
+	SendToTool   = "send_to"
+
+	// UserID is the send_to target for the human user surface (CLI/WebUI).
+	UserID = "user"
 )
+
+// SendToRequest routes a text message to the user or another agent.
+type SendToRequest struct {
+	// To is "user" for the human, or an agent_id for a peer agent.
+	To   string `json:"to"`
+	Text string `json:"text"`
+}
+
+// SendToResult acknowledges delivery of send_to.
+type SendToResult struct {
+	To     string `json:"to"`
+	Status string `json:"status"`
+}
+
+// AgentMessageEvent is posted as an ExternalEvent when one agent messages another.
+type AgentMessageEvent struct {
+	Type string `json:"type"` // agent_message
+	From string `json:"from"`
+	Text string `json:"text"`
+}
 
 type JobStatus string
 

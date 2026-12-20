@@ -228,6 +228,7 @@ Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、�
 
 - 宿主声明异步 `run_bash`，参数为 JSON 对象 `{"name":"...","command":"..."}`。`name` 是给用户看的短标签（例如 `read-config`、`start-server`）。命令立即启动；在 `-bash-sync-wait`（默认 3s）内结束则直接以 ToolResult 返回 stdout/stderr/exit（`sync=true`），否则先回传 `job_id`（`async=true`，状态 `running`），结束后再投递 `job_finished` 外部事件。完整输出仍可用 `read_job` 按 offset/size 读取。
 - 同步工具 `list_jobs` / `read_job` 查询内存中的任务表。交互命令 `/jobs`、`/job <id> [stdout_offset] [stdout_size]` 供用户直接查看。
+- 同步工具 `send_to`：`to="user"` 把文本交给人类面（CLI stdout / WebUI chat）；`to=<agent_id>` 向该 agent 邮箱投递 `agent_message` 外部事件并唤醒对方。不能发给自己。
 - `wait` 是普通工具。Responses 适配器可保存 response ID、已发送的会话位置和未回复的 wait ID；Chat 适配器始终从本地历史回放。只发文本或发出异步请求且没有新事件时，用宿主定义的续接指令发起下一次请求。
 - CLI 使用一个工作目录。退出后，已有 JSON 会话可以恢复。恢复时对仍没有结果的旧工具调用返回中断结果，避免自动重跑可能已有副作用的命令。Engine 的重放仍使用原交付 ID。进程内的 job 表不跨重启保留。
 

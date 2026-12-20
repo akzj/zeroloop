@@ -1,0 +1,219 @@
+package openairesponses
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"github.com/akzj/zeroloop"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/responses"
+)
+
+type Model struct {
+	client  Client
+	options Options
+	tools   []responses.ToolUnionParam
+	async   map[string]bool
+}
+
+type continuation struct {
+	ResponseID  string          `json:"response_id"`
+	Cursor      int             `json:"cursor"`
+	WaitCallID  string          `json:"wait_call_id,omitempty"`
+	ReceiptDue  []string        `json:"receipt_due,omitempty"`
+	ReceiptSent map[string]bool `json:"receipt_sent,omitempty"`
+}
+
+var _ zeroloop.Model = (*Model)(nil)
+
+func New(client Client, options Options) (*Model, error) {
+	if client == nil || options.Model == "" || options.WaitToolName == "" || options.ContinuationInstruction == "" {
+		return nil, fmt.Errorf("Responses client, model, wait tool and continuation instruction are required")
+	}
+	model := &Model{client: client, options: options, async: make(map[string]bool)}
+	seen := make(map[string]bool)
+	for _, tool := range options.Tools {
+		if tool.Name == "" || seen[tool.Name] {
+			return nil, fmt.Errorf("empty or duplicate tool name %q", tool.Name)
+		}
+		if tool.Name == options.WaitToolName && tool.Async {
+			return nil, fmt.Errorf("wait tool must be synchronous")
+		}
+		seen[tool.Name] = true
+		schema, err := json.Marshal(tool.Parameters)
+		if err != nil {
+			return nil, fmt.Errorf("encode schema for %s: %w", tool.Name, err)
+		}
+		var parameters map[string]any
+		if err := json.Unmarshal(schema, &parameters); err != nil {
+			return nil, err
+		}
+		param := responses.ToolParamOfFunction(tool.Name, parameters, true)
+		param.OfFunction.Description = openai.String(tool.Description)
+		if tool.Async {
+			param.OfFunction.Async = openai.Bool(true)
+			model.async[tool.Name] = true
+		}
+		model.tools = append(model.tools, param)
+	}
+	if !seen[options.WaitToolName] {
+		return nil, fmt.Errorf("wait tool %q is missing", options.WaitToolName)
+	}
+	return model, nil
+}
+
+func (m *Model) Generate(ctx context.Context, input zeroloop.ModelInput) (zeroloop.ModelOutput, error) {
+	var state continuation
+	if len(input.ModelState) != 0 {
+		if err := json.Unmarshal(input.ModelState, &state); err != nil {
+			return zeroloop.ModelOutput{}, fmt.Errorf("decode Responses continuation: %w", err)
+		}
+	}
+	if state.Cursor < 0 || state.Cursor > len(input.Messages) ||
+		(state.ResponseID == "" && (state.Cursor != 0 || state.WaitCallID != "")) {
+		return zeroloop.ModelOutput{}, fmt.Errorf("Responses continuation does not match conversation")
+	}
+
+	items, err := m.inputs(input.Messages[state.Cursor:], &state)
+	if err != nil {
+		return zeroloop.ModelOutput{}, err
+	}
+	params := responses.ResponseNewParams{
+		Model:             m.options.Model,
+		Instructions:      openai.String(m.options.Instructions),
+		ParallelToolCalls: openai.Bool(false),
+		Store:             openai.Bool(true),
+		Input:             responses.ResponseNewParamsInputUnion{OfInputItemList: items},
+		Tools:             m.tools,
+	}
+	if state.ResponseID != "" {
+		params.PreviousResponseID = openai.String(state.ResponseID)
+	}
+	response, err := m.client.New(ctx, params)
+	if err != nil {
+		return zeroloop.ModelOutput{}, err
+	}
+	if response == nil {
+		return zeroloop.ModelOutput{}, fmt.Errorf("missing Responses API response")
+	}
+	if response.Status != "completed" || response.ID == "" {
+		return zeroloop.ModelOutput{}, fmt.Errorf("Responses API returned status %q for response %q: %s", response.Status, response.ID, response.Error.Message)
+	}
+	output := zeroloop.ModelOutput{}
+	next := continuation{ResponseID: response.ID, ReceiptSent: state.ReceiptSent}
+	for _, item := range response.Output {
+		switch item.Type {
+		case "reasoning":
+			// The API includes reasoning through previous_response_id.
+		case "message":
+			text := messageText(item.AsMessage())
+			if text == "" {
+				continue
+			}
+			payload, _ := json.Marshal(text)
+			output.Messages = append(output.Messages, zeroloop.Message{Kind: zeroloop.AssistantMessage, Payload: payload})
+		case "function_call":
+			call := item.AsFunctionCall()
+			payload := json.RawMessage(call.Arguments)
+			if call.CallID == "" || call.Name == "" || !json.Valid(payload) {
+				return zeroloop.ModelOutput{}, fmt.Errorf("%w: malformed Responses function call", zeroloop.ErrModelProtocol)
+			}
+			message := zeroloop.Message{
+				Kind: zeroloop.ToolCall, ToolName: call.Name, CallID: call.CallID, Payload: payload,
+			}
+			if call.Name == m.options.WaitToolName {
+				message.Kind = zeroloop.Wait
+				next.WaitCallID = call.CallID
+			} else if m.options.BackgroundReceipts && m.async[call.Name] && !call.Async {
+				next.ReceiptDue = append(next.ReceiptDue, call.CallID)
+			}
+			output.Messages = append(output.Messages, message)
+		default:
+			return zeroloop.ModelOutput{}, fmt.Errorf("%w: unsupported Responses item %q", zeroloop.ErrModelProtocol, item.Type)
+		}
+	}
+	next.Cursor = len(input.Messages) + len(output.Messages)
+	output.ModelState, err = json.Marshal(next)
+	return output, err
+}
+
+func (m *Model) inputs(messages []zeroloop.Message, state *continuation) (responses.ResponseInputParam, error) {
+	items := make(responses.ResponseInputParam, 0, len(messages)+1)
+	if len(state.ReceiptDue) > 0 {
+		ready := make(map[string]bool)
+		for _, message := range messages {
+			if message.Kind == zeroloop.ToolResult {
+				ready[message.CallID] = true
+			}
+		}
+		for _, callID := range state.ReceiptDue {
+			if ready[callID] {
+				continue
+			}
+			if state.ReceiptSent == nil {
+				state.ReceiptSent = make(map[string]bool)
+			}
+			payload, _ := json.Marshal(map[string]string{"status": "pending", "call_id": callID})
+			items = append(items, toolOutput(callID, string(payload)))
+			state.ReceiptSent[callID] = true
+		}
+	}
+	for _, message := range messages {
+		switch message.Kind {
+		case zeroloop.UserMessage, zeroloop.ExternalEvent:
+			var text string
+			if json.Unmarshal(message.Payload, &text) != nil {
+				text = string(message.Payload)
+			}
+			items = append(items, responses.ResponseInputItemParamOfMessage(text, responses.EasyInputMessageRoleUser))
+		case zeroloop.ToolResult:
+			if state.ReceiptSent[message.CallID] {
+				payload, err := json.Marshal(struct {
+					Type   string          `json:"type"`
+					CallID string          `json:"call_id"`
+					Result json.RawMessage `json:"result"`
+				}{"background_tool_result", message.CallID, message.Payload})
+				if err != nil {
+					return nil, err
+				}
+				items = append(items, responses.ResponseInputItemParamOfMessage(string(payload), responses.EasyInputMessageRoleUser))
+				delete(state.ReceiptSent, message.CallID)
+			} else {
+				items = append(items, toolOutput(message.CallID, string(message.Payload)))
+			}
+		default:
+			return nil, fmt.Errorf("unexpected unsent message kind %q", message.Kind)
+		}
+	}
+	if state.WaitCallID != "" {
+		payload := fmt.Sprintf(`{"events_received":%d}`, len(messages))
+		items = append(items, toolOutput(state.WaitCallID, payload))
+	}
+	if len(items) == 0 {
+		items = append(items, responses.ResponseInputItemParamOfMessage(
+			m.options.ContinuationInstruction, responses.EasyInputMessageRoleDeveloper,
+		))
+	}
+	return items, nil
+}
+
+func toolOutput(callID, payload string) responses.ResponseInputItemUnionParam {
+	item := responses.ResponseInputItemParamOfFunctionCallOutput(payload)
+	item.OfFunctionCallOutput.CallID = openai.String(callID)
+	return item
+}
+
+func messageText(message responses.ResponseOutputMessage) string {
+	var text []string
+	for _, content := range message.Content {
+		switch content.Type {
+		case "output_text":
+			text = append(text, content.Text)
+		case "refusal":
+			text = append(text, content.Refusal)
+		}
+	}
+	return strings.Join(text, "\n")
+}

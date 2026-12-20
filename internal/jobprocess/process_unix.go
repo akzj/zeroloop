@@ -1,6 +1,6 @@
 //go:build unix
 
-package bashrunner
+package jobprocess
 
 import (
 	"errors"
@@ -9,7 +9,7 @@ import (
 	"syscall"
 )
 
-func configureProcess(command *exec.Cmd) {
+func Configure(command *exec.Cmd) {
 	// A new process group alone still shares the host's controlling terminal.
 	// A new session detaches Bash from it and makes Bash its own group leader,
 	// so cancellation can still address the entire process group by PID.

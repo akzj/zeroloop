@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/cmd/agent-cli/internal/agentcli"
+	"github.com/akzj/zeroloop/internal/jobprocess"
 )
 
 type Executor struct {
@@ -79,7 +80,7 @@ func (e *Executor) Start(ctx context.Context, request agentcli.BashRequest, stdo
 	command.Stdout = io.MultiWriter(stdout, outBuf)
 	command.Stderr = io.MultiWriter(stderr, errBuf)
 	command.WaitDelay = time.Second
-	configureProcess(command)
+	jobprocess.Configure(command)
 	if err := command.Start(); err != nil {
 		cancel()
 		return nil, err

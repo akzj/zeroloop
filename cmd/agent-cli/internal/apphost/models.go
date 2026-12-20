@@ -3,6 +3,7 @@ package apphost
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/chatcompletions"
@@ -121,6 +122,10 @@ func toolSchemas() (bash, listJobs, readJob, sendTo, wait map[string]any) {
 }
 
 func NewModelFromLLM(llm cliconfig.LLM, modelOverride string, clients ClientFactories) (zeroloop.Model, error) {
+	return newModelFromLLM(llm, modelOverride, clients, nil)
+}
+
+func newModelFromLLM(llm cliconfig.LLM, modelOverride string, clients ClientFactories, tasks []string) (zeroloop.Model, error) {
 	modelName := modelOverride
 	if modelName == "" {
 		modelName = llm.Model
@@ -128,7 +133,14 @@ func NewModelFromLLM(llm cliconfig.LLM, modelOverride string, clients ClientFact
 	if modelName == "" {
 		modelName = DefaultModelName(llm.Provider)
 	}
-	bashTool, listJobsTool, readJobTool, sendToTool, waitParams := toolSchemas()
+	execParams, listJobsTool, readJobTool, sendToTool, waitParams := toolSchemas()
+	execTool, execDesc, instructions := agentcli.BashTool, bashToolDesc, Instructions
+	if len(tasks) > 0 {
+		execTool, execDesc = agentcli.WorkerTaskTool, "Run one task registered by the operator on a remote worker. Pass only a task ID; no commands or arguments. "+"Send a short plan first and report the actual result before waiting."
+		execParams = map[string]any{"type": "object", "additionalProperties": false, "required": []string{"task"},
+			"properties": map[string]any{"task": map[string]any{"type": "string", "enum": tasks}}}
+		instructions = strings.NewReplacer("a Bash agent", "an agent with registered remote tasks", "run_bash", "run_task", "do not run Bash", "do not start a task", "takes a short descriptive name and a command for the working\nfolder", "accepts only an operator-registered task ID; never send a shell command or arguments").Replace(Instructions)
+	}
 	switch llm.Provider {
 	case cliconfig.ProviderChat:
 		if clients.Chat == nil {
@@ -142,11 +154,11 @@ func NewModelFromLLM(llm cliconfig.LLM, modelOverride string, clients ClientFact
 			return nil, err
 		}
 		return chatcompletions.New(client, chatcompletions.Options{
-			Model: modelName, Instructions: Instructions, ContinuationInstruction: Continuation,
+			Model: modelName, Instructions: instructions, ContinuationInstruction: Continuation,
 			WaitToolName: "wait", BackgroundReceipts: llm.BackgroundReceipts,
 			ReasoningEffort: openai.ReasoningEffort(llm.ReasoningEffort),
 			Tools: []chatcompletions.Tool{
-				{Name: agentcli.BashTool, Description: bashToolDesc, Async: true, Parameters: bashTool},
+				{Name: execTool, Description: execDesc, Async: true, Parameters: execParams},
 				{Name: agentcli.ListJobsTool, Description: "List jobs with job_id, name, and status.", Parameters: listJobsTool},
 				{Name: agentcli.ReadJobTool, Description: readJobToolDesc, Parameters: readJobTool},
 				{Name: agentcli.SendToTool, Description: SendToToolDesc, Parameters: sendToTool},
@@ -169,11 +181,11 @@ func NewModelFromLLM(llm cliconfig.LLM, modelOverride string, clients ClientFact
 		}
 		return openairesponses.New(client, openairesponses.Options{
 			RemoteStoreResponses: llm.RemoteStoreResponses,
-			Model:                modelName, Instructions: Instructions, ContinuationInstruction: Continuation,
+			Model:                modelName, Instructions: instructions, ContinuationInstruction: Continuation,
 			WaitToolName: "wait", BackgroundReceipts: llm.BackgroundReceipts,
 			ReasoningEffort: openai.ReasoningEffort(llm.ReasoningEffort),
 			Tools: []openairesponses.Tool{
-				{Name: agentcli.BashTool, Description: bashToolDesc, Async: true, Parameters: bashTool},
+				{Name: execTool, Description: execDesc, Async: true, Parameters: execParams},
 				{Name: agentcli.ListJobsTool, Description: "List jobs with job_id, name, and status.", Parameters: listJobsTool},
 				{Name: agentcli.ReadJobTool, Description: readJobToolDesc, Parameters: readJobTool},
 				{Name: agentcli.SendToTool, Description: SendToToolDesc, Parameters: sendToTool},
@@ -186,6 +198,10 @@ func NewModelFromLLM(llm cliconfig.LLM, modelOverride string, clients ClientFact
 }
 
 func BuildRouter(settings cliconfig.Config, modelOverride string, clients ClientFactories) (*ModelRouter, string, error) {
+	return buildRouter(settings, modelOverride, clients, nil)
+}
+
+func buildRouter(settings cliconfig.Config, modelOverride string, clients ClientFactories, tasks []string) (*ModelRouter, string, error) {
 	defaultID := settings.ResolveDefaultLLMID()
 	profiles := settings.Profiles()
 	models := make(map[string]zeroloop.Model, len(profiles))
@@ -195,7 +211,7 @@ func BuildRouter(settings cliconfig.Config, modelOverride string, clients Client
 		if llm.ID == defaultID {
 			override = modelOverride
 		}
-		model, err := NewModelFromLLM(llm, override, clients)
+		model, err := newModelFromLLM(llm, override, clients, tasks)
 		if err != nil {
 			if llm.ID == defaultID {
 				return nil, "", err

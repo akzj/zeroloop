@@ -538,12 +538,14 @@
   <div class="w-full max-w-md rounded-xl bg-[#141821] border border-[#2a3140] p-5 shadow-2xl">
     <h3 class="text-base font-semibold mb-4">New agent</h3>
     <label class="block text-[11px] uppercase tracking-widest text-[#8b93a7] mb-1">Agent id</label>
-    <input x-model="newAgentId" placeholder="e.g. explorer"
+    <input x-model="newAgentId" placeholder="e.g. glm-dev"
       class="w-full bg-[#0c0f15] border border-[#2a3140] rounded-lg px-3 py-2 mb-4 focus:outline-none focus:border-[#6ea8fe]"
-      @keydown.enter="createAgent()"/>
+      @input="modalErr = ''"
+      @keydown.enter="if (!($event.isComposing || $event.keyCode === 229)) { $event.preventDefault(); createAgent(); }"/>
     <label class="block text-[11px] uppercase tracking-widest text-[#8b93a7] mb-1">LLM</label>
     <select x-model="newAgentLLM"
-      class="w-full bg-[#0c0f15] border border-[#2a3140] rounded-lg px-3 py-2 mb-4 focus:outline-none focus:border-[#6ea8fe]">
+      class="w-full bg-[#0c0f15] border border-[#2a3140] rounded-lg px-3 py-2 mb-4 focus:outline-none focus:border-[#6ea8fe]"
+      @change="modalErr = ''">
       <template x-for="l in llms" :key="l.ID || l.id">
         <option :value="l.ID || l.id"
                 x-text="(l.ID || l.id) + (l.Model || l.model ? ' · ' + (l.Model || l.model) : '') + ((l.Default || l.default) ? ' *' : '')"></option>
@@ -1888,11 +1890,17 @@
         this.newAgentLLM = def ? (def.ID || def.id) : (this.llms.length ? (this.llms[0].ID || this.llms[0].id) : "");
       },
 
+      isAgentID(id) {
+        return /^[A-Za-z][A-Za-z0-9_\-]{0,63}$/.test(String(id || "").trim());
+      },
+
       async createAgent() {
-        const id = this.newAgentId.trim();
+        const id = String(this.newAgentId || "").trim();
         this.modalErr = "";
-        if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(id)) {
-          this.modalErr = "agent id: letter then letters/digits/_/- (max 64)";
+        if (!this.isAgentID(id)) {
+          this.modalErr = id
+            ? `agent id ${JSON.stringify(id)}: letter then letters/digits/_/- (max 64)`
+            : "agent id is required";
           return;
         }
         if (!this.newAgentLLM) { this.modalErr = "select an LLM"; return; }

@@ -688,3 +688,30 @@ test('an empty initial snapshot still loads models and allows creating the first
   ui.onNotify({ event: 'jobs', payload: { workspace_id: 'other-empty', items: [] } });
   assert.equal(ui.jobs[0].job_id, 'own');
 });
+
+test('hyphenated agent ids are accepted and a stale empty-id error is cleared', async () => {
+  const ui = app();
+  ui.workspace = 'local';
+  ui.llms = [{ id: 'glm', model: 'glm-5.3-flash' }];
+  ui.openNewAgent();
+  ui.newAgentLLM = 'glm';
+  await ui.createAgent();
+  assert.equal(ui.modalErr, 'agent id is required');
+  assert.equal(ui.isAgentID('glm-dev'), true);
+  assert.equal(ui.isAgentID('glm.dev'), false);
+  ui.newAgentId = 'glm-dev';
+  ui.modalErr = '';
+  let created;
+  ui.request = async (action, target) => {
+    assert.equal(action, 'new_agent');
+    created = target;
+    return {};
+  };
+  ui.reload = async () => {};
+  await ui.createAgent();
+  assert.equal(created.workspace_id, 'local');
+  assert.equal(created.agent_id, 'glm-dev');
+  assert.equal(created.llm_id, 'glm');
+  assert.equal(ui.modal, null);
+  assert.equal(ui.modalErr, '');
+});

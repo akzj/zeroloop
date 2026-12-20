@@ -66,8 +66,8 @@ func TestChatReplaysHistoryWithoutRemoteState(t *testing.T) {
 		var order []string
 		for _, item := range items {
 			switch item.Role {
-			case "system":
-				order = append(order, "system")
+			case "system", "developer":
+				order = append(order, item.Role)
 			case "user":
 				order = append(order, "user")
 			case "assistant":
@@ -80,9 +80,12 @@ func TestChatReplaysHistoryWithoutRemoteState(t *testing.T) {
 				order = append(order, "tool:"+item.ToolCallID)
 			}
 		}
-		want := []string{"system", "user", "assistant:run_bash", "tool:cmd", "assistant:wait", "user", "tool:wait1", "assistant", "user"}
+		want := []string{"system", "user", "assistant:run_bash", "tool:cmd", "assistant:wait", "user", "tool:wait1", "assistant", "developer"}
 		if !reflect.DeepEqual(order, want) {
 			t.Fatalf("bad replay order %v from %s", order, raw)
+		}
+		if rawContent(items[len(items)-1].Content) != "probe host continuation" {
+			t.Fatalf("recovery cue was not sent after the assistant draft as developer guidance: %s", raw)
 		}
 		if !strings.Contains(rawContent(items[5].Content), "background_tool_result") {
 			t.Fatalf("expected background result event: %s", raw)
@@ -95,7 +98,7 @@ func TestChatReplaysHistoryWithoutRemoteState(t *testing.T) {
 		}}}, nil
 	})
 	model, err := chatcompletions.New(client, chatcompletions.Options{
-		Model: "deepseek-chat", WaitToolName: "wait", ContinuationInstruction: "continue",
+		Model: "deepseek-chat", WaitToolName: "wait", ContinuationInstruction: "probe host continuation",
 		Tools: []chatcompletions.Tool{{Name: "run_bash", Async: true}, {Name: "wait"}},
 	})
 	if err != nil {
@@ -118,7 +121,8 @@ func TestChatReplaysFromContextSummary(t *testing.T) {
 	client := stubClient(func(params openai.ChatCompletionNewParams) (*openai.ChatCompletion, error) {
 		raw, _ := json.Marshal(params.Messages)
 		body := string(raw)
-		if !strings.Contains(body, "Working memory") || !strings.Contains(body, "kept") || strings.Contains(body, `"old"`) {
+		if !strings.Contains(body, "historical notes, not a new user request or approval") ||
+			!strings.Contains(body, "kept") || strings.Contains(body, `"old"`) || strings.Contains(body, "probe host continuation") {
 			t.Fatalf("messages=%s", body)
 		}
 		return &openai.ChatCompletion{Choices: []openai.ChatCompletionChoice{{
@@ -126,7 +130,7 @@ func TestChatReplaysFromContextSummary(t *testing.T) {
 		}}}, nil
 	})
 	model, err := chatcompletions.New(client, chatcompletions.Options{
-		Model: "deepseek-chat", WaitToolName: "wait", ContinuationInstruction: "continue",
+		Model: "deepseek-chat", WaitToolName: "wait", ContinuationInstruction: "probe host continuation",
 		Tools: []chatcompletions.Tool{{Name: "wait"}},
 	})
 	if err != nil {

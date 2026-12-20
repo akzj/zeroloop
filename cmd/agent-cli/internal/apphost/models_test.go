@@ -90,10 +90,20 @@ func TestModelRequestFromProfile(t *testing.T) {
 				{"instructions", instructions, Instructions},
 				{"continuation", continuation, Continuation},
 				{"send_to description", body["tools"], SendToToolDesc},
+				{"wait description", body["tools"], waitToolDesc},
+				{"bash description", body["tools"], bashToolDesc},
+				{"read_job description", body["tools"], readJobToolDesc},
 			} {
 				var value any
 				if err := json.Unmarshal(content.data, &value); err != nil || !containsPrompt(value, content.want) {
 					t.Fatalf("%s request is missing the shared %s", tt.provider, content.name)
+				}
+			}
+			if tt.provider == "chat" {
+				var messages []struct{ Role, Content string }
+				if err := json.Unmarshal(body["messages"], &messages); err != nil || len(messages) != 2 ||
+					messages[0].Role != "system" || messages[1].Role != "developer" || messages[1].Content != Continuation {
+					t.Fatalf("empty Chat history should only get system and host guidance: %s", body["messages"])
 				}
 			}
 			field := "reasoning_effort"

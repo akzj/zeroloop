@@ -438,11 +438,11 @@
   <div class="context-usage">
     <span class="context-percent" :style="{ '--context-accent': contextAccent(contextCard) }">
       <span :hidden="contextPercent(contextCard) === null"><strong x-text="contextLabel(contextCard)"></strong>已用</span>
-      <span :hidden="contextPercent(contextCard) !== null" x-text="contextUsed(contextCard) === null ? '暂无用量' : '上限未配置'"></span>
+      <span :hidden="contextPercent(contextCard) !== null" x-text="contextUsed(contextCard) === null ? contextLabel(contextCard, '暂无用量') : '上限未配置'"></span>
     </span>
     <span x-text="formatTokens(contextUsed(contextCard)) + (contextLimit(contextCard) > 0 ? ' / ' + formatTokens(contextLimit(contextCard)) : '') + ' tokens'"></span>
   </div>
-  <div class="context-meter" aria-hidden="true" :hidden="!(contextLimit(contextCard) > 0)">
+  <div class="context-meter" aria-hidden="true" :hidden="contextPercent(contextCard) === null">
     <template x-for="slice in contextSlices(contextCard)" :key="slice.kind">
       <span :data-kind="slice.kind" :style="{width: slice.width + '%'}"></span>
     </template>
@@ -458,6 +458,7 @@
       </div>
     </template>
   </dl>
+  <p class="context-note" :hidden="!contextCompaction(contextCard)" x-text="contextCompaction(contextCard)"></p>
 
   <div class="context-settings">
     <div class="context-settings-head">
@@ -474,7 +475,7 @@
       </template>
     </div>
   </div>
-  <p class="context-note" x-text="contextUsed(contextCard) !== null ? '用量来自最近一次成功调用，不含后续消息。' : '暂无供应商返回的用量。'"></p>
+  <p class="context-note" x-text="contextUsageNote(contextCard)"></p>
 </section>
 
 <!-- Kept outside the scrolling sidebar so the detail panel is not clipped. -->
@@ -1178,9 +1179,24 @@
         return rows.filter(row => row.tokens > 0).map(row => ({ kind: row.kind, width: row.tokens / capacity * 100 }));
       },
 
-      contextLabel(card) {
+      contextCompaction(card) {
+        const from = card?.status?.context_from;
+        return from > 0 ? `模型上下文已压缩：历史序号 #${this.formatTokens(from)} 之前的内容由摘要替代，原始聊天仍保留。` : "";
+      },
+
+      contextUsageNote(card) {
+        if (this.contextUsed(card) !== null) return "用量来自最近一次成功调用，不含后续消息。";
+        return card?.status?.context_from > 0
+          ? "等待下一次模型调用返回用量后更新占用率。"
+          : "暂无供应商返回的用量。";
+      },
+
+      contextLabel(card, empty = "—") {
         const percent = this.contextPercent(card);
-        return percent == null ? this.formatTokens(this.contextUsed(card)) : percent + "%";
+        if (percent !== null) return percent + "%";
+        const used = this.contextUsed(card);
+        if (used !== null) return this.formatTokens(used);
+        return card?.status?.context_from > 0 ? "已压缩" : empty;
       },
 
       contextAccent(card) {

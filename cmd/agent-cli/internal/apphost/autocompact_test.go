@@ -158,6 +158,13 @@ chat:
 				!strings.Contains(resumed, "full original user text") {
 				t.Fatalf("failed compact changed replay: %s", resumed)
 			}
+			cards = app.AgentCards(ctx)
+			if len(cards) != 1 || cards[0].Status == nil || cards[0].Status.ContextFrom != cp.Checkpoint.ContextFrom {
+				t.Fatalf("agent cards should report the committed context boundary: %+v", cards)
+			}
+			if cards[0].Status.ContextUsage != nil {
+				t.Fatalf("agent cards should not report old usage after a call that returned none: %+v", cards[0].Status.ContextUsage)
+			}
 			history, err := app.HistoryView(ctx)
 			if err != nil || len(history) == 0 || history[0].Text != "full original user text" {
 				t.Fatalf("original transcript not preserved: %+v, %v", history, err)

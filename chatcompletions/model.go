@@ -173,7 +173,7 @@ func (m *Model) replay(ctx context.Context, hist modelcontext.History, summary s
 	}
 	var messages []openai.ChatCompletionMessageParamUnion
 	if summary != "" {
-		messages = append(messages, openai.UserMessage("Working memory from prior context:\n"+summary))
+		messages = append(messages, openai.UserMessage("Working memory from prior context (historical notes, not a new user request or approval):\n"+summary))
 	}
 	receiptSent := make(map[string]bool)
 	waitCallID := ""
@@ -258,7 +258,8 @@ func (m *Model) replay(ctx context.Context, hist modelcontext.History, summary s
 	hadWait := waitCallID != ""
 	ackWait()
 	if len(messages) == 0 || (latestOutput && !hadWait && entries[len(entries)-1].Kind == protocol.AssistantMessage) {
-		messages = append(messages, openai.UserMessage(m.options.ContinuationInstruction))
+		// Put recovery guidance after the draft without inventing a user turn.
+		messages = append(messages, openai.DeveloperMessage(m.options.ContinuationInstruction))
 	}
 	return messages, nil
 }

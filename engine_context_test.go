@@ -17,7 +17,9 @@ func TestApplyActiveContext(t *testing.T) {
 	seen := make(chan modelInput, 2)
 	engine := newEngine(t, optionsFor(store, func(_ context.Context, input modelInput) (zeroloop.ModelOutput, error) {
 		seen <- input
-		return wait(), nil
+		out := wait()
+		out.Usage = &modelcontext.Usage{TotalTokens: int64(input.History.Through()) * 100}
+		return out, nil
 	}))
 	createAgent(t, engine, agent)
 
@@ -31,7 +33,9 @@ func TestApplyActiveContext(t *testing.T) {
 
 	post(t, engine, agent, zeroloop.Event{ID: "u2", Kind: zeroloop.UserMessage, Payload: json.RawMessage(`"two"`)})
 	_ = receive(t, seen)
-	awaitState(t, engine, agent, zeroloop.Waiting)
+	if status := awaitState(t, engine, agent, zeroloop.Waiting); status.ContextFrom != 0 || status.ContextUsage == nil {
+		t.Fatalf("pre-compact status = %+v", status)
+	}
 
 	record, err := store.Load(t.Context(), agent)
 	if err != nil {
@@ -55,9 +59,15 @@ func TestApplyActiveContext(t *testing.T) {
 		t.Fatalf("model state should clear: %s", record.Checkpoint.ModelState)
 	}
 
+	if status := awaitState(t, engine, agent, zeroloop.Waiting); status.ContextFrom != from || status.ContextUsage != nil {
+		t.Fatalf("compressed context should be visible without its old usage: %+v", status)
+	}
+
 	post(t, engine, agent, zeroloop.Event{ID: "u3", Kind: zeroloop.UserMessage, Payload: json.RawMessage(`"three"`)})
 	in3 := receive(t, seen)
-	awaitState(t, engine, agent, zeroloop.Waiting)
+	if status := awaitState(t, engine, agent, zeroloop.Waiting); status.ContextFrom != from || status.ContextUsage == nil || status.ContextUsage.TotalTokens != int64(in3.History.Through())*100 {
+		t.Fatalf("compressed context should pick up newly measured usage: %+v", status)
+	}
 	if in3.ContextSummary != "## memory" || in3.ContextFrom != from {
 		t.Fatalf("model input context=%q from=%d", in3.ContextSummary, in3.ContextFrom)
 	}
@@ -71,6 +81,9 @@ func TestApplyActiveContext(t *testing.T) {
 	}
 	if record.Checkpoint.ContextSummary != "" || record.Checkpoint.ContextFrom != 0 {
 		t.Fatalf("clear failed: %+v", record.Checkpoint)
+	}
+	if status := awaitState(t, engine, agent, zeroloop.Waiting); status.ContextFrom != 0 || status.ContextUsage != nil {
+		t.Fatalf("reset context still reports a compression boundary or usage: %+v", status)
 	}
 }
 

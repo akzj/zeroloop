@@ -25,7 +25,10 @@ type Status struct {
 	Pending         int
 	ResumeRequested bool
 	// Failure describes the last run failure. It is cleared on explicit resume.
-	Failure      string
+	Failure string
+	// ContextFrom is the first retained history entry after the summary, or
+	// zero when the model sees the full history.
+	ContextFrom  history.Seq         `json:"context_from,omitempty"`
 	ContextUsage *modelcontext.Usage `json:"context_usage,omitempty"`
 }
 

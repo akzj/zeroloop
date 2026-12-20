@@ -367,6 +367,37 @@ test('Context uses the selected automatic compaction limit instead of the model 
   assert.equal(ui.contextLabel(card), ui.formatTokens(220000));
 });
 
+test('Context shows compression before remeasurement and then returns to measured usage', async () => {
+  const ui = app();
+  const card = { id: 'a', context_window_tokens: 1000 };
+  const snapshot = (status) => ({ session: { active_agent: 'a' }, agents: [{ ...card, status }] });
+  ui.applySnapshot(snapshot({ context_usage: { total_tokens: 800 } }));
+  ui.contextPopup = { id: 'a' };
+  assert.equal(ui.contextLabel(ui.contextCard), '80%');
+  assert.equal(ui.contextCompaction(ui.contextCard), '');
+  ui.request = async (action) => {
+    if (action === 'compact') return { context_from: 12, details: { dropped_count: 3 } };
+    assert.equal(action, 'snapshot');
+    return snapshot({ context_from: 12 });
+  };
+  await ui.runCommand('/compact');
+  assert.equal(ui.contextLabel(ui.contextCard), '已压缩');
+  assert.match(ui.contextCompaction(ui.contextCard), /#12/);
+  assert.match(ui.contextUsageNote(ui.contextCard), /下一次模型调用/);
+  assert.equal(ui.contextPercent(ui.contextCard), null);
+  assert.equal(ui.contextUsed(ui.contextCard), null);
+  assert.equal(ui.contextSlices(ui.contextCard).length, 0);
+  assert.equal(ui.contextCacheHitRate(ui.contextCard), '—');
+
+  const reconnected = app();
+  reconnected.onNotify({ event: 'snapshot', payload: snapshot({ context_from: 12 }) });
+  assert.equal(reconnected.contextLabel(reconnected.agents[0]), '已压缩');
+  ui.onNotify({ event: 'agents', payload: [{ ...card, status: { context_from: 12, context_usage: { total_tokens: 240 } } }] });
+  assert.equal(ui.contextLabel(ui.contextCard), '24%');
+  assert.match(ui.contextCompaction(ui.contextCard), /#12/);
+  assert.match(ui.contextUsageNote(ui.contextCard), /最近一次成功调用/);
+});
+
 test('context cache hit rate uses input tokens and distinguishes zero from missing', () => {
   const ui = app();
   const percent = (value) => new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 }).format(value);

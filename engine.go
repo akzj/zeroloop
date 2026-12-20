@@ -279,7 +279,8 @@ func (e *engine) checkpointStatus(ctx context.Context, ref AgentRef) (Status, Ev
 	cp := record.Checkpoint
 	return Status{
 		State: cp.State, Revision: record.Revision,
-		ResumeRequested: cp.ResumeRequested, Failure: cp.Failure, ContextUsage: cp.ContextUsage,
+		ResumeRequested: cp.ResumeRequested, Failure: cp.Failure,
+		ContextFrom: cp.ContextFrom, ContextUsage: cp.ContextUsage,
 	}, cp.ConsumedThrough, nil
 }
 

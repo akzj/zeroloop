@@ -40,7 +40,8 @@ func buildStatusIndex(file os.FileInfo, data *database) statusIndex {
 			index.agents[ref] = agentStatus{
 				status: checkpoint.Status{
 					State: cp.State, Revision: record.Revision, Failure: cp.Failure,
-					ResumeRequested: cp.ResumeRequested, ContextUsage: cloneUsage(cp.ContextUsage),
+					ResumeRequested: cp.ResumeRequested,
+					ContextFrom:     cp.ContextFrom, ContextUsage: cloneUsage(cp.ContextUsage),
 				},
 				consumed: cp.ConsumedThrough,
 				last:     record.LastSequence,

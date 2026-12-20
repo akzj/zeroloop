@@ -228,7 +228,7 @@ Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、�
 
 - 宿主声明异步 `run_bash`，参数为 JSON 对象 `{"name":"...","command":"..."}`。`name` 是给用户看的短标签（例如 `read-config`、`start-server`）。命令立即启动；在 `-bash-sync-wait`（默认 3s）内结束则直接以 ToolResult 返回 stdout/stderr/exit（`sync=true`），否则先回传 `job_id`（`async=true`，状态 `running`），结束后再投递 `job_finished` 外部事件。完整输出仍可用 `read_job` 按 offset/size 读取。
 - 同步工具 `list_jobs` / `read_job` 查询内存中的任务表。交互命令 `/jobs`、`/job <id> [stdout_offset] [stdout_size]` 供用户直接查看。
-- 同步工具 `send_to`：`to="user"` 把文本交给人类面（CLI stdout / WebUI chat）；`to=<agent_id>` 向该 agent 邮箱投递 `agent_message` 外部事件并唤醒对方。不能发给自己。
+- 消息协议（对称）：出站 `send_to(to, text)`，入站 `recv_from(from, text)`。`user` 与 `<agent_id>` 共用同一 id 空间。人类输入以 `UserMessage` + `recv_from{from:"user"}` 入邮箱；`send_to(to=<agent_id>)` 向对方投递 `ExternalEvent` + `recv_from{from:<sender>}`。`send_to(to="user")` 写 CLI stdout / WebUI 人机面。History 是工具/事件 stream，不是 chat；WebUI 过滤 `recv_from(from=user)` 与 `send_to(to=user)` 做人机列，其它工具走 activity。裸 `AssistantMessage` 不是用户通道。
 - `wait` 是普通工具。Responses 适配器可保存 response ID、已发送的会话位置和未回复的 wait ID；Chat 适配器始终从本地历史回放。只发文本或发出异步请求且没有新事件时，用宿主定义的续接指令发起下一次请求。
 - CLI 使用一个工作目录。退出后，已有 JSON 会话可以恢复。恢复时对仍没有结果的旧工具调用返回中断结果，避免自动重跑可能已有副作用的命令。Engine 的重放仍使用原交付 ID。进程内的 job 表不跨重启保留。
 
@@ -244,7 +244,7 @@ go run ./cmd/agent-cli cli -dir /path/to/workspace -prompt '运行 pwd 并报告
 go run ./cmd/agent-cli webui -dir /path/to/workspace -addr 127.0.0.1:8787
 ```
 
-子命令：默认/`cli` 为终端；`webui` 提供嵌入式 HTML 页面与 `/ws`。WebSocket 为消息驱动（`event` 推送 agent/tool/status/jobs）；浏览器侧用 `{id,type:"req",method,params}` / `{id,type:"res",ok,result|error}` 做 req-resp。输入框以 `/` 打开命令列表（与 CLI 的 `/status`、`/jobs`、`/use` 等对齐），便于开发交互。Chat 页从 agent 已提交的 `history` 恢复对话（`snapshot`/`history`，切换 agent 时重载）；实时 `user`/`assistant`/`tool` 事件追加。开发时若能发现仓库内 `index.html`（或 `-ui` 指定），则从磁盘实时读取并监视变更，通过 `ui.reload` 事件热刷新页面；`-no-hot` 关闭监视。
+子命令：默认/`cli` 为终端；`webui` 提供嵌入式 HTML 页面与 `/ws`。WebSocket 为消息驱动（`event` 推送 agent/tool/status/jobs）；浏览器侧用 `{id,type:"req",method,params}` / `{id,type:"res",ok,result|error}` 做 req-resp。输入框以 `/` 打开命令列表（与 CLI 的 `/status`、`/jobs`、`/use` 等对齐），便于开发交互。主栏从已提交 `history` 做 stream 投影（`snapshot`/`history`，切换 agent 时重载）；实时以 `recv_from(from=user)` + `send_to(to=user)` 进气泡，其它工具走 activity 行。开发时若能发现仓库内 `index.html`（或 `-ui` 指定），则从磁盘实时读取并监视变更，通过 `ui.reload` 事件热刷新页面；`-no-hot` 关闭监视。
 
 zeroloop 的配置文件位于 `$XDG_CONFIG_HOME/zeroloop/config.yaml`。未设置 `XDG_CONFIG_HOME` 时使用 `~/.config/zeroloop/config.yaml`。也可以用 `-config` 指定文件。`-model` 覆盖默认 LLM 的模型名，凭据只通过 `api_key_env` 指向的环境变量读取（不会写入或打印密钥）。
 

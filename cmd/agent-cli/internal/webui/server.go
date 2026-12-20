@@ -12,6 +12,7 @@ import (
 
 	"github.com/akzj/zeroloop/cmd/agent-cli/internal/agentcli"
 	"github.com/akzj/zeroloop/cmd/agent-cli/internal/apphost"
+	"github.com/akzj/zeroloop/protocol"
 	"github.com/coder/websocket"
 )
 
@@ -53,7 +54,10 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 		return err
 	}
 	httpServer := &http.Server{Handler: mux}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	go s.fanout(ctx)
+	go s.watchState(ctx)
 	if s.HotReload {
 		go s.watchIndex(ctx)
 		fmt.Fprintf(s.App.Log, "webui hot-reload enabled (%s)\n", s.IndexPath)
@@ -196,7 +200,7 @@ func (s *Server) handle(ctx context.Context, action string, payload json.RawMess
 	case "snapshot":
 		return s.App.Snapshot(ctx)
 	case "history":
-		return s.App.ChatHistory(ctx)
+		return s.App.HistoryView(ctx)
 	case "llms":
 		return s.App.Settings.Summaries(), nil
 	case "agents":
@@ -204,14 +208,7 @@ func (s *Server) handle(ctx context.Context, action string, payload json.RawMess
 	case "session":
 		return s.App.SessionView(), nil
 	case "status":
-		st, err := s.App.Engine.Status(ctx, s.App.Active())
-		if err != nil {
-			return nil, err
-		}
-		return map[string]any{
-			"agent": s.App.Active().AgentID, "status": st,
-			"llm": s.App.SessionView()["llm_id"],
-		}, nil
+		return s.App.AgentStatus(ctx, s.App.Active())
 	case "jobs":
 		return s.App.Host.ListJobs(), nil
 	case "job":
@@ -249,10 +246,11 @@ func (s *Server) handle(ctx context.Context, action string, payload json.RawMess
 	case "stop":
 		return nil, s.App.Engine.Stop(ctx, s.App.Active())
 	case "start", "resume":
-		if err := s.App.Engine.Resume(ctx, s.App.Active()); err != nil {
+		ref := s.App.Active()
+		if err := s.App.Engine.Resume(ctx, ref); err != nil {
 			return nil, err
 		}
-		go s.runIdle(context.WithoutCancel(ctx))
+		go s.runIdle(context.WithoutCancel(ctx), ref)
 		return map[string]any{"accepted": true}, nil
 	case "send":
 		var p struct {
@@ -261,25 +259,32 @@ func (s *Server) handle(ctx context.Context, action string, payload json.RawMess
 		if err := decodeParams(payload, &p); err != nil || p.Text == "" {
 			return nil, fmt.Errorf("send requires text")
 		}
-		if err := s.App.Send(ctx, p.Text); err != nil {
+		ref := s.App.Active()
+		if err := s.App.SendAgent(ctx, ref, p.Text); err != nil {
 			return nil, err
 		}
-		go s.runIdle(context.WithoutCancel(ctx))
+		go s.runIdle(context.WithoutCancel(ctx), ref)
 		return map[string]any{"accepted": true}, nil
 	default:
 		return nil, fmt.Errorf("unknown action %q", action)
 	}
 }
 
-func (s *Server) runIdle(ctx context.Context) {
-	_, _ = s.App.RunToIdle(ctx)
+func (s *Server) runIdle(ctx context.Context, ref protocol.AgentRef) {
+	_, _ = s.App.RunAgentToIdle(ctx, ref)
 }
 
 func (s *Server) broadcast(n Notify) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	clients := make([]*websocket.Conn, 0, len(s.clients))
 	for conn := range s.clients {
-		_ = writeJSON(context.Background(), conn, n)
+		clients = append(clients, conn)
+	}
+	s.mu.Unlock()
+	for _, conn := range clients {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		_ = writeJSON(ctx, conn, n)
+		cancel()
 	}
 }
 

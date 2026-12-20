@@ -26,35 +26,35 @@ const (
 )
 
 type Options struct {
-	Dir          string
-	StatePath    string
-	ConfigPath   string
+	Dir           string
+	StatePath     string
+	ConfigPath    string
 	ModelOverride string
-	BashTimeout time.Duration
-	SyncWait    time.Duration
-	Output      io.Writer
-	Log          io.Writer
-	Color        bool
-	Clients      ClientFactories
+	BashTimeout   time.Duration
+	SyncWait      time.Duration
+	Output        io.Writer
+	Log           io.Writer
+	Color         bool
+	Clients       ClientFactories
 }
 
 type App struct {
 	mu sync.Mutex
 
-	Engine       zeroloop.Engine
-	Host         *agentcli.Host
-	Store        *jsonstore.Store
-	Settings     cliconfig.Config
-	Router       *ModelRouter
-	Meta         SessionMeta
-	MetaPath     string
-	DefaultLLMID string
-	Workspace    zeroloop.WorkspaceID
-	Agent        zeroloop.AgentRef
-	Bus          *Bus
-	Clients      ClientFactories
+	Engine        zeroloop.Engine
+	Host          *agentcli.Host
+	Store         *jsonstore.Store
+	Settings      cliconfig.Config
+	Router        *ModelRouter
+	Meta          SessionMeta
+	MetaPath      string
+	DefaultLLMID  string
+	Workspace     zeroloop.WorkspaceID
+	Agent         zeroloop.AgentRef
+	Bus           *Bus
+	Clients       ClientFactories
 	ModelOverride string
-	Log          io.Writer
+	Log           io.Writer
 
 	cancelJobs context.CancelFunc
 	jobsDone   <-chan struct{}
@@ -301,39 +301,42 @@ func (a *App) Session() agentcli.Session {
 }
 
 func (a *App) Send(ctx context.Context, text string) error {
-	session := a.Session()
+	return a.SendAgent(ctx, a.Active(), text)
+}
+
+func (a *App) SendAgent(ctx context.Context, ref zeroloop.AgentRef, text string) error {
+	session := agentcli.Session{Engine: a.Engine, Agent: ref}
 	if err := session.Send(ctx, rand.Text(), text); err != nil {
 		return err
 	}
-	a.Bus.Publish("user", map[string]string{"text": text, "agent": string(a.Active().AgentID)})
+	a.Bus.Publish("recv_from", map[string]string{
+		"from": agentcli.UserID, "text": text, "agent": string(session.Agent.AgentID),
+	})
 	return nil
 }
 
 // RunToIdle waits until the active agent is idle (same semantics as CLI Await).
 func (a *App) RunToIdle(ctx context.Context) (zeroloop.Status, error) {
-	status, err := a.Session().Await(ctx)
-	a.publishStatus(ctx)
-	a.Bus.Publish("jobs", a.Host.ListJobs())
+	session := a.Session()
+	return a.RunAgentToIdle(ctx, session.Agent)
+}
+
+// RunAgentToIdle keeps the target fixed even when another agent is selected.
+func (a *App) RunAgentToIdle(ctx context.Context, ref zeroloop.AgentRef) (zeroloop.Status, error) {
+	session := agentcli.Session{Engine: a.Engine, Jobs: a.Host, Agent: ref, Log: a.Log}
+	status, err := session.Await(ctx)
 	a.Bus.Publish("run.done", map[string]any{
-		"agent":  a.Active().AgentID,
-		"status": status,
-		"error":  errString(err),
+		"agent": ref.AgentID, "status": status, "error": errString(err),
 	})
 	return status, err
 }
 
-func (a *App) publishStatus(ctx context.Context) {
-	status, err := a.Engine.Status(ctx, a.Active())
+func (a *App) AgentStatus(ctx context.Context, ref zeroloop.AgentRef) (map[string]any, error) {
+	status, err := a.Engine.Status(ctx, ref)
 	if err != nil {
-		return
+		return nil, err
 	}
-	a.Bus.Publish("status", map[string]any{
-		"agent":   a.Active().AgentID,
-		"llm":     a.agentLLMID(string(a.Active().AgentID)),
-		"state":   status.State,
-		"pending": status.Pending,
-		"failure": status.Failure,
-	})
+	return map[string]any{"agent": ref.AgentID, "llm": a.agentLLMID(string(ref.AgentID)), "status": status}, nil
 }
 
 func (a *App) agentLLMID(agentID string) string {
@@ -372,7 +375,7 @@ func (a *App) Snapshot(ctx context.Context) (map[string]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	chat, err := a.ChatHistory(ctx)
+	items, err := a.HistoryView(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -386,7 +389,7 @@ func (a *App) Snapshot(ctx context.Context) (map[string]any, error) {
 		"llms":          a.Settings.Summaries(),
 		"jobs":          a.Host.ListJobs(),
 		"status":        status,
-		"history":       chat,
+		"history":       items,
 		"last_exchange": exchange,
 	}, nil
 }

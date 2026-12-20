@@ -223,13 +223,12 @@ func TestHostSendToUserAndPeer(t *testing.T) {
 		if ev.Kind != zeroloop.ExternalEvent {
 			continue
 		}
-		var msg agentcli.AgentMessageEvent
-		if json.Unmarshal(ev.Payload, &msg) == nil && msg.Type == "agent_message" && msg.From == "bash" && msg.Text == "hello peer" {
+		if recv, ok := agentcli.ParseRecvFrom(ev.Payload); ok && recv.From == "bash" && recv.Text == "hello peer" {
 			found = true
 		}
 	}
 	if !found {
-		t.Fatalf("missing peer agent_message in %+v", poster.events)
+		t.Fatalf("missing peer recv_from in %+v", poster.events)
 	}
 	cancel()
 	<-done

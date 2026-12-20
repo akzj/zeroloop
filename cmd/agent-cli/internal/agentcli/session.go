@@ -2,7 +2,6 @@ package agentcli
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"time"
@@ -19,9 +18,8 @@ type Session struct {
 }
 
 func (s Session) Send(ctx context.Context, id, text string) error {
-	payload, _ := json.Marshal(text)
 	_, err := s.Engine.Post(ctx, s.Agent, zeroloop.Event{
-		ID: id, Kind: zeroloop.UserMessage, Payload: payload,
+		ID: id, Kind: zeroloop.UserMessage, Payload: MarshalRecvFrom(UserID, text),
 	})
 	return err
 }

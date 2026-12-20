@@ -3,6 +3,7 @@ package agentcli
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"time"
 
@@ -15,8 +16,11 @@ const (
 	ReadJobTool  = "read_job"
 	SendToTool   = "send_to"
 
-	// UserID is the send_to target for the human user surface (CLI/WebUI).
+	// UserID is the shared id for the human in send_to / recv_from.
 	UserID = "user"
+
+	// RecvFromType is the inbound messaging protocol (symmetric to send_to).
+	RecvFromType = "recv_from"
 )
 
 // SendToRequest routes a text message to the user or another agent.
@@ -32,11 +36,47 @@ type SendToResult struct {
 	Status string `json:"status"`
 }
 
-// AgentMessageEvent is posted as an ExternalEvent when one agent messages another.
+// RecvFromEvent is the inbound message protocol.
+// from="user" is a human message; from=<agent_id> is a peer send_to.
+type RecvFromEvent struct {
+	Type string `json:"type"` // recv_from
+	From string `json:"from"` // user | agent_id
+	Text string `json:"text"`
+}
+
+// AgentMessageEvent is the legacy peer-message shape; prefer RecvFromEvent.
 type AgentMessageEvent struct {
 	Type string `json:"type"` // agent_message
 	From string `json:"from"`
 	Text string `json:"text"`
+}
+
+// MarshalRecvFrom encodes an inbound message payload.
+func MarshalRecvFrom(from, text string) json.RawMessage {
+	raw, _ := json.Marshal(RecvFromEvent{Type: RecvFromType, From: from, Text: text})
+	return raw
+}
+
+// ParseRecvFrom decodes inbound messaging payloads, including legacy shapes:
+// plain JSON strings (treated as from=user) and agent_message events.
+func ParseRecvFrom(payload json.RawMessage) (RecvFromEvent, bool) {
+	var ev RecvFromEvent
+	if json.Unmarshal(payload, &ev) == nil && ev.Type == RecvFromType && ev.From != "" && ev.Text != "" {
+		return ev, true
+	}
+	var legacy AgentMessageEvent
+	if json.Unmarshal(payload, &legacy) == nil && legacy.Type == "agent_message" && legacy.Text != "" {
+		from := legacy.From
+		if from == "" {
+			from = "unknown"
+		}
+		return RecvFromEvent{Type: RecvFromType, From: from, Text: legacy.Text}, true
+	}
+	var text string
+	if json.Unmarshal(payload, &text) == nil && text != "" {
+		return RecvFromEvent{Type: RecvFromType, From: UserID, Text: text}, true
+	}
+	return RecvFromEvent{}, false
 }
 
 type JobStatus string

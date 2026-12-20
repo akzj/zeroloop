@@ -494,7 +494,7 @@
         { cmd: "/start", desc: "Resume / start agent" },
         { cmd: "/resume", desc: "Alias of /start" },
         { cmd: "/snapshot", desc: "Refresh all panels" },
-        { cmd: "/history", desc: "Reload committed chat history" },
+        { cmd: "/history", desc: "Reload committed history stream" },
         { cmd: "/help", desc: "Show command list" },
         { cmd: "/clear", desc: "Clear on-screen chat (not disk)" },
       ],
@@ -520,28 +520,38 @@
       // ---------------- 连接 ----------------
       init() {
         const proto = location.protocol === "https:" ? "wss" : "ws";
-        this.bus = new WsBus(proto + "://" + location.host + "/ws");
-        this.bus.notify$.subscribe((m) => this.onNotify(m));
-        this.sub = this.bus.notify$.subscribe({ error: () => {} });
-        this.conn = "connecting";
-        this.bus.ws.onopen = () => {
-          this.conn = "connected";
-          // 维持 WsBus 里 flush 队列的 onopen，先调用原逻辑
-        };
-        this.bus.ws.onclose = (ev) => {
-          this.conn = "disconnected";
-          this.bus.pendingRequests.clear();
-          this.bus.notifySubject.error(new Error("ws closed"));
-          // 手动重连（覆盖 WsBus 默认的自身重连，避免双连接）
-          this.bus.ws = null;
-          setTimeout(() => { this.bus = new WsBus(proto + "://" + location.host + "/ws"); this.bus.ws._alpine = true; this.setupSub(); }, 1500);
-        };
-        this.setupSub();
+        this.wsURL = proto + "://" + location.host + "/ws";
+        this.openBus();
         this.reload();
       },
 
-      setupSub() {
-        if (this.sub) this.sub.unsubscribe();
+      // 单一订阅点：每条 notify 只进一次 onNotify。重连时换新 bus 并重新订阅。
+      openBus() {
+        if (this.sub) {
+          this.sub.unsubscribe();
+          this.sub = null;
+        }
+        if (this.bus && this.bus.ws) {
+          // 关掉旧 socket 的自动重连，避免与下面的 openBus 抢连接
+          this.bus.ws.onclose = null;
+          try { this.bus.ws.close(); } catch {}
+        }
+        this.bus = new WsBus(this.wsURL);
+        this.conn = "connecting";
+        const flushOpen = this.bus.ws.onopen;
+        this.bus.ws.onopen = () => {
+          this.conn = "connected";
+          if (typeof flushOpen === "function") flushOpen.call(this.bus.ws);
+        };
+        this.bus.ws.onclose = () => {
+          this.conn = "disconnected";
+          for (const v of this.bus.pendingRequests.values()) {
+            try { v.reject(new Error("ws closed")); } catch {}
+          }
+          this.bus.pendingRequests.clear();
+          try { this.bus.notifySubject.complete(); } catch {}
+          setTimeout(() => this.openBus(), 1500);
+        };
         this.sub = this.bus.notify$.subscribe((m) => this.onNotify(m));
       },
 
@@ -619,8 +629,11 @@
           const s = Number(it.seq || 0);
           if (s <= this.maxSeq) return;
           if (s > this.maxSeq) this.maxSeq = s;
-          const role = it.role === "user" || it.role === "assistant" ? it.role
-            : it.role === "tool" ? "tool-line" : "sys";
+          // stream 投影：user / agent(=send_to→user) 进气泡，其余 activity
+          let role = "sys";
+          if (it.role === "user") role = "user";
+          else if (it.role === "agent" || it.role === "assistant") role = "assistant";
+          else if (it.role === "tool") role = "tool-line";
           this.msgs.push({ key: "h" + s, role, text: it.text || "", seq: s });
           added++;
         });
@@ -647,31 +660,45 @@
         if (ev === "agents") { if (Array.isArray(p)) this.agents = p; return; }
         if (ev === "llms") { if (Array.isArray(p)) this.llms = p; return; }
         if (ev === "jobs") { if (Array.isArray(p)) this.jobs = p; return; }
-        if (ev === "status") { this.applyStatus(p); return; }
-        if (ev === "user") {
-          const text = (p && p.text) || "";
-          if (text && text === this.lastUserText && Date.now() - this.lastUserAt < 2500) return;
-          this.pushMsg("user", text);
+        if (ev === "status") {
+          if (p && (!p.agent || p.agent === this.agent)) this.applyStatus(p);
           return;
         }
-        if (ev === "assistant") {
+        // 人机面：recv_from(from=user) + send_to(to=user)；裸 assistant 忽略。
+        if (ev === "user" || ev === "recv_from") {
+          const from = (p && p.from) || (ev === "user" ? "user" : "");
           const text = (p && p.text) || "";
-          const from = p && p.from;
-          this.pushMsg("assistant", from ? ("[" + from + "] " + text) : text);
+          if (from === "user" || ev === "user") {
+            if (text && text === this.lastUserText && Date.now() - this.lastUserAt < 2500) return;
+            this.pushMsg("user", text);
+          } else if (from) {
+            this.pushMsg("sys", "recv_from " + from + ": " + text);
+          }
           return;
         }
-        if (ev === "send_to" && p && p.to && p.to !== "user") {
-          this.pushMsg("sys", "send_to " + (p.from || "?") + " → " + p.to + ": " + (p.text || ""));
+        if (ev === "assistant") return;
+        if (ev === "send_to") {
+          const to = (p && p.to) || "";
+          const text = (p && p.text) || "";
+          const from = (p && p.from) || "?";
+          if (to === "user") {
+            this.pushMsg("assistant", text);
+          } else if (to) {
+            this.pushMsg("sys", "send_to " + from + " → " + to + ": " + text);
+          }
           return;
         }
         if (ev === "tool") {
           const kind = (p && p.type) || "tool";
+          // send_to 已由上面的 send_to 事件进 chat/sys，跳过重复 tool 行
+          if (kind === "send_to") return;
           const id = (p && p.id) || "";
           const tool = (p && p.name) || "";
           this.pushMsg("tool-line", ("tool " + kind + " " + tool + " " + id).trim());
           return;
         }
         if (ev === "run.done") {
+          if (p && p.agent && p.agent !== this.agent) return;
           this.busy = false;
           if (p && p.status) this.applyStatus({ status: p.status });
           if (p && p.error) this.pushMsg("err", "run error: " + p.error);

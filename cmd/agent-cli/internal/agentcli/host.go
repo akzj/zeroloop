@@ -198,7 +198,7 @@ func (h *Host) sendTo(ctx context.Context, from zeroloop.AgentRef, message zerol
 		if err != nil {
 			return h.replyJSON(ctx, from, message.CallID, "send-to:"+message.CallID, map[string]string{"error": err.Error()})
 		}
-		h.notify("assistant", map[string]string{"text": req.Text, "from": fromID, "to": UserID})
+		// WebUI chat filters on send_to(to=user); do not also emit assistant.
 		h.notify("send_to", map[string]string{"from": fromID, "to": UserID, "text": req.Text})
 		return h.replyJSON(ctx, from, message.CallID, "send-to:"+message.CallID, SendToResult{To: UserID, Status: "delivered"})
 	}
@@ -222,10 +222,9 @@ func (h *Host) sendTo(ctx context.Context, from zeroloop.AgentRef, message zerol
 			"error": fmt.Sprintf("unknown agent %q", req.To),
 		})
 	}
-	payload, _ := json.Marshal(AgentMessageEvent{Type: "agent_message", From: fromID, Text: req.Text})
-	eventID := "agent-message:" + message.CallID
+	eventID := "send-to:" + message.CallID
 	if _, err := poster.Post(ctx, target, zeroloop.Event{
-		ID: eventID, Kind: zeroloop.ExternalEvent, Payload: payload,
+		ID: eventID, Kind: zeroloop.ExternalEvent, Payload: MarshalRecvFrom(fromID, req.Text),
 	}); err != nil {
 		return h.replyJSON(ctx, from, message.CallID, "send-to:"+message.CallID, map[string]string{
 			"error": err.Error(),
@@ -343,7 +342,7 @@ func (h *Host) completedPayload(jobID string, sync bool) BashCompleted {
 		Error:     rec.summary.Error,
 		Stdout:    stdout,
 		Stderr:    stderr,
-		Truncated: rec.stdout.truncated || rec.stderr.truncated,
+		Truncated: rec.stdout.Truncated() || rec.stderr.Truncated(),
 		Sync:      sync,
 	}
 }
@@ -360,7 +359,7 @@ func (h *Host) finishRecord(jobID string, exitCode *int, errText string) {
 	rec.summary.FinishedAt = &finished
 	rec.summary.ExitCode = exitCode
 	rec.summary.Error = errText
-	rec.summary.Truncated = rec.stdout.truncated || rec.stderr.truncated
+	rec.summary.Truncated = rec.stdout.Truncated() || rec.stderr.Truncated()
 	rec.summary.StdoutLen = rec.stdout.Len()
 	rec.summary.StderrLen = rec.stderr.Len()
 	if h.state.Active > 0 {
@@ -497,7 +496,7 @@ func (h *Host) ListJobs() []JobSummary {
 		summary := rec.summary
 		summary.StdoutLen = rec.stdout.Len()
 		summary.StderrLen = rec.stderr.Len()
-		summary.Truncated = rec.stdout.truncated || rec.stderr.truncated
+		summary.Truncated = rec.stdout.Truncated() || rec.stderr.Truncated()
 		out = append(out, summary)
 	}
 	return out
@@ -515,7 +514,7 @@ func (h *Host) ReadJob(req JobReadRequest) (JobSnapshot, error) {
 	summary := rec.summary
 	summary.StdoutLen = stdoutTotal
 	summary.StderrLen = stderrTotal
-	summary.Truncated = rec.stdout.truncated || rec.stderr.truncated
+	summary.Truncated = rec.stdout.Truncated() || rec.stderr.Truncated()
 	return JobSnapshot{
 		JobSummary:   summary,
 		Stdout:       stdout,
@@ -557,6 +556,12 @@ func (b *streamBuffer) Write(p []byte) (int, error) {
 		b.data = append(b.data, p[:min(len(p), remaining)]...)
 	}
 	return len(p), nil
+}
+
+func (b *streamBuffer) Truncated() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.truncated
 }
 
 func (b *streamBuffer) Len() int {

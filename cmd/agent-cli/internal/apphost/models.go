@@ -21,13 +21,15 @@ job_id with async=true while the job keeps running. Use list_jobs to see job_id,
 name, and status. Use read_job with job_id (and optional stdout/stderr offset and
 size) to inspect output while a job is running or after it stops. When an async
 job stops, you receive a job_finished external event with exit metadata; read_job
-still has the buffered stdout/stderr. Use send_to to message the human user
-(to="user") or another agent (to=<agent_id>). Prefer send_to for anything the
-user should see. After sending an answer or starting jobs, continue if you have
-more work. When you have no work until the next event, call wait last. You may
-send text and/or tool calls before wait, but never call wait before other tool
-calls. Never claim a command succeeded until you see a sync result, job_finished,
-or read_job status stopped with a successful exit.`
+still has the buffered stdout/stderr. Inbound messages use the recv_from protocol
+({"type":"recv_from","from":"user"|"<agent_id>","text":"..."}): from="user" is the
+human, from=<agent_id> is another agent. Reply with send_to(to="user"|<agent_id>,
+text). The human only sees send_to(to="user"); plain assistant text is not a
+user-facing channel. After sending an answer or starting jobs, continue if you
+have more work. When you have no work until the next event, call wait last. You
+may send tool calls before wait, but never call wait before other tool calls.
+Never claim a command succeeded until you see a sync result, job_finished, or
+read_job status stopped with a successful exit.`
 
 const Continuation = "Continue the current agent run. If you have no remaining action before a new event, call wait last."
 

@@ -11,7 +11,9 @@ import (
 	"github.com/akzj/zeroloop/modelcontext"
 )
 
-func (e *engine) worker() {
+// dispatch only reserves agents. Checkpoint I/O and model/handler work happen
+// in the per-run goroutine so one blocked agent cannot stall other dispatches.
+func (e *engine) dispatch() {
 	defer e.work.Done()
 	for e.ctx.Err() == nil {
 		ref, err := e.options.Wakeups.Next(e.ctx)
@@ -22,24 +24,44 @@ func (e *engine) worker() {
 		if err != nil {
 			continue
 		}
-		ctx := e.claim(ref, a)
-		if ctx == nil {
+		a.dispatchMu.Lock()
+		if a.dispatched {
+			a.wakeOnRelease = true
+			a.dispatchMu.Unlock()
 			continue
 		}
+		a.dispatched = true
+		a.dispatchMu.Unlock()
+		e.work.Add(1)
+		go e.runDispatched(ref, a)
+	}
+}
 
-		err = e.run(ctx, ref, a)
-		a.mu.Lock()
-		if err != nil && ctx.Err() == nil {
-			e.failLocked(ref, a, err)
-		}
-		a.cancel()
-		a.cancel = nil
-		if a.wakeOnRelease {
-			a.wakeOnRelease = false
+func (e *engine) runDispatched(ref AgentRef, a *agent) {
+	defer e.work.Done()
+	defer func() {
+		a.dispatchMu.Lock()
+		a.dispatched = false
+		wake := a.wakeOnRelease
+		a.wakeOnRelease = false
+		a.dispatchMu.Unlock()
+		if wake && e.ctx.Err() == nil {
 			e.options.Wakeups.Notify(ref)
 		}
-		a.mu.Unlock()
+	}()
+
+	ctx := e.claim(ref, a)
+	if ctx == nil {
+		return
 	}
+	err := e.run(ctx, ref, a)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err != nil && ctx.Err() == nil {
+		e.failLocked(ref, a, err)
+	}
+	a.cancel()
+	a.cancel = nil
 }
 
 // claim serializes ownership with mailbox append and lifecycle changes.
@@ -47,10 +69,6 @@ func (e *engine) claim(ref AgentRef, a *agent) context.Context {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if e.ctx.Err() != nil || a.failure != "" {
-		return nil
-	}
-	if a.cancel != nil {
-		a.wakeOnRelease = true
 		return nil
 	}
 	record, err := e.options.Store.Load(e.ctx, ref)

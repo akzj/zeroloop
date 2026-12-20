@@ -35,6 +35,7 @@ type Host struct {
 	mu              sync.Mutex
 	poster          Poster
 	rootCtx         context.Context
+	jobsClosing     bool
 	seen            map[callKey]bool
 	order           []string
 	byID            map[string]*jobRecord
@@ -94,7 +95,7 @@ func (h *Host) SetResolveAgent(fn func(workspace zeroloop.WorkspaceID, agentID s
 }
 
 // Recover prepares a result for each interrupted call that does not already
-// have a durable result. Call before starting the engine or its shell worker.
+// have a durable result. Call before starting the engine or any shell jobs.
 func (h *Host) Recover(ref zeroloop.AgentRef, record zeroloop.AgentRecord, pending []zeroloop.QueuedEvent) []zeroloop.Event {
 	hasResult := make(map[string]bool)
 	for _, event := range pending {
@@ -262,23 +263,28 @@ func (h *Host) startBash(ctx context.Context, ref zeroloop.AgentRef, message zer
 		agent:  ref,
 	}
 	h.mu.Lock()
-	root := h.rootCtx
 	poster := h.poster
-	h.mu.Unlock()
 	if poster == nil {
+		h.mu.Unlock()
 		return fmt.Errorf("host poster is not configured")
 	}
-	if root == nil {
-		return fmt.Errorf("host has no root context")
+	if h.jobsClosing {
+		h.mu.Unlock()
+		return h.replyJSON(ctx, ref, message.CallID, "bash-result:"+message.CallID, map[string]string{
+			"error": "job host is shutting down",
+		})
 	}
-	jobCtx, cancel := context.WithCancel(root)
+	jobCtx, cancel := context.WithCancel(h.rootCtx)
 	rec.cancel = cancel
 
-	h.mu.Lock()
 	h.byID[jobID] = rec
 	h.order = append(h.order, jobID)
 	h.changeJobState(ref, 1, nil)
+	// Reserve before launching the process so Run cannot finish waiting
+	// while Start or the handler's follow-up goroutines are still being set up.
+	h.wg.Add(1)
 	h.mu.Unlock()
+	defer h.wg.Done()
 	h.logTool(ref, "bash", jobID, request.Name)
 
 	waiter, err := h.executor.Start(jobCtx, request, rec.stdout, rec.stderr)
@@ -444,7 +450,9 @@ func (h *Host) logTool(ref zeroloop.AgentRef, kind, id, name string) {
 	if h.options.Color {
 		line = colorizeTool(kind, line)
 	}
+	h.mu.Lock()
 	_, _ = fmt.Fprintln(h.output, line)
+	h.mu.Unlock()
 	h.notify("tool", map[string]string{"workspace_id": string(ref.WorkspaceID), "agent": string(ref.AgentID), "type": kind, "id": id, "name": name})
 }
 
@@ -495,6 +503,7 @@ func (h *Host) Run(ctx context.Context) {
 	h.mu.Unlock()
 	<-ctx.Done()
 	h.mu.Lock()
+	h.jobsClosing = true
 	for _, rec := range h.byID {
 		if rec.summary.Status != JobStopped && rec.cancel != nil {
 			rec.cancel()

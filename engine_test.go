@@ -47,6 +47,7 @@ func TestEngineContinuesUntilWaitAndDeliversToolResults(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
 	second := zeroloop.AgentRef{WorkspaceID: "another", AgentID: agent.AgentID}
 	calls := make(chan modelInput, 10)
+	peerCalls := make(chan modelInput, 1)
 	result := zeroloop.Event{ID: "result", Kind: zeroloop.ToolResult, CallID: "search-call"}
 	pendingAtWait := zeroloop.Event{ID: "at-wait", Kind: zeroloop.UserMessage}
 	var engine zeroloop.Engine
@@ -54,10 +55,11 @@ func TestEngineContinuesUntilWaitAndDeliversToolResults(t *testing.T) {
 	firstCalls := 0
 
 	options := optionsFor(store, func(ctx context.Context, input modelInput) (zeroloop.ModelOutput, error) {
-		calls <- input
 		if input.Agent == second {
+			peerCalls <- input
 			return wait(), nil
 		}
+		calls <- input
 		firstCalls++
 		switch firstCalls {
 		case 1:
@@ -94,8 +96,8 @@ func TestEngineContinuesUntilWaitAndDeliversToolResults(t *testing.T) {
 			t.Fatalf("last message should be %q, input was %+v", want, input)
 		}
 	}
-	if input := receive(t, calls); input.Agent != second {
-		t.Fatalf("second workspace should run after first waits: %+v", input)
+	if input := receive(t, peerCalls); input.Agent != second {
+		t.Fatalf("second workspace did not run its own input: %+v", input)
 	}
 	for _, kind := range []zeroloop.MessageKind{zeroloop.AssistantMessage, zeroloop.ToolCall} {
 		if delivered := receive(t, deliveries); delivered.Message.Kind != kind {
@@ -294,7 +296,6 @@ func TestStopAndResumeWaitForPreviousRunToRelease(t *testing.T) {
 		}
 		return wait(), nil
 	})
-	options.Workers = 2
 	engine := newEngine(t, options)
 	defer deferFunc()
 	createAgent(t, engine, agent)
@@ -464,7 +465,7 @@ func assertExchange(t *testing.T, got *zeroloop.ModelExchange, wantRequest, want
 
 func optionsFor(store *jsonstore.Store, model modelFunc) zeroloop.Options {
 	return zeroloop.Options{
-		Workers: 1, Model: model, Store: store, Mailbox: store, Wakeups: wakequeue.New(),
+		Model: model, Store: store, Mailbox: store, Wakeups: wakequeue.New(),
 		Handler: handlerFunc(func(context.Context, zeroloop.AgentRef, zeroloop.Delivery) error { return nil }),
 	}
 }

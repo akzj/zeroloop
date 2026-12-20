@@ -24,18 +24,22 @@ type engine struct {
 }
 
 type agent struct {
-	mu            sync.Mutex
-	cancel        context.CancelFunc
+	mu      sync.Mutex
+	cancel  context.CancelFunc
+	failure string
+
+	dispatchMu    sync.Mutex
+	dispatched    bool
 	wakeOnRelease bool
-	failure       string
 }
 
-// New restores agent state and starts the configured number of shared workers.
+// New restores agent state and starts a dispatcher. Runnable agents execute
+// in their own goroutines; there is no shared pool of execution slots.
 // The supplied context controls initialization. Use Close to end the engine.
 func New(ctx context.Context, options Options) (Engine, error) {
-	if options.Workers < 1 || options.Model == nil || options.Handler == nil ||
+	if options.Model == nil || options.Handler == nil ||
 		options.Store == nil || options.Mailbox == nil || options.Wakeups == nil {
-		return nil, fmt.Errorf("%w: workers, model, handler, store, mailbox and wakeups are required", ErrInvalid)
+		return nil, fmt.Errorf("%w: model, handler, store, mailbox and wakeups are required", ErrInvalid)
 	}
 	e := &engine{options: options, agents: make(map[AgentRef]*agent), done: make(chan struct{})}
 	ready, err := e.restore(ctx)
@@ -43,10 +47,8 @@ func New(ctx context.Context, options Options) (Engine, error) {
 		return nil, fmt.Errorf("restore agents: %w", err)
 	}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
-	e.work.Add(options.Workers)
-	for range options.Workers {
-		go e.worker()
-	}
+	e.work.Add(1)
+	go e.dispatch()
 	for _, ref := range ready {
 		options.Wakeups.Notify(ref)
 	}
@@ -312,7 +314,7 @@ func (e *engine) ApplyActiveContext(ctx context.Context, ref AgentRef, summary s
 	}
 	cp := record.Checkpoint
 	// Checkpoint state is authoritative; cancel may still be set briefly after
-	// accept parks the agent while the worker unwinds.
+	// accept parks the agent while the run unwinds.
 	if cp.State != Waiting {
 		return fmt.Errorf("%w: agent must be waiting to apply context (state %q)", ErrInvalidState, cp.State)
 	}
@@ -393,7 +395,7 @@ func (e *engine) Close(ctx context.Context) error {
 	e.mu.Unlock()
 	select {
 	case <-e.done:
-		// Workers have released ownership. Persist a clean checkpoint before the
+		// All runs have released ownership. Persist a clean checkpoint before the
 		// process exits so a planned restart does not look like a mid-run crash:
 		// Running with no leftover deliveries becomes Waiting; Running that still
 		// has deliveries stays Running so reopen can replay them.
@@ -403,7 +405,7 @@ func (e *engine) Close(ctx context.Context) error {
 	}
 }
 
-// persistShutdownCheckpoint writes durable agent state after workers stop.
+// persistShutdownCheckpoint writes durable agent state after all runs stop.
 func (e *engine) persistShutdownCheckpoint(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err

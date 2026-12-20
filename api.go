@@ -85,8 +85,8 @@ type Handler interface {
 type Mailbox = mailbox.Mailbox
 
 // Wakeups carries ready-to-check hints. Notify must be nonblocking with respect
-// to consumers and may coalesce unread hints. Next supports concurrent workers
-// and returns an error only when its context is cancelled.
+// to consumers and may coalesce unread hints. Next returns an error only when
+// its context is cancelled.
 type Wakeups interface {
 	Notify(AgentRef)
 	Next(context.Context) (AgentRef, error)
@@ -99,6 +99,7 @@ type Wakeups interface {
 type UpdateContext func(ctx context.Context, input ModelInput, usage *modelcontext.Usage, apply func(summary string, from history.Seq) error)
 
 type Options struct {
+	// Deprecated: runs are dispatched to per-agent goroutines. Workers is ignored.
 	Workers       int
 	Model         Model
 	Handler       Handler

@@ -308,6 +308,18 @@ test('agent cards display independent context and status', () => {
   assert.equal(ui.agent, 'a');
 });
 
+test('waiting with an accepted message displays queued until the run starts', () => {
+  const ui = app();
+  ui.applySession({ active_agent: 'b' });
+  const waiting = { State: 'waiting', Pending: 1 };
+  ui.applyStatus({ agent: 'b', status: waiting });
+  assert.equal(ui.displayState, 'queued');
+  assert.equal(ui.agentState({ id: 'b', status: waiting }), 'queued');
+  assert.equal(ui.composerLocked, false);
+  ui.applyStatus({ agent: 'b', status: { State: 'running', Pending: 0 } });
+  assert.equal(ui.displayState, 'running');
+});
+
 test('context details fit a narrow viewport and restore keyboard focus after closing', async () => {
   const panel = { getBoundingClientRect: () => ({ width: 304, height: 310 }), contains: (el) => el === panel };
   const document = { activeElement: null, addEventListener: (_, register) => register() };

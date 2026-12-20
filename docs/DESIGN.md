@@ -4,7 +4,7 @@
 
 ## 命名与范围
 
-库名保留 zeroloop，公开入口叫 `Engine`。Engine 协调多个 workspace 和 agent 的运行。每个 agent 的运行只在共享 worker 上占一个执行席位，调用 `wait` 且邮箱为空时归还席位。一次运行中可以有多次模型调用，直至模型主动等待、宿主停止或发生运行错误。
+库名保留 zeroloop，公开入口叫 `Engine`。Engine 协调多个 workspace 和 agent 的运行。dispatcher 收到唤醒后为该 agent 启动独立的 goroutine，调用 `wait` 且邮箱为空时结束该次运行。一次运行中可以有多次模型调用，直至模型主动等待、宿主停止或发生运行错误。
 
 模型决定 agent 做什么。宿主提供 prompt、工具声明、工具协议、消息处理器、工具执行环境和存储。zeroloop 提供消息收取、会话顺序、checkpoint、状态和调度。模型提供商、业务权限和工具执行器通过宿主接入。
 
@@ -32,7 +32,7 @@ flowchart TD
 | --- | --- |
 | Engine | 对外提供创建、投递、查询、停止、恢复和关闭。组装宿主依赖和内部模块。 |
 | Workspace 与 Agent | Workspace 按 ID 隔离 agent。同一个 agent ID 可在多个 workspace 使用。Agent 持有会话引用、状态、邮箱消费进度和模型续接状态。 |
-| 调度器 | 共享 worker、就绪去重以及同一 agent 的执行权。 |
+| 调度器 | 分发就绪通知、同一 agent 的执行权与唤醒去重。 |
 | 消息邮箱 | 按 agent 追加事件，分配邮箱序号，按序读取消费位置之后的事件。 |
 | 唤醒通知 | 在消息提交成功后，把目标 AgentRef 交给 Engine 调度器。可以合并同一 agent 的待取通知。 |
 | Agent 运行器 | 按协议合并消息、执行 checkpoint、请求一次模型、校验输出、提交输出并交给 handler。 |
@@ -64,7 +64,6 @@ type Engine interface {
 }
 
 type Options struct {
-    Workers int
     Model   Model
     Handler Handler
     Store   Store
@@ -112,7 +111,7 @@ type Wakeups interface {
 
 `New(ctx, options)` 在返回 Engine 前完成初始恢复并准备接收事件。创建 workspace 和 agent 使用明确的唯一性约束。新 agent 从 `waiting` 开始，第一条外部事件触发运行。状态查询返回状态、最近的运行错误和当前 checkpoint 版本。错误契约区分资源不存在、重复创建、状态不允许、身份或事件冲突、模型协议错误、存储错误和 Engine 已关闭。重复 `Stop` 返回成功，对已经离开 `stopped` 的 agent 调用 `Resume` 返回状态错误。
 
-公开调用的 context 控制该 API 调用的生命周期。一次 `Post` 成功后，消息及其后续运行拥有独立的生命周期。Engine 在关闭时停止受理新工作，取消并等待当前运行归还执行权，期间不把所有 agent 转为 `stopped`。workers 归还后，对仍为 `running` 且没有未确认交付的 agent 再提交一次 checkpoint，把状态写成 `waiting`（有未确认交付的保持 `running`，便于重启重放）。`Stop` 与 `Resume` 表达 agent 生命周期控制。
+公开调用的 context 控制该 API 调用的生命周期。一次 `Post` 成功后，消息及其后续运行拥有独立的生命周期。Engine 在关闭时停止受理新工作，取消并等待当前运行归还执行权，期间不把所有 agent 转为 `stopped`。所有运行退出后，对仍为 `running` 且没有未确认交付的 agent 再提交一次 checkpoint，把状态写成 `waiting`（有未确认交付的保持 `running`，便于重启重放）。`Stop` 与 `Resume` 表达 agent 生命周期控制。
 
 Engine 只依赖这些接口。Mailbox 保存事件正文，Wakeups 只传 AgentRef。首版 Wakeups 可以用进程内的就绪队列实现，重启时从 JSON 中的 pending 消息重建通知。JSON 后端对 Engine 暴露 Store 和 Mailbox，文件路径、序列化和写入协调由宿主组装时配置。
 
@@ -139,16 +138,16 @@ Handler 返回成功表示已接受交付。工具请求由 Handler 交给外部
 
 1. Engine 验证目标和消息，在目标 agent 的邮箱追加事件。JSON 后端持久化成功后返回邮箱序号。
 2. Engine 调用 `Wakeups.Notify(ref)`，再让 `Post` 返回成功。Notify 由 Engine 自身的生命周期管理，已提交的消息即使遇到调用方取消，也会完成通知这一步。
-3. 调度器通过 `Next` 接收通知，检查状态与执行权。等待中的 agent 可进入就绪队列，运行中的 agent 在下次调用模型前读到消息，停止中的 agent 等待显式恢复。
+3. 调度器通过 `Next` 接收通知，为尚未调度的 agent 启动 goroutine，由该 goroutine 检查状态与邮箱。运行中的 agent 在下次调用模型前读到消息，停止中的 agent 等待显式恢复。
 
 通知可以重复或合并。待处理消息的内容和顺序始终由邮箱决定。写入明确失败时不发通知。如果进程在写入成功后、通知前退出，启动时扫描邮箱并补发通知。写入结果不确定时，宿主可以用原事件 ID 重投。
 
 ## Agent 运行协议
 
-1. 调度器拿到执行权，将 agent 置为 `running`。恢复时，先补交此前已提交且未确认的输出。
+1. 每次运行的 goroutine 拿到执行权，将 agent 置为 `running`。恢复时，先补交此前已提交且未确认的输出。
 2. 每次调用 LLM 前，读取尚未消费的 pending 事件，按邮箱序号附加到 `messages`。把追加后的会话、消费位置和模型续接状态一起 checkpoint。checkpoint 成功后请求模型。
 3. 响应正常完成后校验其输出。对普通输出提交会话增量、模型续接状态、`last_exchange` 调试快照及待交付项，交给对应 Handler。即使响应只有文本，处理后仍进入下一次模型调用。连续调用期间收到的事件在下一次 checkpoint 前合入会话。模型请求已构建但调用失败时，仍尽量把已有请求/响应写入 `last_exchange`。
-4. 对以 `wait` 收尾的响应：先提交并交付其前面的文本/工具调用，再检查邮箱。邮箱有 pending 事件时留在本次运行，从步骤 2 继续。邮箱为空时切换成 `waiting`，当前运行归还 worker。下一条外部事件会重新调度 agent。
+4. 对以 `wait` 收尾的响应：先提交并交付其前面的文本/工具调用，再检查邮箱。邮箱有 pending 事件时留在本次运行，从步骤 2 继续。邮箱为空时切换成 `waiting`，本次运行的 goroutine 退出。下一条外部事件会重新调度 agent。
 5. `wait` 不是最后一项（例如先 `wait` 再工具）属于模型协议错误。Engine 对该响应报告错误，响应中的动作不予交付。
 
 正常运行没有响应次数或空响应次数触发的隐式等待。单次模型请求完成只标记本次调用的边界。`wait` 等待下一条可处理的外部事件，用户消息与工具结果都能满足等待。
@@ -157,22 +156,22 @@ Handler 返回成功表示已接受交付。工具请求由 Handler 交给外部
 
 | 当前状态 | 触发 | 结果 |
 | --- | --- | --- |
-| `waiting` | `Post` | 事件入邮箱，安排运行。worker 取得执行权后进入 `running`。 |
+| `waiting` | `Post` | 事件入邮箱，安排运行。取得执行权后进入 `running`。 |
 | `running` | `Post` | 事件入邮箱，由下次模型调用前的 checkpoint 带入。 |
-| `running` | `wait` | 邮箱为空时进入 `waiting` 并归还 worker，邮箱有 pending 消息时继续运行。 |
+| `running` | `wait` | 邮箱为空时进入 `waiting` 并结束本次运行，邮箱有 pending 消息时继续运行。 |
 | `waiting` 或 `running` | `Stop` | 进入 `stopped`。已有执行权会收到取消信号，归还前不得启动新运行。 |
 | `stopped` | `Post` | 保留事件，保持 `stopped`。 |
 | `stopped` | `Resume` | 显式安排运行，即使邮箱为空。旧运行归还后才可以重新进入 `running`。 |
 
-同一个 agent 只有一个运行持有执行权，可以在不同 worker 上先后运行。Engine 对同一个 agent 的邮箱追加、`wait` 的空邮箱检查和状态提交串行化。检查为空并提交 `waiting` 期间，`Post` 不能从两者之间穿过。执行权释放时，调度器处理期间收到的唤醒请求，防止通知抵达时旧运行尚未归还 worker 而丢失唤醒。队列里最多有同一 agent 的一条待调度记录，已入队但未取得执行权时状态仍是 `waiting`。JSON 后端协调单个文件的写入。
+同一个 agent 只有一个运行持有执行权。Engine 对同一个 agent 的邮箱追加、`wait` 的空邮箱检查和状态提交串行化。检查为空并提交 `waiting` 期间，`Post` 不能从两者之间穿过。旧运行退出前收到的唤醒会在执行权释放后重新调度，避免并行运行或丢失唤醒。队列里最多有同一 agent 的一条待调度记录，已入队但未取得执行权时状态仍是 `waiting`。JSON 后端协调单个文件的写入。
 
 `Stop` 取消在途模型调用和 handler 的运行 context，并禁止旧运行提交后续模型输出。已提交的交付项归原会话所有，`Resume` 后继续交付。宿主已经接手的外部任务按自己的生命周期运行，完成后仍能向停止中的 agent 投递。宿主接口允许跨 agent 并发调用，Engine 在调用模型和 handler 时不持有调度锁。
 
-共享 worker 提供跨 workspace 并发。一个持续不调用 `wait` 的 agent 会一直占用一个 worker，这是显式等待语义的直接结果。第一版不定义时间片、workspace 配额或模型调用次数上限。
+dispatcher 不执行模型调用或工具交付，也不分配固定的 worker 席位。不同 agent 可在同一或不同 workspace 中独立运行；一个 agent 长时间不调用 `wait`，不会阻止其他 agent 开始。旧的 `Options.Workers` 字段仅为源码兼容保留，不再限制并发。
 
 ## Checkpoint 与恢复
 
-Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、历史尾序号、已消费的邮箱序号、**模型面向的 active context**（`ContextSummary` + `ContextFrom`）、模型适配器续接状态、最近一次模型请求/响应调试快照（`last_exchange`）、工具调用与结果的关联索引，以及已经提交但尚未确认的交付。会话历史独立按序追加，历史序号从 1 开始，不等于邮箱序号；完整 transcript 可仍由宿主侧存储保留，引擎正确性依赖 checkpoint + active context，而不是“永远完整的历史文件”。AgentRecord 返回 checkpoint 和当前版本。Commit 比较期望版本，版本相符时，原子地追加新历史、更新 checkpoint、清理已消费的邮箱项并递增版本。交付 ID 基于稳定的历史序号。邮箱追加独立分配序号，不推进 checkpoint 版本。Resume 把状态提交为 `waiting` 并记录恢复请求，worker 取得执行权时提交 `running` 并清除恢复请求。即使进程在两次提交之间退出，空邮箱的显式 Resume 也能恢复。`last_exchange` 在每次模型调用后覆盖写入（请求失败时仍尽量保留已发出的请求体），仅供调试，不参与恢复。
+Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、历史尾序号、已消费的邮箱序号、**模型面向的 active context**（`ContextSummary` + `ContextFrom`）、模型适配器续接状态、最近一次模型请求/响应调试快照（`last_exchange`）、工具调用与结果的关联索引，以及已经提交但尚未确认的交付。会话历史独立按序追加，历史序号从 1 开始，不等于邮箱序号；完整 transcript 可仍由宿主侧存储保留，引擎正确性依赖 checkpoint + active context，而不是“永远完整的历史文件”。AgentRecord 返回 checkpoint 和当前版本。Commit 比较期望版本，版本相符时，原子地追加新历史、更新 checkpoint、清理已消费的邮箱项并递增版本。交付 ID 基于稳定的历史序号。邮箱追加独立分配序号，不推进 checkpoint 版本。Resume 把状态提交为 `waiting` 并记录恢复请求，新运行取得执行权时提交 `running` 并清除恢复请求。即使进程在两次提交之间退出，空邮箱的显式 Resume 也能恢复。`last_exchange` 在每次模型调用后覆盖写入（请求失败时仍尽量保留已发出的请求体），仅供调试，不参与恢复。
 
 宿主可通过 `ApplyActiveContext` 在 agent 空闲（`waiting`、无未确认交付）时写入 summary 与 keep-from 游标，也可通过可选的 `Options.UpdateContext` 在模型调用边界更新。在执行回调时不持有 agent 锁；提交时校验 checkpoint 版本和运行状态，再清空 `ModelState`，避免适配器续接到已压缩掉的前缀。**触发策略和压缩算法不在 Engine 内**：`compact/` 提供可选 `Compactor` 接口与 IGC 二阶段方案，宿主自行选择并调用。
 
@@ -279,7 +278,7 @@ llms:
 
 部分 Responses 网关会把异步 Bash 调用返回为普通工具调用。配置 `background_receipts = true` 时，CLI 会在需要时先发送任务接收回执，再把实际结果作为关联事件送回模型。原生异步调用继续使用原始 call ID 回传。Chat 适配器对声明为 async 的工具在结果未到时同样回放 pending 收据。
 
-交互模式一行一条消息。每条消息处理到当前 agent 进入等待且它的后台 job 已结束，再读取下一条；其他 agent 的 job 不阻塞当前会话。提示符为 `<agent_id>`。控制指令以 `/` 开头（未知 `/…` 报错，不会当作用户消息）；常用命令：
+交互模式一行一条消息。每条消息处理到当前 agent 进入等待且它的后台 job 已结束，再读取下一条；其他 agent 的 job 不阻塞当前会话。不同 agent 独立运行，同一个 agent 仍串行。消息已入邮箱但还未开始执行时，WebUI 显示 `queued`。提示符为 `<agent_id>`。控制指令以 `/` 开头（未知 `/…` 报错，不会当作用户消息）；常用命令：
 
 - `/llms` 列出 LLM 配置（id / provider / model / base_url / api_key_env / key=set|missing，不含密钥）
 - `/new-agent <agent_id> [llm_id]` 创建 agent、绑定 LLM，并切换过去
@@ -296,7 +295,7 @@ Bash 以当前用户权限运行，`-dir` 设置工作目录。命令默认限�
 
 左栏顶部的 **Workspace** 用于创建和切换 Agent 分组，下方只显示当前 Workspace 的 Agents。点击 Workspace 标题可单独折叠列表，折叠后仍显示当前组名。已有会话保留在 `local`；新组默认为空，通过 **Agents → + new** 创建第一个 Agent。不同组可以有同名 Agent，但模型绑定、会话历史、消息及任务查询按 Workspace 隔离；`send_to` 只在发送者所在组找同伴。右栏保留 Tools / Jobs。顶部按钮收起左栏后，鼠标贴近左边缘可临时展开；窄屏可点击按钮打开。
 
-这是应用层归属，不是操作系统沙箱：Workspace 仍共用当前进程、worker、启动时的 `-dir` 和操作系统权限。
+这是应用层归属，不是操作系统沙箱：Workspace 仍共用当前进程、启动时的 `-dir` 和操作系统权限。
 
 ### Web UI 上下文用量
 

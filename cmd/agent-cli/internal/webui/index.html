@@ -167,7 +167,7 @@
   </span>
   <span class="px-2.5 py-1 rounded-full border border-[#2a3140] bg-[#12161f] text-xs text-[#8b93a7] font-mono inline-flex items-center gap-1.5">
     <span class="w-2 h-2 rounded-full" :class="stateDotClass"
-          x-bind:style="{ background: compacting ? null : stateColor }"></span>
+          x-bind:style="{ background: compacting || displayState === 'queued' ? null : stateColor }"></span>
     <b x-text="displayState">—</b>
   </span>
   <div class="ml-auto text-xs font-mono" :class="conn === 'connected' ? 'text-[#3dd68c]' : 'text-[#ff6b6b]'"
@@ -862,13 +862,14 @@
         return this.isAgentCompacting(this.agent);
       },
       get displayState() {
-        return this.compacting ? "compacting" : this.state;
+        if (this.compacting) return "compacting";
+        return this.state === "waiting" && this.pendingN > 0 ? "queued" : this.state;
       },
       get composerLocked() {
         return !this.agent || this.sending || this.loadingImage || this.compacting;
       },
       get stateDotClass() {
-        if (this.compacting) return "bg-[#f0b429]";
+        if (this.compacting || this.displayState === "queued") return "bg-[#f0b429]";
         return this.state.toLowerCase() === "running" || this.state.toLowerCase() === "busy"
           ? "bg-[#f0b429]" : this.state.toLowerCase() === "stopped" || this.state.toLowerCase() === "failed"
           ? "bg-[#ff6b6b]" : "bg-[#3dd68c]";
@@ -1064,11 +1065,13 @@
 
       agentState(card) {
         if (this.isAgentCompacting(card.id)) return "compacting";
-        return card.status?.Failure ? "failed" : card.status?.State || "unknown";
+        if (card.status?.Failure) return "failed";
+        const state = card.status?.State || "unknown";
+        return state === "waiting" && card.status.Pending > 0 ? "queued" : state;
       },
 
       agentStateColor(card) {
-        return { running: "#3dd68c", waiting: "#e8c56a", compacting: "#f0b429", stopped: "#8b93a7", failed: "#ff6b6b" }[this.agentState(card)] || "#4a5366";
+        return { running: "#3dd68c", waiting: "#e8c56a", queued: "#f0b429", compacting: "#f0b429", stopped: "#8b93a7", failed: "#ff6b6b" }[this.agentState(card)] || "#4a5366";
       },
 
       applyAgents(cards) {

@@ -210,6 +210,91 @@ func TestHostAsyncAfterSyncWait(t *testing.T) {
 	<-done
 }
 
+type blockingStartExecutor struct {
+	fakeExecutor
+	cancelled chan struct{}
+	release   <-chan struct{}
+}
+
+func (f blockingStartExecutor) Start(ctx context.Context, _ agentcli.BashRequest, _, _ io.Writer) (agentcli.Waiter, error) {
+	f.started <- struct{}{}
+	<-ctx.Done()
+	close(f.cancelled)
+	<-f.release
+	return nil, ctx.Err()
+}
+
+func TestHostShutdownWaitsForJobStartAndRejectsNewJobs(t *testing.T) {
+	ctx, deadline := context.WithTimeout(t.Context(), 3*time.Second)
+	defer deadline()
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	executor := blockingStartExecutor{
+		fakeExecutor: fakeExecutor{started: make(chan struct{}, 1)},
+		cancelled:    make(chan struct{}),
+		release:      release,
+	}
+	host := agentcli.NewHost(executor, io.Discard, agentcli.HostOptions{})
+	poster := &memoryPoster{}
+	host.SetPoster(poster)
+	lifetime, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		host.Run(lifetime)
+	}()
+	start := func(id string) error {
+		return host.Handle(ctx, zeroloop.AgentRef{WorkspaceID: "ws", AgentID: "a"}, zeroloop.Delivery{
+			Message: zeroloop.Message{
+				Kind: zeroloop.ToolCall, ToolName: agentcli.BashTool, CallID: id,
+				Payload: json.RawMessage(`{"name":"test","command":"noop"}`),
+			},
+		})
+	}
+	handled := make(chan error, 1)
+	go func() { handled <- start("first") }()
+	select {
+	case <-executor.started:
+	case <-ctx.Done():
+		t.Fatal("job did not reach Start")
+	}
+	cancel()
+	select {
+	case <-executor.cancelled:
+	case <-ctx.Done():
+		t.Fatal("job was not cancelled")
+	}
+	select {
+	case <-stopped:
+		t.Fatal("host shut down before Start returned")
+	case <-time.After(25 * time.Millisecond):
+	}
+	unblock()
+	select {
+	case err := <-handled:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("job handler did not return")
+	}
+	select {
+	case <-stopped:
+	case <-ctx.Done():
+		t.Fatal("host did not shut down")
+	}
+	if err := start("second"); err != nil {
+		t.Fatal(err)
+	}
+	poster.mu.Lock()
+	defer poster.mu.Unlock()
+	if len(poster.events) != 2 || !strings.Contains(string(poster.events[1].Payload), "shutting down") {
+		t.Fatalf("want shutdown result for new job, got %+v", poster.events)
+	}
+}
+
 func TestHostSendToUserAndPeer(t *testing.T) {
 	var out bytes.Buffer
 	var activity, reply map[string]string

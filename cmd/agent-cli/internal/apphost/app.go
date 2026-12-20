@@ -74,6 +74,11 @@ func Open(ctx context.Context, opt Options) (*App, error) {
 	if opt.Log == nil {
 		opt.Log = io.Discard
 	}
+	// Parallel agents can write tool output and compaction logs at once.
+	// Both options may point to the same writer.
+	var outputMu sync.Mutex
+	opt.Output = lockedWriter{mu: &outputMu, dst: opt.Output}
+	opt.Log = lockedWriter{mu: &outputMu, dst: opt.Log}
 	if opt.BashTimeout <= 0 {
 		opt.BashTimeout = 30 * time.Second
 	}
@@ -132,8 +137,10 @@ func Open(ctx context.Context, opt Options) (*App, error) {
 			}
 		}
 	}
+	ready := make(chan struct{})
 	engine, err := zeroloop.New(ctx, zeroloop.Options{
-		Workers: 1, Model: router, Handler: host, Store: store, Mailbox: store, Wakeups: wakequeue.New(),
+		Model: router, Handler: host, Store: store, Mailbox: store,
+		Wakeups:       hostWakeups{Wakeups: wakequeue.New(), ready: ready},
 		UpdateContext: app.autoCompact,
 	})
 	if err != nil {
@@ -179,7 +186,35 @@ func Open(ctx context.Context, opt Options) (*App, error) {
 		_ = app.Close(context.Background())
 		return nil, err
 	}
+	close(ready)
 	return app, nil
+}
+
+type lockedWriter struct {
+	mu  *sync.Mutex
+	dst io.Writer
+}
+
+func (w lockedWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.dst.Write(p)
+}
+
+// Recovery may enqueue agents during Engine.New. Delay dispatch until their
+// host dependencies and session metadata are ready.
+type hostWakeups struct {
+	zeroloop.Wakeups
+	ready <-chan struct{}
+}
+
+func (w hostWakeups) Next(ctx context.Context) (zeroloop.AgentRef, error) {
+	select {
+	case <-w.ready:
+		return w.Wakeups.Next(ctx)
+	case <-ctx.Done():
+		return zeroloop.AgentRef{}, ctx.Err()
+	}
 }
 
 func (a *App) Close(ctx context.Context) error {

@@ -247,6 +247,35 @@ test('image-only messages require a vision agent and preserve the target', async
   await ui.send();
 });
 
+test('compacting locks the composer and blocks send until finished', async () => {
+  const ui = app();
+  let resolveCompact;
+  let compactCalls = 0;
+  ui.request = (action) => {
+    if (action === 'compact') {
+      compactCalls++;
+      return new Promise((resolve) => { resolveCompact = resolve; });
+    }
+    if (action === 'send') assert.fail('must not send while compacting');
+    return Promise.resolve({});
+  };
+  ui.reload = async () => {};
+  const pending = ui.runCommand('/compact');
+  assert.equal(ui.compacting, true);
+  assert.equal(ui.displayState, 'compacting');
+  assert.equal(ui.composerLocked, true);
+  ui.input = 'hello';
+  await ui.send();
+  assert.equal(compactCalls, 1);
+  let prevented = 0;
+  ui.onKeydown({ key: 'Enter', preventDefault() { prevented++; } });
+  assert.equal(prevented, 1);
+  resolveCompact({ context_from: 12, details: { dropped_count: 3 } });
+  await pending;
+  assert.equal(ui.compacting, false);
+  assert.equal(ui.composerLocked, false);
+});
+
 test('pasting a screenshot attaches a draft without sending it', async () => {
   const ui = app({ FileReader: class {
     readAsDataURL(file) { this.result = file.data; this.onload(); }

@@ -30,21 +30,44 @@ type MessageBlock struct {
 
 // PositionedBlock tracks the entry span covered by a block (for cut rules).
 type PositionedBlock struct {
-	Start int `json:"start"`
-	End   int `json:"end"`
-	Block MessageBlock
+	Start int          `json:"start"`
+	End   int          `json:"end"`
+	Block MessageBlock `json:"block"`
 }
 
-// BuildMessageBlocks projects history entries into positioned blocks.
-// Tool results nest under the matching tool_call/wait by CallID.
+// BuildMessageBlocks projects history entries into positioned blocks using
+// DefaultPreviewLimits. Tool I/O is truncated to intent-sized previews.
 func BuildMessageBlocks(entries []history.Entry) []PositionedBlock {
+	return BuildMessageBlocksLimited(entries, DefaultPreviewLimits())
+}
+
+// BuildMessageBlocksLimited is like BuildMessageBlocks with explicit preview budgets.
+// Tool results nest under the matching tool_call/wait by CallID.
+func BuildMessageBlocksLimited(entries []history.Entry, limits PreviewLimits) []PositionedBlock {
+	if limits.ToolCallChars <= 0 || limits.ToolResultChars <= 0 || limits.ToolResultErrChars <= 0 {
+		d := DefaultPreviewLimits()
+		if limits.ToolCallChars <= 0 {
+			limits.ToolCallChars = d.ToolCallChars
+		}
+		if limits.ToolResultChars <= 0 {
+			limits.ToolResultChars = d.ToolResultChars
+		}
+		if limits.ToolResultErrChars <= 0 {
+			limits.ToolResultErrChars = d.ToolResultErrChars
+		}
+	}
 	blocks := make([]PositionedBlock, 0, len(entries))
 	calls := make(map[string]int) // callID -> index in blocks
 	for i, entry := range entries {
 		switch entry.Kind {
 		case protocol.ToolResult:
-			content := payloadText(entry.Payload)
-			tr := ToolResult{ID: seqID(entry.Seq), Content: content, IsError: looksLikeError(entry.Payload)}
+			isErr := looksLikeError(entry.Payload)
+			budget := limits.ToolResultChars
+			if isErr {
+				budget = limits.ToolResultErrChars
+			}
+			content := formatProjected("tool_result", projectText(payloadText(entry.Payload), budget))
+			tr := ToolResult{ID: seqID(entry.Seq), Content: content, IsError: isErr}
 			if idx, ok := calls[entry.CallID]; ok && entry.CallID != "" {
 				blocks[idx].Block.ToolResults = append(blocks[idx].Block.ToolResults, tr)
 				blocks[idx].End = i
@@ -54,14 +77,11 @@ func BuildMessageBlocks(entries []history.Entry) []PositionedBlock {
 				Start: i, End: i,
 				Block: MessageBlock{
 					ID: seqID(entry.Seq), Role: "tool_result", Kind: string(entry.Kind),
-					CallID: entry.CallID, Content: content, IsError: tr.IsError,
+					CallID: entry.CallID, Content: content, IsError: isErr,
 				},
 			})
 		case protocol.ToolCall, protocol.Wait:
-			content := toolCallContent(entry)
-			if content == "" {
-				content = "{}"
-			}
+			content := toolCallContentProjected(entry, limits.ToolCallChars)
 			pos := PositionedBlock{
 				Start: i, End: i,
 				Block: MessageBlock{
@@ -119,7 +139,7 @@ func payloadText(raw json.RawMessage) string {
 	return strings.TrimSpace(string(raw))
 }
 
-func toolCallContent(entry history.Entry) string {
+func toolCallContentProjected(entry history.Entry, limit int) string {
 	name := entry.ToolName
 	if name == "" {
 		name = string(entry.Kind)
@@ -128,7 +148,8 @@ func toolCallContent(entry history.Entry) string {
 	if args == "" {
 		args = "{}"
 	}
-	return name + " " + args
+	p := projectText(args, limit)
+	return formatProjected(name, p)
 }
 
 func entryContent(entry history.Entry) string {

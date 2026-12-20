@@ -2,6 +2,7 @@ package apphost
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -85,6 +86,9 @@ func (a *App) Compact(ctx context.Context, ref zeroloop.AgentRef) (CompactResult
 			if dumpErr := compact.DumpRun(dumpDir, before, afterFail, result.Intent); dumpErr != nil {
 				fmt.Fprintf(a.Log, "compact: dump: %v\n", dumpErr)
 			}
+		}
+		if errors.Is(err, compact.ErrNothingToCompact) {
+			return CompactResult{}, fmt.Errorf("%w (active context already short; keep-recent leaves nothing to drop)", err)
 		}
 		return CompactResult{}, err
 	}

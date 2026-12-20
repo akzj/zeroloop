@@ -41,6 +41,28 @@
   ::-webkit-scrollbar-track { background: transparent; }
   .msg-sys  { font-family: ui-monospace, monospace; font-size: .75rem; color: #8b93a7; }
   .msg-err  { font-family: ui-monospace, monospace; font-size: .75rem; color: #ff6b6b; }
+
+  /* Cursor-like compacting status in the chat stream */
+  .compact-status {
+    font-size: .875rem;
+    line-height: 1.4;
+    letter-spacing: .01em;
+    color: #9aa3b5;
+    user-select: none;
+  }
+  .compact-status .muted { color: #6b7385; }
+  .compact-status-pulse {
+    background: linear-gradient(90deg, #6b7385 0%, #c5ccd9 45%, #6b7385 90%);
+    background-size: 200% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: compact-shimmer 1.6s ease-in-out infinite;
+  }
+  @keyframes compact-shimmer {
+    0% { background-position: 100% 0; }
+    100% { background-position: -100% 0; }
+  }
 </style>
 </head>
 
@@ -54,8 +76,8 @@
   </span>
   <span class="px-2.5 py-1 rounded-full border border-[#2a3140] bg-[#12161f] text-xs text-[#8b93a7] font-mono inline-flex items-center gap-1.5">
     <span class="w-2 h-2 rounded-full" :class="stateDotClass"
-          x-bind:style="{ background: stateColor }"></span>
-    <b x-text="state">—</b>
+          x-bind:style="{ background: compacting ? null : stateColor }"></span>
+    <b x-text="displayState">—</b>
   </span>
   <div class="ml-auto text-xs font-mono" :class="conn === 'connected' ? 'text-[#3dd68c]' : 'text-[#ff6b6b]'"
        x-text="'● ' + conn">disconnected</div>
@@ -105,7 +127,7 @@
       <h2 class="text-[10px] uppercase tracking-widest text-[#8b93a7] mb-2">Status</h2>
       <div class="rounded-lg bg-[#12161f] border border-[#2a3140] p-3 font-mono text-xs space-y-1">
         <div>agent <b x-text="agent"></b> · llm <b x-text="llm"></b></div>
-        <div>state <b x-text="state"></b> · pending <b x-text="pendingN"></b></div>
+        <div>state <b x-text="displayState"></b> · pending <b x-text="pendingN"></b></div>
         <div class="text-[#ff6b6b] break-all" x-show="failure" x-text="failure"></div>
       </div>
       <!-- Toasts -->
@@ -151,11 +173,17 @@
           </template>
         </div>
       </template>
+      <div x-show="compacting" x-cloak class="compact-status px-1 py-3" role="status" aria-live="polite">
+        <span class="compact-status-pulse">Summarizing chat</span>
+        <span class="muted"> context</span>
+      </div>
     </div>
 
     <!-- Composer -->
-    <div class="border-t border-[#2a3140] bg-[#12161f] px-4 pt-3 pb-4">
-      <template x-if="slashOpen">
+    <div class="border-t border-[#2a3140] bg-[#12161f] px-4 pt-3 pb-4"
+         :class="compacting ? 'opacity-60 pointer-events-none' : ''"
+         :aria-disabled="compacting ? 'true' : null">
+      <template x-if="slashOpen && !compacting">
         <div class="mb-2 flex flex-wrap gap-1.5">
           <template x-for="c in slashItems" :key="c.cmd">
             <button type="button"
@@ -172,13 +200,15 @@
       </div>
       <div class="flex gap-2 items-end">
         <input type="file" accept="image/png,image/jpeg" class="hidden" x-ref="imageFile" @change="pickImage($event)">
-        <button type="button" x-show="activeSupportsImages" :disabled="sending || loadingImage" @click="$refs.imageFile.click()"
+        <button type="button" x-show="activeSupportsImages" :disabled="composerLocked" @click="$refs.imageFile.click()"
                 aria-label="添加图片" class="px-2 py-2 rounded border border-[#2a3140] text-[#6ea8fe] disabled:opacity-40">＋图片</button>
-        <textarea x-model="input" rows="1" placeholder="Message the agent…  ( / for commands)"
-          class="flex-1 resize-none bg-[#0c0f15] text-[#e8eaef] border border-[#2a3140] rounded-lg px-3 py-2 focus:outline-none focus:border-[#6ea8fe]"
+        <textarea x-model="input" rows="1"
+          :placeholder="compacting ? 'Summarizing chat context…' : 'Message the agent…  ( / for commands)'"
+          :disabled="compacting"
+          class="flex-1 resize-none bg-[#0c0f15] text-[#e8eaef] border border-[#2a3140] rounded-lg px-3 py-2 focus:outline-none focus:border-[#6ea8fe] disabled:cursor-not-allowed disabled:opacity-70"
           @input="syncSlash()" @keydown="onKeydown($event)" @paste="pasteImage($event)"
           @compositionstart="composing = true" @compositionend="composing = false"></textarea>
-        <button @click="send()" :disabled="sending || loadingImage || conn !== 'connected' || (!input.trim() && !imageDraft)"
+        <button @click="send()" :disabled="composerLocked || conn !== 'connected' || (!input.trim() && !imageDraft)"
           class="h-[42px] px-4 rounded-lg bg-[#6ea8fe] text-[#0b1020] font-semibold disabled:opacity-40">
           Send</button>
       </div>
@@ -591,6 +621,7 @@
       // 输入 / 斜杠
       input: "",
       sending: false,
+      compacting: false,
       imageDraft: null,
       loadingImage: false,
       composing: false,
@@ -627,7 +658,14 @@
         { cmd: "/clear", desc: "Clear on-screen chat (not disk)" },
       ],
 
+      get displayState() {
+        return this.compacting ? "compacting" : this.state;
+      },
+      get composerLocked() {
+        return this.sending || this.loadingImage || this.compacting;
+      },
       get stateDotClass() {
+        if (this.compacting) return "bg-[#f0b429]";
         return this.state.toLowerCase() === "running" || this.state.toLowerCase() === "busy"
           ? "bg-[#f0b429]" : this.state.toLowerCase() === "stopped" || this.state.toLowerCase() === "failed"
           ? "bg-[#ff6b6b]" : "bg-[#3dd68c]";
@@ -1115,6 +1153,10 @@
         // Let the IME consume Enter. Some browsers report 229 even if
         // compositionend has already fired and isComposing is false.
         if (this.composing || e.isComposing || e.keyCode === 229) return;
+        if (this.compacting) {
+          if (e.key === "Enter" && !e.shiftKey) e.preventDefault();
+          return;
+        }
         if (e.key === "Enter" && !e.shiftKey) {
           if (e.repeat) return;
           e.preventDefault();
@@ -1128,10 +1170,16 @@
         }
       },
 
-      pickCommand(c) {
+      async pickCommand(c) {
         this.slashOpen = false;
         this.input = c.cmd;
-        this.runCommand(c.cmd);
+        try {
+          await this.runCommand(c.cmd);
+        } catch (e) {
+          this.toast(String(e.message || e), true);
+        } finally {
+          this.input = "";
+        }
       },
 
       get activeSupportsImages() {
@@ -1145,7 +1193,7 @@
       },
 
       pasteImage(event) {
-        if (!this.activeSupportsImages || this.sending || this.loadingImage) return;
+        if (!this.activeSupportsImages || this.composerLocked) return;
         const clipboard = event.clipboardData;
         const files = Array.from(clipboard?.items || [])
           .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
@@ -1159,7 +1207,7 @@
       },
 
       async attachImage(file) {
-        if (!file || !this.activeSupportsImages || this.loadingImage || this.sending) return;
+        if (!file || !this.activeSupportsImages || this.composerLocked) return;
         if (!["image/png", "image/jpeg"].includes(file.type) || file.size > 2 * 1024 * 1024) {
           this.toast("请选择不超过 2 MiB 的 PNG 或 JPEG 图片。", true);
           return;
@@ -1184,10 +1232,14 @@
       async send() {
         const text = this.input.trim();
         const image = this.imageDraft;
-        if ((!text && !image) || this.loadingImage || this.sending || this.conn !== "connected") return;
+        if ((!text && !image) || this.composerLocked || this.conn !== "connected") return;
         if (image && !this.activeSupportsImages) { this.toast("当前 Agent 不支持图片。", true); return; }
         if (!image && text.startsWith("/")) {
-          await this.runCommand(text);
+          try {
+            await this.runCommand(text);
+          } catch (e) {
+            this.toast(String(e.message || e), true);
+          }
           this.input = "";
           return;
         }
@@ -1250,13 +1302,27 @@
                 this.reload();
                 this.toast("stop ok");
               });
-            case "/compact":
-              return this.request("compact", {}, 120000).then((r) => {
+            case "/compact": {
+              if (this.compacting) return;
+              this.compacting = true;
+              this.slashOpen = false;
+              this.input = "";
+              if (typeof this.$nextTick === "function") this.$nextTick(() => this.scrollBottom());
+              else this.scrollBottom();
+              try {
+                const r = await this.request("compact", {}, 120000);
                 const from = r && (r.context_from ?? r.ContextFrom);
                 const dump = r && (r.dump_dir || r.DumpDir || "");
-                this.toast("compact ok from=" + from + (dump ? " " + dump : ""));
-                return this.reload();
-              });
+                const dropped = r && (r.details?.dropped_count ?? r.Details?.DroppedCount);
+                this.toast("compact ok from=" + from + " dropped=" + dropped + (dump ? " " + dump : ""));
+                await this.reload();
+              } catch (e) {
+                this.toast(String(e.message || e), true);
+              } finally {
+                this.compacting = false;
+              }
+              return;
+            }
             case "/start":
             case "/resume": {
               return this.request("start").then(() => this.toast("start ok")).catch((e) => {

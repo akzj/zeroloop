@@ -13,10 +13,13 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/akzj/zeroloop"
+	"github.com/akzj/zeroloop/checkpoint"
+	"github.com/akzj/zeroloop/history"
+	"github.com/akzj/zeroloop/mailbox"
+	"github.com/akzj/zeroloop/protocol"
 )
 
-const formatVersion = 1
+const formatVersion = 2
 
 // Store owns a single JSON file. Use one instance and one writer process per file.
 type Store struct {
@@ -26,31 +29,32 @@ type Store struct {
 
 type database struct {
 	Version    int                                                   `json:"version"`
-	Workspaces map[zeroloop.WorkspaceID]map[zeroloop.AgentID]*record `json:"workspaces"`
+	Workspaces map[protocol.WorkspaceID]map[protocol.AgentID]*record `json:"workspaces"`
 }
 
 type record struct {
-	zeroloop.AgentRecord
-	LastSequence zeroloop.EventSeq      `json:"last_sequence"`
-	Pending      []zeroloop.QueuedEvent `json:"pending,omitempty"`
+	checkpoint.AgentRecord
+	History      []history.Entry        `json:"history,omitempty"`
+	LastSequence protocol.EventSeq      `json:"last_sequence"`
+	Pending      []protocol.QueuedEvent `json:"pending,omitempty"`
 	Seen         map[string]receipt     `json:"seen,omitempty"`
 }
 
 type receipt struct {
-	Sequence    zeroloop.EventSeq `json:"sequence"`
+	Sequence    protocol.EventSeq `json:"sequence"`
 	Fingerprint string            `json:"fingerprint"`
 }
 
 var (
-	_ zeroloop.Store   = (*Store)(nil)
-	_ zeroloop.Mailbox = (*Store)(nil)
+	_ checkpoint.Store = (*Store)(nil)
+	_ mailbox.Mailbox  = (*Store)(nil)
 )
 
 // Open validates an existing data file or creates an empty one. Its directory
 // must already exist. Invalid data is returned as an error.
 func Open(path string) (*Store, error) {
 	if path == "" {
-		return nil, fmt.Errorf("%w: empty JSON path", zeroloop.ErrInvalid)
+		return nil, fmt.Errorf("%w: empty JSON path", protocol.ErrInvalid)
 	}
 	absolute, err := filepath.Abs(path)
 	if err != nil {
@@ -61,7 +65,7 @@ func Open(path string) (*Store, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		data = &database{
 			Version:    formatVersion,
-			Workspaces: make(map[zeroloop.WorkspaceID]map[zeroloop.AgentID]*record),
+			Workspaces: make(map[protocol.WorkspaceID]map[protocol.AgentID]*record),
 		}
 		err = store.write(data)
 	}
@@ -78,18 +82,30 @@ func Open(path string) (*Store, error) {
 			}
 		}
 	}
+	if data.Version != formatVersion {
+		data.Version = formatVersion
+		if err := store.write(data); err != nil {
+			return nil, err
+		}
+	}
 	return store, nil
 }
 
 func validRecord(agent *record) bool {
-	if agent == nil || agent.Revision == 0 || agent.Checkpoint.ConsumedThrough > agent.LastSequence {
+	if agent == nil || agent.Revision == 0 || agent.Checkpoint.ConsumedThrough > agent.LastSequence ||
+		agent.Checkpoint.HistoryThrough != history.Seq(len(agent.History)) {
 		return false
 	}
-	if zeroloop.EventSeq(len(agent.Pending)) != agent.LastSequence-agent.Checkpoint.ConsumedThrough {
+	if protocol.EventSeq(len(agent.Pending)) != agent.LastSequence-agent.Checkpoint.ConsumedThrough {
 		return false
+	}
+	for i, item := range agent.History {
+		if item.Seq != history.Seq(i)+1 {
+			return false
+		}
 	}
 	for i, event := range agent.Pending {
-		if event.Seq != agent.Checkpoint.ConsumedThrough+zeroloop.EventSeq(i)+1 ||
+		if event.Seq != agent.Checkpoint.ConsumedThrough+protocol.EventSeq(i)+1 ||
 			agent.Seen[event.ID].Sequence != event.Seq {
 			return false
 		}
@@ -97,54 +113,61 @@ func validRecord(agent *record) bool {
 	return true
 }
 
-func (s *Store) CreateWorkspace(ctx context.Context, id zeroloop.WorkspaceID) error {
+func (s *Store) CreateWorkspace(ctx context.Context, id protocol.WorkspaceID) error {
 	return s.change(ctx, func(data *database) error {
 		if _, exists := data.Workspaces[id]; exists {
-			return zeroloop.ErrExists
+			return protocol.ErrExists
 		}
-		data.Workspaces[id] = make(map[zeroloop.AgentID]*record)
+		data.Workspaces[id] = make(map[protocol.AgentID]*record)
 		return nil
 	})
 }
 
-func (s *Store) CreateAgent(ctx context.Context, ref zeroloop.AgentRef, initial zeroloop.Checkpoint) error {
+func (s *Store) CreateAgent(ctx context.Context, ref protocol.AgentRef, initial checkpoint.Checkpoint) error {
+	if initial.HistoryThrough != 0 || initial.ConsumedThrough != 0 {
+		return protocol.ErrInvalid
+	}
 	return s.change(ctx, func(data *database) error {
 		workspace, ok := data.Workspaces[ref.WorkspaceID]
 		if !ok {
-			return zeroloop.ErrNotFound
+			return protocol.ErrNotFound
 		}
 		if _, exists := workspace[ref.AgentID]; exists {
-			return zeroloop.ErrExists
+			return protocol.ErrExists
 		}
-		workspace[ref.AgentID] = &record{AgentRecord: zeroloop.AgentRecord{
+		workspace[ref.AgentID] = &record{AgentRecord: checkpoint.AgentRecord{
 			Revision: 1, Checkpoint: initial,
 		}}
 		return nil
 	})
 }
 
-func (s *Store) Load(ctx context.Context, ref zeroloop.AgentRef) (zeroloop.AgentRecord, error) {
+func (s *Store) Load(ctx context.Context, ref protocol.AgentRef) (checkpoint.AgentRecord, error) {
 	data, err := s.load(ctx)
 	if err != nil {
-		return zeroloop.AgentRecord{}, err
+		return checkpoint.AgentRecord{}, err
 	}
 	agent, err := data.agent(ref)
 	if err != nil {
-		return zeroloop.AgentRecord{}, err
+		return checkpoint.AgentRecord{}, err
 	}
 	return agent.AgentRecord, nil
 }
 
-func (s *Store) Commit(ctx context.Context, ref zeroloop.AgentRef, expected zeroloop.Revision, next zeroloop.Checkpoint) (zeroloop.Revision, error) {
-	var revision zeroloop.Revision
+func (s *Store) Commit(ctx context.Context, ref protocol.AgentRef, expected protocol.Revision, next checkpoint.Checkpoint, messages []protocol.Message) (protocol.Revision, error) {
+	var revision protocol.Revision
 	err := s.change(ctx, func(data *database) error {
 		agent, err := data.agent(ref)
 		if err != nil {
 			return err
 		}
 		if agent.Revision != expected || next.ConsumedThrough < agent.Checkpoint.ConsumedThrough ||
-			next.ConsumedThrough > agent.LastSequence {
-			return zeroloop.ErrConflict
+			next.ConsumedThrough > agent.LastSequence ||
+			next.HistoryThrough != history.Seq(len(agent.History))+history.Seq(len(messages)) {
+			return protocol.ErrConflict
+		}
+		for _, message := range messages {
+			agent.History = append(agent.History, history.Entry{Seq: history.Seq(len(agent.History)) + 1, Message: message})
 		}
 		agent.Checkpoint = next
 		revision = expected + 1
@@ -162,28 +185,28 @@ func (s *Store) Commit(ctx context.Context, ref zeroloop.AgentRef, expected zero
 	return revision, nil
 }
 
-func (s *Store) ListAgents(ctx context.Context) ([]zeroloop.AgentRef, error) {
+func (s *Store) ListAgents(ctx context.Context) ([]protocol.AgentRef, error) {
 	data, err := s.load(ctx)
 	if err != nil {
 		return nil, err
 	}
-	var refs []zeroloop.AgentRef
+	var refs []protocol.AgentRef
 	for workspace, agents := range data.Workspaces {
 		for id := range agents {
-			refs = append(refs, zeroloop.AgentRef{WorkspaceID: workspace, AgentID: id})
+			refs = append(refs, protocol.AgentRef{WorkspaceID: workspace, AgentID: id})
 		}
 	}
 	return refs, nil
 }
 
-func (s *Store) Append(ctx context.Context, ref zeroloop.AgentRef, event zeroloop.Event) (zeroloop.EventSeq, error) {
+func (s *Store) Append(ctx context.Context, ref protocol.AgentRef, event protocol.Event) (protocol.EventSeq, error) {
 	encoded, err := json.Marshal(event)
 	if err != nil {
 		return 0, err
 	}
 	hash := sha256.Sum256(encoded)
 	fingerprint := hex.EncodeToString(hash[:])
-	var sequence zeroloop.EventSeq
+	var sequence protocol.EventSeq
 	err = s.change(ctx, func(data *database) error {
 		agent, err := data.agent(ref)
 		if err != nil {
@@ -191,14 +214,14 @@ func (s *Store) Append(ctx context.Context, ref zeroloop.AgentRef, event zeroloo
 		}
 		if previous, exists := agent.Seen[event.ID]; exists {
 			if previous.Fingerprint != fingerprint {
-				return zeroloop.ErrConflict
+				return protocol.ErrConflict
 			}
 			sequence = previous.Sequence
 			return errUnchanged
 		}
 		agent.LastSequence++
 		sequence = agent.LastSequence
-		agent.Pending = append(agent.Pending, zeroloop.QueuedEvent{Seq: sequence, Event: event})
+		agent.Pending = append(agent.Pending, protocol.QueuedEvent{Seq: sequence, Event: event})
 		if agent.Seen == nil {
 			agent.Seen = make(map[string]receipt)
 		}
@@ -211,7 +234,7 @@ func (s *Store) Append(ctx context.Context, ref zeroloop.AgentRef, event zeroloo
 	return sequence, nil
 }
 
-func (s *Store) ReadAfter(ctx context.Context, ref zeroloop.AgentRef, consumed zeroloop.EventSeq) ([]zeroloop.QueuedEvent, error) {
+func (s *Store) ReadAfter(ctx context.Context, ref protocol.AgentRef, consumed protocol.EventSeq) ([]protocol.QueuedEvent, error) {
 	data, err := s.load(ctx)
 	if err != nil {
 		return nil, err
@@ -227,7 +250,7 @@ func (s *Store) ReadAfter(ctx context.Context, ref zeroloop.AgentRef, consumed z
 	return agent.Pending[index:], nil
 }
 
-func compareSequence(event zeroloop.QueuedEvent, seq zeroloop.EventSeq) int {
+func compareSequence(event protocol.QueuedEvent, seq protocol.EventSeq) int {
 	if event.Seq < seq {
 		return -1
 	}
@@ -237,10 +260,10 @@ func compareSequence(event zeroloop.QueuedEvent, seq zeroloop.EventSeq) int {
 	return 0
 }
 
-func (data *database) agent(ref zeroloop.AgentRef) (*record, error) {
+func (data *database) agent(ref protocol.AgentRef) (*record, error) {
 	agent := data.Workspaces[ref.WorkspaceID][ref.AgentID]
 	if agent == nil {
-		return nil, zeroloop.ErrNotFound
+		return nil, protocol.ErrNotFound
 	}
 	return agent, nil
 }
@@ -275,4 +298,19 @@ func (s *Store) change(ctx context.Context, mutate func(*database) error) error 
 		return err
 	}
 	return s.write(data)
+}
+
+func (s *Store) ReadHistory(ctx context.Context, ref protocol.AgentRef, after, through history.Seq) ([]history.Entry, error) {
+	data, err := s.load(ctx)
+	if err != nil {
+		return nil, err
+	}
+	agent, err := data.agent(ref)
+	if err != nil {
+		return nil, err
+	}
+	if after > through || through > agent.Checkpoint.HistoryThrough {
+		return nil, protocol.ErrInvalid
+	}
+	return slices.Clone(agent.History[after:through]), nil
 }

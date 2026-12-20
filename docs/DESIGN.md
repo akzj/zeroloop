@@ -1,6 +1,6 @@
 # zeroloop Engine 设计
 
-本文定义第一版的模块边界、Go 接口草案和运行协议。接口签名用于评审，仓库里的早期代码不作为契约依据。
+本文说明模块边界和运行协议。Go 接口以各目录下的 `api.go` 为准。
 
 ## 命名与范围
 
@@ -36,13 +36,18 @@ flowchart TD
 | 消息邮箱 | 按 agent 追加事件，分配邮箱序号，按序读取消费位置之后的事件。 |
 | 唤醒通知 | 在消息提交成功后，把目标 AgentRef 交给 Engine 调度器。可以合并同一 agent 的待取通知。 |
 | Agent 运行器 | 按协议合并消息、执行 checkpoint、请求一次模型、校验输出、提交输出并交给 handler。 |
-| Checkpoint 存储 | 注册和枚举 agent，保存会话、状态及邮箱消费位置。首版由同一个 JSON 后端实现存储和邮箱两个接口。 |
+| `protocol/` | 定义 agent 身份、事件、消息与通用错误。 |
+| `checkpoint/` | 定义运行时记录和事务写入：状态、历史尾序号、邮箱消费位置、模型续接状态和交付记录。 |
+| `history/` | 定义稳定的历史序号和独立的范围读取接口。 |
+| `mailbox/` | 定义入站事件的持久化与有序读取。 |
+| `modelcontext/` | 定义模型接口和固定到已提交历史尾部的只读视图。适配器按需读取，不依赖存储实现。 |
+| `jsonstore/` | 实现事务存储、历史读取和邮箱；当前用一个文件保证原子性。 |
 | 模型适配器 | 将通用消息和控制信号映射到模型协议。模型选择、会话续接、prompt、工具 schema 和流式响应都在此层。 |
 | 消息处理器 | 把面向用户的输出和工具请求交给宿主。工具的返回通过独立的邮箱事件到达。 |
 
-第一版把公开类型和宿主接入契约集中到一处 API 定义。模块表定义职责和依赖方向，具体 Go 包的拆分按实现规模决定。模型和 handler 通过 AgentRef 找到对应的宿主配置。parent 与 sub-agent 的关系由宿主维护，parent 发出的停止请求由宿主转换为 `Engine.Stop(child)`。
+根包提供 Engine 和组装入口，常用契约类型通过别名重新导出。存储和 Responses 适配器只依赖契约包，不依赖 Engine。模型和 handler 通过 AgentRef 找到对应的宿主配置。parent 与 sub-agent 的关系由宿主维护，parent 发出的停止请求由宿主转换为 `Engine.Stop(child)`。
 
-## 公开接口草案
+## 公开接口
 
 ```go
 // Engine 是宿主使用的公开接口。
@@ -84,10 +89,11 @@ type Handler interface {
 }
 
 type Store interface {
+    history.Reader
     CreateWorkspace(ctx context.Context, id WorkspaceID) error
     CreateAgent(ctx context.Context, ref AgentRef, initial Checkpoint) error
     Load(ctx context.Context, ref AgentRef) (AgentRecord, error)
-    Commit(ctx context.Context, ref AgentRef, expected Revision, next Checkpoint) (Revision, error)
+    Commit(ctx context.Context, ref AgentRef, expected Revision, next Checkpoint, appendMessages []Message) (Revision, error)
     ListAgents(ctx context.Context) ([]AgentRef, error)
 }
 
@@ -108,11 +114,11 @@ type Wakeups interface {
 
 Engine 只依赖这些接口。Mailbox 保存事件正文，Wakeups 只传 AgentRef。首版 Wakeups 可以用进程内的就绪队列实现，重启时从 JSON 中的 pending 消息重建通知。JSON 后端对 Engine 暴露 Store 和 Mailbox，文件路径、序列化和写入协调由宿主组装时配置。
 
-首版可以把同一个 `jsonstore.Open(path)` 返回值注入 `Options.Store` 和 `Options.Mailbox`，用 `wakequeue.New()` 构造 `Options.Wakeups`。宿主再提供 Model 和 Handler 后调用 `zeroloop.New(ctx, options)`。重启用同一个路径打开数据文件，创建新的 Engine 和唤醒队列。公开的类型、所有权和并发约定集中在 `api.go`。
+首版可以把同一个 `jsonstore.Open(path)` 返回值注入 `Options.Store` 和 `Options.Mailbox`，用 `wakequeue.New()` 构造 `Options.Wakeups`。宿主再提供 Model 和 Handler 后调用 `zeroloop.New(ctx, options)`。重启用同一个路径打开数据文件，创建新的 Engine 和唤醒队列。契约的所有权和并发约定见上表中相应目录。
 
 ## 消息协议
 
-ModelInput 包含 AgentRef、有序会话消息、适配器的续接状态。ModelOutput 包含按模型输出顺序排列的消息，以及替换当前续接状态的数据。运行器据此区分待交付的输出和控制指令。整个响应通过校验后才修改会话并生成交付项。
+ModelInput 包含 AgentRef、固定到某次已提交历史尾部的 `History` 只读视图，以及适配器的续接状态。模型适配器可从序号零读取完整的应用层历史，也可只读取某个序号后的增量。ModelOutput 包含按模型输出顺序排列的消息，以及替换当前续接状态的数据。运行器据此区分待交付的输出和控制指令。整个响应通过校验后才修改会话并生成交付项。
 
 | 数据 | 字段与语义 |
 | --- | --- |
@@ -121,7 +127,7 @@ ModelInput 包含 AgentRef、有序会话消息、适配器的续接状态。Mod
 | ToolRequest | 包含工具名称、调用 ID 和宿主定义的参数。调用 ID 在同一 agent 的会话中唯一。 |
 | ToolResult | 包含独立事件 ID、原调用 ID 和成功或失败结果。每个调用只有一个最终结果。同一事件的重投使用原事件 ID。 |
 | Delivery | 包含稳定的交付 ID 和输出内容。交付种类包括面向宿主的模型输出和工具请求。 |
-| Wait | 模型控制指令，包含模型适配器续接所需的关联信息。同一次模型响应中，`wait` 必须独立出现。 |
+| Wait | 模型控制指令，包含模型适配器续接所需的关联信息。同一次响应里 `wait` 若出现则必须是最后一项：可先回复文本和/或发起工具，再 `wait`；禁止先 `wait` 再调工具。 |
 
 核心只解释消息种类、身份、顺序和关联字段。载荷和模型续接状态以 JSON 值保存，内部字段由宿主与适配器约定。必需的输入种类是用户消息和工具结果，其他宿主事件可以使用同一信封。相同事件 ID 与相同内容的重投成功返回原序号，相同 ID 携带不同内容返回冲突。未知工具调用和冲突的第二个最终结果返回协议错误。结果归属依赖 `AgentRef` 和调用 ID。
 
@@ -139,9 +145,9 @@ Handler 返回成功表示已接受交付。工具请求由 Handler 交给外部
 
 1. 调度器拿到执行权，将 agent 置为 `running`。恢复时，先补交此前已提交且未确认的输出。
 2. 每次调用 LLM 前，读取尚未消费的 pending 事件，按邮箱序号附加到 `messages`。把追加后的会话、消费位置和模型续接状态一起 checkpoint。checkpoint 成功后请求模型。
-3. 响应正常完成后校验其输出。对普通输出提交会话增量、模型续接状态及待交付项，交给对应 Handler。即使响应只有文本，处理后仍进入下一次模型调用。连续调用期间收到的事件在下一次 checkpoint 前合入会话。
-4. 对显式 `wait` 提交模型续接信息，并检查邮箱。邮箱有 pending 事件时留在本次运行，从步骤 2 继续。邮箱为空时切换成 `waiting`，当前运行归还 worker。下一条外部事件会重新调度 agent。
-5. `wait` 和其他输出混用属于模型协议错误。Engine 对该响应报告错误，响应中的动作不予交付。模型及其协议配置由宿主处理。
+3. 响应正常完成后校验其输出。对普通输出提交会话增量、模型续接状态、`last_exchange` 调试快照及待交付项，交给对应 Handler。即使响应只有文本，处理后仍进入下一次模型调用。连续调用期间收到的事件在下一次 checkpoint 前合入会话。模型请求已构建但调用失败时，仍尽量把已有请求/响应写入 `last_exchange`。
+4. 对以 `wait` 收尾的响应：先提交并交付其前面的文本/工具调用，再检查邮箱。邮箱有 pending 事件时留在本次运行，从步骤 2 继续。邮箱为空时切换成 `waiting`，当前运行归还 worker。下一条外部事件会重新调度 agent。
+5. `wait` 不是最后一项（例如先 `wait` 再工具）属于模型协议错误。Engine 对该响应报告错误，响应中的动作不予交付。
 
 正常运行没有响应次数或空响应次数触发的隐式等待。单次模型请求完成只标记本次调用的边界。`wait` 等待下一条可处理的外部事件，用户消息与工具结果都能满足等待。
 
@@ -164,19 +170,19 @@ Handler 返回成功表示已接受交付。工具请求由 Handler 交给外部
 
 ## Checkpoint 与恢复
 
-Checkpoint 是同一 agent 的一致性记录，包含格式版本、状态、待调度的恢复请求、会话消息、已消费的邮箱序号、模型适配器续接状态、未完成的工具调用，以及已经提交但尚未确认的交付。AgentRecord 返回 checkpoint 和当前版本。Commit 比较期望版本，版本相符时原子提交并递增版本。邮箱追加独立分配序号，不推进 checkpoint 版本。Resume 把状态提交为 `waiting` 并记录恢复请求，worker 取得执行权时提交 `running` 并清除恢复请求。即使进程在两次提交之间退出，空邮箱的显式 Resume 也能恢复。
+Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、历史尾序号、已消费的邮箱序号、模型适配器续接状态、最近一次模型请求/响应调试快照（`last_exchange`）、工具调用与结果的关联索引，以及已经提交但尚未确认的交付。会话历史独立按序追加，历史序号从 1 开始，不等于邮箱序号。AgentRecord 返回 checkpoint 和当前版本。Commit 比较期望版本，版本相符时，原子地追加新历史、更新 checkpoint、清理已消费的邮箱项并递增版本。交付 ID 基于稳定的历史序号。邮箱追加独立分配序号，不推进 checkpoint 版本。Resume 把状态提交为 `waiting` 并记录恢复请求，worker 取得执行权时提交 `running` 并清除恢复请求。即使进程在两次提交之间退出，空邮箱的显式 Resume 也能恢复。`last_exchange` 在每次模型调用后覆盖写入（请求失败时仍尽量保留已发出的请求体），仅供调试，不参与恢复。
 
 - **邮箱追加** 由 Mailbox 原子分配序号。读取不移除事件。Checkpoint 提交时把会话消息和新消费位置一起保存，只有这次提交成功，已消费的事件才可从待处理队列清理。提交期间到达的新消息继续保留。
 - **模型调用前** 提交本次请求将使用的完整逻辑输入。存储失败时不请求模型，已经收到的事件还可从邮箱或最后提交的 checkpoint 取回。
 - **模型调用后** 在派发任何对外动作前提交已校验输出及其稳定交付 ID。Handler 接受后再提交交付确认。模型输出提交失败时，当前响应没有对外派发。
 - **交付重放** 发生在 Handler 已接受消息但确认尚未提交的窗口。宿主使用 Delivery ID 去重。Engine 的交付契约是至少一次。
-- **运行失败** 时对外报告失败阶段并进入 `stopped`，由宿主决定何时 `Resume`。如果 Store 不可用，Engine 可先报告进程内的停止状态，重启时以最后成功的提交为准。
-- **进程恢复** 时读取记录并重建调度。原 `stopped` 保持停止，`waiting` 在有 pending 事件或恢复请求时重新排队，最后提交为 `running` 的 agent 从 checkpoint 恢复。一次尚未提交的模型响应可能重新请求，因为它的输出还没交给宿主。
+- **运行失败** 时写入 `Failure` 并回到 `waiting`，不进入 `stopped`。新的用户事件会清掉失败标记并继续跑；也可用 `Resume` / `:start` 在空邮箱时显式再跑。只有宿主调用 `Stop` 才进入 `stopped`。如果 Store 不可用，Engine 可先报告进程内失败，重启时以最后成功的提交为准。
+- **进程恢复** 时读取记录并重建调度。原 `stopped` 保持停止，`waiting`（含带 Failure 的）在有 pending 事件或恢复请求时重新排队，最后提交为 `running` 的 agent 从 checkpoint 恢复。一次尚未提交的模型响应可能重新请求，因为它的输出还没交给宿主。
 - **进程所有权** 第一版由一个 Engine 管理一组已注册 agent。Store 的版本条件用于拒绝过期提交。跨进程共享 agent 的租约与接管协议留待有需求时设计。
 
 ### 首版 JSON 后端
 
-- 一个数据文件保存所有 workspace 和 agent。每个 agent 记录 checkpoint、pending 消息、下一个邮箱序号和重投去重所需的信息。文件包含格式版本。
+- 一个数据文件保存所有 workspace 和 agent。每个 agent 分别记录 checkpoint、history、pending 消息、最近的邮箱序号和重投去重所需的信息。文件包含格式版本。打开 v1 文件时会将旧 `checkpoint.messages` 迁移到独立的 `history` 字段并原子写为 v2，保留原先的交付 ID 和续接游标。虽然逻辑上已拆分，JSON 后端仍会读写整个文件。
 - 后端串行化每次读改写。更新时在同目录生成临时文件，写入并同步，原子重命名替换正式文件，再同步目录后确认成功。重启读取正式文件。已有文件损坏或版本不支持时返回启动错误，保留原文件。
 - 邮箱和 checkpoint 使用同一个后端实例。后端可以在 checkpoint 的同一次提交中清除已消费的 pending 项，并保留重投去重信息。持久化的会话、消费位置和邮箱状态一致。
 - 启动依次枚举 agent、加载状态、按消费位置检查 pending，并重建唤醒通知。停止中的 agent 保留消息，保持停止。已经持久化但尚未发出通知的消息可以重新调度。
@@ -185,6 +191,11 @@ Checkpoint 是同一 agent 的一致性记录，包含格式版本、状态、�
 ## OpenAI Responses 适配协议
 
 `openai-go` 适配器由宿主注入。模型工具声明由宿主配置，适合后台执行的 function 或 custom 工具使用 `async: true`。`wait` 是应用定义的普通工具。原始 API `call_id` 随调用保存，最终结果通过 `function_call_output` 或 `custom_tool_call_output` 返回。模型续接状态保存最新 response ID 和未回复的 `wait` 调用。使用 `previous_response_id` 续接时继续传递当前工具和 instructions。
+
+- `remote_store_responses = false`（默认）：从本地历史组装请求，不发送 `previous_response_id`，且设置 `store: false`。请求 `reasoning.encrypted_content`，把加密 reasoning 记在 `ModelState` 里并在回放时按历史前缀插入；缺少加密内容则视为协议错误。
+- `remote_store_responses = true`：显式允许远端保存 response，设置 `store: true`；已有 Response ID 时，按稳定的历史序号只读取并发送未覆盖的消息，reasoning 由服务端续链携带。只在端点支持且数据策略允许时启用。旧 ID 失效时，当前不会静默重试；可改回 `false` 用本地历史重建。
+- `provider = "chat"` 使用 `chatcompletions` 适配器（OpenAI 兼容的 Chat Completions，含 DeepSeek）：始终本地回放历史，不使用 Responses 的 store / `previous_response_id`。工具通过 `tools` / `tool_calls` / `tool` 消息表达；异步工具在结果未到时回放 pending 收据。
+- 当前未实现压缩或历史归档。将来压缩应改变模型上下文的选取，不改写历史或交付 ID。
 
 模型流式传输可以用于收集响应。第一版的适配器在响应完整并通过协议校验后向 Engine 返回模型输出，由 Engine 提交后再派发工具。这使得混合了 `wait` 的无效响应不会提前触发对外动作。流中断作为模型调用错误处理。
 
@@ -197,14 +208,14 @@ Checkpoint 是同一 agent 的一致性记录，包含格式版本、状态、�
 | 场景 | 预期 |
 | --- | --- |
 | 两个 workspace 使用同一个 agent ID | 状态、消息和结果分别路由。 |
-| 模型只发文本，之后再调用 `wait` | 文本正常交付，模型继续调用，直到显式等待。 |
+| 模型先发文本和/或工具，最后再 `wait` | 文本与工具正常交付；邮箱空时进入 waiting。 |
 | 外部结果在模型调用中、`wait` 前或切到 `waiting` 后到达 | 结果进入下一次模型输入，且每个 agent 只有一个运行。 |
 | checkpoint 写失败 | 该次模型请求未发出，显式恢复后事件可用。 |
 | 写入 pending 后、发出通知前进程退出 | 重启扫描 JSON 后把目标 agent 重新排队，事件仍带原邮箱序号。 |
 | 同一事件重复投递或多次唤醒同一 agent | 重投返回原序号，会话只消费一次，同一个 agent 只有一个运行。 |
 | 状态已停止，旧运行未归还，随后调用 Resume | 旧运行结束后才能启动新运行，停止期间收取的消息保持顺序。 |
 | 消息或工具交付后、确认前进程退出 | 使用原交付 ID 重放，宿主可去重。 |
-| 返回 `wait` 与其他工具调用 | 整次模型输出作为协议错误报告，对外无交付。 |
+| 返回先 `wait` 再工具调用 | 整次模型输出作为协议错误报告，对外无交付。 |
 | 流式输出截断或模型返回失败 | 不派发未完整验证的模型响应，由宿主看到失败并控制恢复。 |
 
 ## 设计评审
@@ -213,33 +224,45 @@ Checkpoint 是同一 agent 的一致性记录，包含格式版本、状态、�
 
 ## Bash agent CLI
 
-`agent-cli` 是宿主应用。启动入口组装 Engine、JSON 后端、唤醒队列、Responses client 和 Bash 执行器。终端依赖 SessionEngine，工具回调依赖 Poster 和 Executor，模型适配器依赖 Responses Client。这些接口分别定义在 `internal/agentcli/api.go` 和 `openairesponses/api.go`。
+`agent-cli` 是宿主应用。启动入口组装 Engine、JSON 后端、唤醒队列、模型 client 和 Bash 执行器。终端依赖 SessionEngine，工具回调依赖 Poster 和 Executor。模型适配器由 `provider` 选择：`openairesponses` 或 `chatcompletions`。
 
 - 宿主声明异步 `run_bash`，参数为 JSON 对象 `{"command":"..."}`。结果包含 stdout、stderr、退出码、错误及截断标记。宿主通过独立 worker 执行 Bash，并按原调用 ID 将结果投回邮箱。
-- `wait` 是普通工具。Responses 适配器保存 response ID、已发送的会话位置和未回复的 wait ID。只发文本或发出异步请求且没有新事件时，用宿主定义的续接指令发起下一次请求。
+- `wait` 是普通工具。Responses 适配器可保存 response ID、已发送的会话位置和未回复的 wait ID；Chat 适配器始终从本地历史回放。只发文本或发出异步请求且没有新事件时，用宿主定义的续接指令发起下一次请求。
 - CLI 使用一个工作目录。退出后，已有 JSON 会话可以恢复。恢复时对仍没有结果的旧 Bash 调用返回中断结果，避免自动重跑可能已有副作用的命令。Engine 的重放仍使用原交付 ID。
 
 ### 运行 CLI
 
-先设置 `OPENAI_API_KEY`。默认模型是 `gpt-6-astra`，可用 `OPENAI_MODEL` 或 `-model` 指定支持异步函数调用的模型。
+Responses（默认）先设置 `OPENAI_API_KEY`。默认模型是 `gpt-6-astra`，可用 `OPENAI_MODEL` 或 `-model` 覆盖。
+
+Chat / DeepSeek 示例：设置 `provider = "chat"`，并配置 `[chat]` 段与 `DEEPSEEK_API_KEY`。
 
 ```sh
 go run ./cmd/agent-cli -dir /path/to/workspace
 go run ./cmd/agent-cli -dir /path/to/workspace -prompt '运行 pwd 并报告结果'
 ```
 
-zeroloop 的配置文件位于 `$XDG_CONFIG_HOME/zeroloop/config.toml`。未设置 `XDG_CONFIG_HOME` 时使用 `~/.config/zeroloop/config.toml`。也可以用 `-config` 指定文件。`-model` 可以覆盖文件中的模型，凭据从 `api_key_env` 指定的环境变量读取。
+zeroloop 的配置文件位于 `$XDG_CONFIG_HOME/zeroloop/config.toml`。未设置 `XDG_CONFIG_HOME` 时使用 `~/.config/zeroloop/config.toml`。也可以用 `-config` 指定文件。`-model` 可以覆盖文件中的模型，凭据从对应段的 `api_key_env` 读取。
 
 ```toml
+provider = "responses" # 或 "chat"
+
 [responses]
 model = "gpt-6-astra"
 base_url = "https://api.openai.com/v1"
 api_key_env = "OPENAI_API_KEY"
 background_receipts = false
+remote_store_responses = false # true 时允许远端 store 与 previous_response_id 续接
+
+# DeepSeek 或其他 OpenAI 兼容 Chat Completions：
+# provider = "chat"
+# [chat]
+# model = "deepseek-chat"
+# base_url = "https://api.deepseek.com"
+# api_key_env = "DEEPSEEK_API_KEY"
 ```
 
-部分 Responses 网关会把异步 Bash 调用返回为普通工具调用。配置 `background_receipts = true` 时，CLI 会在需要时先发送任务接收回执，再把实际结果作为关联事件送回模型。原生异步调用继续使用原始 call ID 回传。
+部分 Responses 网关会把异步 Bash 调用返回为普通工具调用。配置 `background_receipts = true` 时，CLI 会在需要时先发送任务接收回执，再把实际结果作为关联事件送回模型。原生异步调用继续使用原始 call ID 回传。Chat 适配器对声明为 async 的工具在结果未到时同样回放 pending 收据。
 
-交互模式一行一条消息。每条消息处理到 agent 进入等待且 Bash 工作已结束，再读取下一条。`:status` 查看状态，`:stop` 停止，`:resume` 恢复，`:quit` 退出。Ctrl+C 结束 CLI，取消等待中的模型请求和 Bash 命令。使用同一 `-state` 文件重启可继续会话。
+交互模式一行一条消息。每条消息处理到 agent 进入等待且 Bash 工作已结束，再读取下一条。`:status` 查看状态，`:stop` 停止，`:start` / `:resume` 恢复，`:quit` 退出。Ctrl+C 结束 CLI，取消等待中的模型请求和 Bash 命令。使用同一 `-state` 文件重启可继续会话。
 
 Bash 以当前用户权限运行，`-dir` 设置工作目录。命令默认限时 30 秒，stdout、stderr 分别截取到 64 KiB。CLI 只把常用运行环境变量传给 Bash，API key 不会作为环境变量继承。

@@ -2,8 +2,12 @@ package zeroloop
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
+
+	"github.com/akzj/zeroloop/history"
+	"github.com/akzj/zeroloop/modelcontext"
 )
 
 func (e *engine) worker() {
@@ -61,10 +65,10 @@ func (e *engine) claim(ref AgentRef, a *agent) context.Context {
 	if !ready {
 		return nil
 	}
-	if record.Checkpoint.State != Running {
+	if record.Checkpoint.State != Running || record.Checkpoint.Failure != "" {
 		next := record.Checkpoint
-		next.State, next.ResumeRequested = Running, false
-		if _, err := e.options.Store.Commit(e.ctx, ref, record.Revision, next); err != nil {
+		next.State, next.ResumeRequested, next.Failure = Running, false, ""
+		if _, err := e.options.Store.Commit(e.ctx, ref, record.Revision, next, nil); err != nil {
 			e.failLocked(ref, a, fmt.Errorf("claim agent: %w", err))
 			return nil
 		}
@@ -87,15 +91,28 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 			return err
 		}
 		output, err := e.options.Model.Generate(ctx, input)
+		if traceErr := e.recordExchange(ctx, ref, a, output.Exchange); traceErr != nil && err == nil {
+			return fmt.Errorf("record model exchange: %w", traceErr)
+		}
 		if err != nil {
 			return fmt.Errorf("generate model response: %w", err)
 		}
-		waiting, err := e.accept(ctx, ref, a, output)
+		hasWait, err := e.accept(ctx, ref, a, output)
 		if err != nil {
 			return fmt.Errorf("commit model response: %w", err)
 		}
-		if waiting {
-			return nil
+		// Deliver text/tool calls from this turn before parking on wait.
+		if err := e.deliver(ctx, ref, a); err != nil {
+			return fmt.Errorf("deliver output: %w", err)
+		}
+		if hasWait {
+			parked, err := e.parkIfIdle(ctx, ref, a)
+			if err != nil {
+				return err
+			}
+			if parked {
+				return nil
+			}
 		}
 	}
 	return ctx.Err()
@@ -113,6 +130,7 @@ func (e *engine) prepare(ctx context.Context, ref AgentRef, a *agent) (ModelInpu
 	if err != nil {
 		return ModelInput{}, err
 	}
+	messages := make([]Message, 0, len(events))
 	for _, event := range events {
 		if event.Seq <= next.ConsumedThrough {
 			return ModelInput{}, fmt.Errorf("%w: unordered mailbox sequence %d", ErrConflict, event.Seq)
@@ -127,16 +145,17 @@ func (e *engine) prepare(ctx context.Context, ref AgentRef, a *agent) (ModelInpu
 			}
 			next.ToolCalls[event.CallID] = event.ID
 		}
-		next.Messages = append(next.Messages, Message{
+		messages = append(messages, Message{
 			Kind: event.Kind, EventID: event.ID, EventSeq: event.Seq,
 			CallID: event.CallID, Payload: event.Payload,
 		})
 		next.ConsumedThrough = event.Seq
 	}
-	if _, err := e.options.Store.Commit(ctx, ref, record.Revision, next); err != nil {
+	next.HistoryThrough += history.Seq(len(messages))
+	if _, err := e.options.Store.Commit(ctx, ref, record.Revision, next, messages); err != nil {
 		return ModelInput{}, err
 	}
-	return ModelInput{Agent: ref, Messages: next.Messages, ModelState: next.ModelState}, nil
+	return ModelInput{Agent: ref, History: modelcontext.Snapshot(e.options.Store, ref, next.HistoryThrough), ModelState: next.ModelState}, nil
 }
 
 func (e *engine) accept(ctx context.Context, ref AgentRef, a *agent, output ModelOutput) (bool, error) {
@@ -151,12 +170,18 @@ func (e *engine) accept(ctx context.Context, ref AgentRef, a *agent, output Mode
 		return false, fmt.Errorf("%w: invalid model state JSON", ErrModelProtocol)
 	}
 	next.ModelState = output.ModelState
+	next.LastExchange = modelExchange(output.Exchange)
+	if err := validateModelOutput(output.Messages); err != nil {
+		return false, err
+	}
 	for _, message := range output.Messages {
-		if err := appendOutput(&next, message, len(output.Messages)); err != nil {
+		if err := appendOutput(&next, message); err != nil {
 			return false, err
 		}
 	}
-	if len(output.Messages) == 1 && output.Messages[0].Kind == Wait {
+	hasWait := endsWithWait(output.Messages)
+	// Stay Running while deliveries are outstanding so handlers can run.
+	if hasWait && len(next.Deliveries) == 0 {
 		events, err := e.options.Mailbox.ReadAfter(ctx, ref, next.ConsumedThrough)
 		if err != nil {
 			return false, err
@@ -165,19 +190,84 @@ func (e *engine) accept(ctx context.Context, ref AgentRef, a *agent, output Mode
 			next.State = Waiting
 		}
 	}
-	_, err = e.options.Store.Commit(ctx, ref, record.Revision, next)
-	return next.State == Waiting, err
+	_, err = e.options.Store.Commit(ctx, ref, record.Revision, next, output.Messages)
+	return hasWait, err
 }
 
-func appendOutput(next *Checkpoint, message Message, count int) error {
+// parkIfIdle moves a post-wait turn into Waiting once deliveries are flushed and
+// the mailbox is empty. Returns false when pending events require another loop.
+func (e *engine) parkIfIdle(ctx context.Context, ref AgentRef, a *agent) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	record, err := e.running(ctx, ref)
+	if err != nil {
+		// Already waiting from accept when there were no deliveries.
+		if errors.Is(err, ErrInvalidState) {
+			return true, nil
+		}
+		return false, err
+	}
+	events, err := e.options.Mailbox.ReadAfter(ctx, ref, record.Checkpoint.ConsumedThrough)
+	if err != nil {
+		return false, err
+	}
+	if len(events) != 0 || len(record.Checkpoint.Deliveries) != 0 {
+		return false, nil
+	}
+	next := record.Checkpoint
+	next.State = Waiting
+	_, err = e.options.Store.Commit(ctx, ref, record.Revision, next, nil)
+	return true, err
+}
+
+func validateModelOutput(messages []Message) error {
+	if len(messages) == 0 {
+		return fmt.Errorf("%w: empty model output", ErrModelProtocol)
+	}
+	for i, message := range messages {
+		if message.Kind != Wait {
+			continue
+		}
+		if i != len(messages)-1 {
+			return fmt.Errorf("%w: wait must be the final output item", ErrModelProtocol)
+		}
+	}
+	return nil
+}
+
+func endsWithWait(messages []Message) bool {
+	return len(messages) > 0 && messages[len(messages)-1].Kind == Wait
+}
+
+func (e *engine) recordExchange(ctx context.Context, ref AgentRef, a *agent, exchange modelcontext.Exchange) error {
+	if len(exchange.Request) == 0 && len(exchange.Response) == 0 {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	record, err := e.options.Store.Load(ctx, ref)
+	if err != nil {
+		return err
+	}
+	next := record.Checkpoint
+	next.LastExchange = modelExchange(exchange)
+	_, err = e.options.Store.Commit(ctx, ref, record.Revision, next, nil)
+	return err
+}
+
+func modelExchange(exchange modelcontext.Exchange) *ModelExchange {
+	if len(exchange.Request) == 0 && len(exchange.Response) == 0 {
+		return nil
+	}
+	return &ModelExchange{Request: exchange.Request, Response: exchange.Response}
+}
+
+func appendOutput(next *Checkpoint, message Message) error {
 	if !validPayload(message.Payload) || message.EventID != "" || message.EventSeq != 0 {
 		return fmt.Errorf("%w: invalid output message", ErrModelProtocol)
 	}
 	switch message.Kind {
 	case Wait:
-		if count != 1 {
-			return fmt.Errorf("%w: wait must appear alone", ErrModelProtocol)
-		}
 	case ToolCall:
 		if message.CallID == "" || message.ToolName == "" {
 			return fmt.Errorf("%w: tool call requires an ID and name", ErrModelProtocol)
@@ -194,10 +284,10 @@ func appendOutput(next *Checkpoint, message Message, count int) error {
 		return fmt.Errorf("%w: invalid output kind %q", ErrModelProtocol, message.Kind)
 	}
 
-	next.Messages = append(next.Messages, message)
+	next.HistoryThrough++
 	if message.Kind != Wait {
 		next.Deliveries = append(next.Deliveries, Delivery{
-			ID: strconv.Itoa(len(next.Messages)), Message: message,
+			ID: strconv.FormatUint(uint64(next.HistoryThrough), 10), Message: message,
 		})
 	}
 	return nil
@@ -221,6 +311,9 @@ func (e *engine) deliver(ctx context.Context, ref AgentRef, a *agent) error {
 		a.mu.Lock()
 		record, err := e.running(ctx, ref)
 		a.mu.Unlock()
+		if errors.Is(err, ErrInvalidState) {
+			return nil
+		}
 		if err != nil || len(record.Checkpoint.Deliveries) == 0 {
 			return err
 		}
@@ -243,7 +336,7 @@ func (e *engine) acknowledge(ctx context.Context, ref AgentRef, a *agent) error 
 	}
 	next := record.Checkpoint
 	next.Deliveries = next.Deliveries[1:]
-	_, err = e.options.Store.Commit(ctx, ref, record.Revision, next)
+	_, err = e.options.Store.Commit(ctx, ref, record.Revision, next, nil)
 	return err
 }
 
@@ -251,14 +344,19 @@ func (e *engine) failLocked(ref AgentRef, a *agent, failure error) {
 	if e.ctx.Err() != nil {
 		return
 	}
-	a.failure = failure.Error()
+	message := failure.Error()
 	record, err := e.options.Store.Load(e.ctx, ref)
 	if err != nil {
+		a.failure = message
 		return
 	}
+	// Keep the agent waiting so a restart or new event can continue without an
+	// explicit Stop. Only Stop() parks an agent in stopped.
 	next := record.Checkpoint
-	next.State, next.ResumeRequested, next.Failure = Stopped, false, a.failure
-	if _, err := e.options.Store.Commit(e.ctx, ref, record.Revision, next); err == nil {
-		a.failure = ""
+	next.State, next.ResumeRequested, next.Failure = Waiting, false, message
+	if _, err := e.options.Store.Commit(e.ctx, ref, record.Revision, next, nil); err != nil {
+		a.failure = message
+		return
 	}
+	a.failure = ""
 }

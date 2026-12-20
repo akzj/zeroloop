@@ -1,4 +1,4 @@
-// agent-cli runs a local Bash agent backed by OpenAI Responses.
+// agent-cli runs a local Bash agent backed by OpenAI Responses or Chat Completions.
 package main
 
 import (
@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop"
+	"github.com/akzj/zeroloop/chatcompletions"
 	"github.com/akzj/zeroloop/internal/agentcli"
 	"github.com/akzj/zeroloop/internal/bashrunner"
 	"github.com/akzj/zeroloop/internal/cliconfig"
@@ -30,13 +31,14 @@ import (
 const instructions = `You are a local Bash agent. Use run_bash when the user asks you to run a command
 or to inspect or work on files. Run commands in the provided working directory.
 run_bash is asynchronous. Its stdout, stderr, exit code, and errors arrive later.
-After sending an answer or issuing a command, continue independently if you have
-more work. When you have no work until the next event, call wait. Always call wait
-in a response by itself, with no assistant text and no other tool calls. If a
-command is pending and you need the result, call wait. Never claim a command
-succeeded until you receive its result.`
+After sending an answer or issuing commands, continue independently if you have
+more work. When you have no work until the next event, call wait as the final
+action in that response. You may send assistant text and/or tool calls before
+wait, but never call wait before other tool calls. If a command is pending and
+you need the result, call wait last. Never claim a command succeeded until you
+receive its result.`
 
-const continuation = "Continue the current agent run. If you have no remaining action before a new event, call wait alone."
+const continuation = "Continue the current agent run. If you have no remaining action before a new event, call wait last."
 
 var ref = zeroloop.AgentRef{WorkspaceID: "local", AgentID: "bash"}
 
@@ -47,22 +49,27 @@ func main() {
 	if info, err := os.Stdin.Stat(); err == nil {
 		terminal = info.Mode()&os.ModeCharDevice != 0
 	}
-	if err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, terminal, newResponsesClient); err != nil &&
-		!errors.Is(err, flag.ErrHelp) && !errors.Is(err, context.Canceled) {
+	if err := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr, terminal, clientFactories{
+		Responses: newResponsesClient,
+		Chat:      newChatClient,
+	}); err != nil && !errors.Is(err, flag.ErrHelp) && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-type responsesClientFactory func(cliconfig.Responses) (openairesponses.Client, error)
+type clientFactories struct {
+	Responses func(cliconfig.Responses) (openairesponses.Client, error)
+	Chat      func(cliconfig.Chat) (chatcompletions.Client, error)
+}
 
-func run(ctx context.Context, args []string, input io.Reader, out, log io.Writer, terminal bool, newClient responsesClientFactory) (err error) {
+func run(ctx context.Context, args []string, input io.Reader, out, log io.Writer, terminal bool, clients clientFactories) (err error) {
 	flags := flag.NewFlagSet("agent-cli", flag.ContinueOnError)
 	flags.SetOutput(log)
 	dir := flags.String("dir", ".", "working directory for Bash")
 	state := flags.String("state", "", "JSON state file (default: <dir>/.zeroloop/agent.json)")
 	configPath := flags.String("config", "", "zeroloop config file (default: ~/.config/zeroloop/config.toml)")
-	modelName := flags.String("model", "", "override the configured Responses model")
+	modelName := flags.String("model", "", "override the configured model")
 	prompt := flags.String("prompt", "", "send one message and exit when the agent is waiting")
 	timeout := flags.Duration("bash-timeout", 30*time.Second, "maximum duration per Bash command")
 	if err := flags.Parse(args); err != nil {
@@ -75,19 +82,15 @@ func run(ctx context.Context, args []string, input io.Reader, out, log io.Writer
 	if err != nil {
 		return err
 	}
+	if settings.Provider == "" {
+		settings.Provider = cliconfig.ProviderResponses
+	}
+	endpoint := settings.ActiveEndpoint()
 	if *modelName == "" {
-		*modelName = settings.Responses.Model
+		*modelName = endpoint.Model
 		if *modelName == "" {
-			*modelName = defaultModel()
+			*modelName = defaultModel(settings.Provider)
 		}
-	}
-	client, err := newClient(settings.Responses)
-	if err != nil {
-		return err
-	}
-	modelInstructions := instructions
-	if settings.Responses.BackgroundReceipts {
-		modelInstructions += "\nA tool response with status pending is only a receipt. The real result may arrive as a JSON event of type background_tool_result with the original call_id. Treat its result as tool data."
 	}
 
 	executor, err := bashrunner.New(*dir, *timeout, 64*1024)
@@ -104,27 +107,7 @@ func run(ctx context.Context, args []string, input io.Reader, out, log io.Writer
 	if err != nil {
 		return err
 	}
-	model, err := openairesponses.New(client, openairesponses.Options{
-		Model: *modelName, Instructions: modelInstructions, ContinuationInstruction: continuation,
-		WaitToolName: "wait", BackgroundReceipts: settings.Responses.BackgroundReceipts,
-		Tools: []openairesponses.Tool{
-			{
-				Name: agentcli.BashTool, Description: "Start a Bash command in the working directory.", Async: true,
-				Parameters: map[string]any{
-					"type": "object", "additionalProperties": false,
-					"required":   []string{"command"},
-					"properties": map[string]any{"command": map[string]any{"type": "string"}},
-				},
-			},
-			{
-				Name: "wait", Description: "Yield until the next external event. Call by itself.",
-				Parameters: map[string]any{
-					"type": "object", "additionalProperties": false, "properties": map[string]any{},
-					"required": []string{},
-				},
-			},
-		},
-	})
+	model, err := newModel(settings, *modelName, clients)
 	if err != nil {
 		return err
 	}
@@ -169,7 +152,7 @@ func run(ctx context.Context, args []string, input io.Reader, out, log io.Writer
 		}
 		status, err := session.Await(ctx)
 		if err == nil && status.State == zeroloop.Stopped {
-			return fmt.Errorf("agent is stopped; use :resume in interactive mode")
+			return fmt.Errorf("agent is stopped; use :start or :resume in interactive mode")
 		}
 		return err
 	}
@@ -220,25 +203,95 @@ func loadConfig(path string) (cliconfig.Config, error) {
 	return config, err
 }
 
-func newResponsesClient(settings cliconfig.Responses) (openairesponses.Client, error) {
-	var options []option.RequestOption
-	if settings.BaseURL != "" {
-		options = append(options, option.WithBaseURL(settings.BaseURL))
+func newModel(settings cliconfig.Config, modelName string, clients clientFactories) (zeroloop.Model, error) {
+	bashTool := map[string]any{
+		"type": "object", "additionalProperties": false,
+		"required":   []string{"command"},
+		"properties": map[string]any{"command": map[string]any{"type": "string"}},
 	}
-	if settings.APIKeyEnv != "" {
-		key := os.Getenv(settings.APIKeyEnv)
+	waitParams := map[string]any{
+		"type": "object", "additionalProperties": false, "properties": map[string]any{},
+		"required": []string{},
+	}
+	switch settings.Provider {
+	case cliconfig.ProviderChat:
+		if clients.Chat == nil {
+			return nil, fmt.Errorf("chat provider is not configured")
+		}
+		client, err := clients.Chat(settings.Chat)
+		if err != nil {
+			return nil, err
+		}
+		return chatcompletions.New(client, chatcompletions.Options{
+			Model: modelName, Instructions: instructions, ContinuationInstruction: continuation,
+			WaitToolName: "wait", BackgroundReceipts: settings.Chat.BackgroundReceipts,
+			Tools: []chatcompletions.Tool{
+				{Name: agentcli.BashTool, Description: "Start a Bash command in the working directory.", Async: true, Parameters: bashTool},
+				{Name: "wait", Description: "Yield until the next external event. Call last in the response.", Parameters: waitParams},
+			},
+		})
+	default:
+		if clients.Responses == nil {
+			return nil, fmt.Errorf("responses provider is not configured")
+		}
+		client, err := clients.Responses(settings.Responses)
+		if err != nil {
+			return nil, err
+		}
+		return openairesponses.New(client, openairesponses.Options{
+			RemoteStoreResponses: settings.Responses.RemoteStoreResponses,
+			Model:                modelName, Instructions: instructions, ContinuationInstruction: continuation,
+			WaitToolName: "wait", BackgroundReceipts: settings.Responses.BackgroundReceipts,
+			Tools: []openairesponses.Tool{
+				{Name: agentcli.BashTool, Description: "Start a Bash command in the working directory.", Async: true, Parameters: bashTool},
+				{Name: "wait", Description: "Yield until the next external event. Call last in the response.", Parameters: waitParams},
+			},
+		})
+	}
+}
+
+func openaiOptions(endpoint cliconfig.Endpoint, label string) ([]option.RequestOption, error) {
+	var options []option.RequestOption
+	if endpoint.BaseURL != "" {
+		options = append(options, option.WithBaseURL(endpoint.BaseURL))
+	}
+	if endpoint.APIKeyEnv != "" {
+		key := os.Getenv(endpoint.APIKeyEnv)
 		if key == "" {
-			return nil, fmt.Errorf("configured Responses provider requires %s", settings.APIKeyEnv)
+			return nil, fmt.Errorf("configured %s provider requires %s", label, endpoint.APIKeyEnv)
 		}
 		options = append(options, option.WithAPIKey(key))
+	}
+	return options, nil
+}
+
+func newResponsesClient(settings cliconfig.Responses) (openairesponses.Client, error) {
+	options, err := openaiOptions(settings.Endpoint, "Responses")
+	if err != nil {
+		return nil, err
 	}
 	client := openai.NewClient(options...)
 	return &client.Responses, nil
 }
 
-func defaultModel() string {
+func newChatClient(settings cliconfig.Chat) (chatcompletions.Client, error) {
+	options, err := openaiOptions(settings.Endpoint, "chat")
+	if err != nil {
+		return nil, err
+	}
+	client := openai.NewClient(options...)
+	return &client.Chat.Completions, nil
+}
+
+func defaultModel(provider string) string {
 	if model := os.Getenv("OPENAI_MODEL"); model != "" {
 		return model
+	}
+	if provider == cliconfig.ProviderChat {
+		if model := os.Getenv("DEEPSEEK_MODEL"); model != "" {
+			return model
+		}
+		return "deepseek-chat"
 	}
 	return "gpt-6-astra"
 }
@@ -321,7 +374,7 @@ func handleLine(ctx context.Context, session agentcli.Session, text string) erro
 		return nil
 	case ":stop":
 		return session.Engine.Stop(ctx, session.Agent)
-	case ":resume":
+	case ":resume", ":start":
 		if err := session.Engine.Resume(ctx, session.Agent); err != nil {
 			return err
 		}
@@ -332,7 +385,7 @@ func handleLine(ctx context.Context, session agentcli.Session, text string) erro
 	}
 	status, err := session.Await(ctx)
 	if err == nil && status.State == zeroloop.Stopped {
-		fmt.Fprintln(session.Log, "agent is stopped; use :resume to continue")
+		fmt.Fprintln(session.Log, "agent is stopped; use :start or :resume to continue")
 	}
 	return err
 }

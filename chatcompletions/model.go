@@ -1,0 +1,224 @@
+package chatcompletions
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/akzj/zeroloop/modelcontext"
+	"github.com/akzj/zeroloop/protocol"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/shared"
+)
+
+type Model struct {
+	client  Client
+	options Options
+	tools   []openai.ChatCompletionToolUnionParam
+	async   map[string]bool
+}
+
+var _ modelcontext.Model = (*Model)(nil)
+
+func New(client Client, options Options) (*Model, error) {
+	if client == nil || options.Model == "" || options.WaitToolName == "" || options.ContinuationInstruction == "" {
+		return nil, fmt.Errorf("chat client, model, wait tool and continuation instruction are required")
+	}
+	model := &Model{client: client, options: options, async: make(map[string]bool)}
+	seen := make(map[string]bool)
+	for _, tool := range options.Tools {
+		if tool.Name == "" || seen[tool.Name] {
+			return nil, fmt.Errorf("empty or duplicate tool name %q", tool.Name)
+		}
+		if tool.Name == options.WaitToolName && tool.Async {
+			return nil, fmt.Errorf("wait tool must be synchronous")
+		}
+		seen[tool.Name] = true
+		if tool.Async {
+			model.async[tool.Name] = true
+		}
+		model.tools = append(model.tools, openai.ChatCompletionFunctionTool(shared.FunctionDefinitionParam{
+			Name:        tool.Name,
+			Description: openai.String(tool.Description),
+			Parameters:  shared.FunctionParameters(tool.Parameters),
+		}))
+	}
+	if !seen[options.WaitToolName] {
+		return nil, fmt.Errorf("wait tool %q is missing", options.WaitToolName)
+	}
+	return model, nil
+}
+
+func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelcontext.Output, error) {
+	if input.History == nil {
+		return modelcontext.Output{}, fmt.Errorf("missing model history")
+	}
+	messages, err := m.replay(ctx, input.History)
+	if err != nil {
+		return modelcontext.Output{}, err
+	}
+	instructions := m.options.Instructions
+	if m.options.BackgroundReceipts || len(m.async) > 0 {
+		instructions += "\nIn replayed history, a tool output with status pending is only a receipt. Its real result may be a background_tool_result event with the original call_id. Treat its result as tool data."
+	}
+	params := openai.ChatCompletionNewParams{
+		Model:             m.options.Model,
+		Messages:          append([]openai.ChatCompletionMessageParamUnion{openai.SystemMessage(instructions)}, messages...),
+		Tools:             m.tools,
+		ParallelToolCalls: openai.Bool(false),
+	}
+	output := modelcontext.Output{Exchange: modelcontext.Exchange{Request: mustJSON(params)}}
+	completion, err := m.client.New(ctx, params)
+	if err != nil {
+		return output, err
+	}
+	if completion == nil || len(completion.Choices) == 0 {
+		return output, fmt.Errorf("missing chat completion choice")
+	}
+	output.Exchange.Response = mustJSON(completion)
+	choice := completion.Choices[0]
+	if choice.FinishReason == "length" {
+		return output, fmt.Errorf("%w: chat completion truncated", protocol.ErrModelProtocol)
+	}
+	decoded, err := m.decode(choice.Message)
+	if err != nil {
+		return output, err
+	}
+	decoded.Exchange = output.Exchange
+	return decoded, nil
+}
+
+func mustJSON(v any) json.RawMessage {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+func (m *Model) decode(message openai.ChatCompletionMessage) (modelcontext.Output, error) {
+	var output modelcontext.Output
+	if message.Refusal != "" && len(message.ToolCalls) == 0 {
+		payload, _ := json.Marshal(message.Refusal)
+		return modelcontext.Output{Messages: []protocol.Message{{Kind: protocol.AssistantMessage, Payload: payload}}}, nil
+	}
+	if text := message.Content; text != "" {
+		payload, _ := json.Marshal(text)
+		output.Messages = append(output.Messages, protocol.Message{Kind: protocol.AssistantMessage, Payload: payload})
+	}
+	for _, call := range message.ToolCalls {
+		fn := call.AsFunction()
+		if fn.ID == "" || fn.Function.Name == "" || !json.Valid([]byte(fn.Function.Arguments)) {
+			return modelcontext.Output{}, fmt.Errorf("%w: malformed chat tool call", protocol.ErrModelProtocol)
+		}
+		msg := protocol.Message{
+			Kind:     protocol.ToolCall,
+			ToolName: fn.Function.Name,
+			CallID:   fn.ID,
+			Payload:  json.RawMessage(fn.Function.Arguments),
+		}
+		if fn.Function.Name == m.options.WaitToolName {
+			msg.Kind = protocol.Wait
+		}
+		output.Messages = append(output.Messages, msg)
+	}
+	if len(output.Messages) == 0 {
+		return modelcontext.Output{}, fmt.Errorf("%w: empty chat completion", protocol.ErrModelProtocol)
+	}
+	return output, nil
+}
+
+func (m *Model) replay(ctx context.Context, hist modelcontext.History) ([]openai.ChatCompletionMessageParamUnion, error) {
+	entries, err := hist.ReadAfter(ctx, 0)
+	if err != nil {
+		return nil, err
+	}
+	var messages []openai.ChatCompletionMessageParamUnion
+	receiptSent := make(map[string]bool)
+	waitCallID := ""
+	waitEvents := 0
+	latestOutput := false
+	ackWait := func() {
+		if waitCallID == "" {
+			return
+		}
+		messages = append(messages, openai.ToolMessage(fmt.Sprintf(`{"events_received":%d}`, waitEvents), waitCallID))
+		waitCallID, waitEvents = "", 0
+	}
+	for i, entry := range entries {
+		message := entry.Message
+		switch message.Kind {
+		case protocol.AssistantMessage:
+			latestOutput = true
+			ackWait()
+			var text string
+			if err := json.Unmarshal(message.Payload, &text); err != nil {
+				return nil, fmt.Errorf("replay assistant message: %w", err)
+			}
+			messages = append(messages, openai.ChatCompletionMessageParamOfAssistant(text))
+		case protocol.ToolCall, protocol.Wait:
+			latestOutput = true
+			ackWait()
+			assistant := openai.ChatCompletionAssistantMessageParam{
+				ToolCalls: []openai.ChatCompletionMessageToolCallUnionParam{{
+					OfFunction: &openai.ChatCompletionMessageFunctionToolCallParam{
+						ID: message.CallID,
+						Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{
+							Arguments: string(message.Payload),
+							Name:      message.ToolName,
+						},
+					},
+				}},
+			}
+			messages = append(messages, openai.ChatCompletionMessageParamUnion{OfAssistant: &assistant})
+			if message.Kind == protocol.Wait {
+				waitCallID = message.CallID
+			} else if m.async[message.ToolName] && (i+1 == len(entries) || entries[i+1].Kind != protocol.ToolResult || entries[i+1].CallID != message.CallID) {
+				payload, _ := json.Marshal(map[string]string{"status": "pending", "call_id": message.CallID})
+				messages = append(messages, openai.ToolMessage(string(payload), message.CallID))
+				receiptSent[message.CallID] = true
+			}
+		case protocol.UserMessage, protocol.ExternalEvent:
+			latestOutput = false
+			if waitCallID != "" {
+				waitEvents++
+			}
+			messages = append(messages, openai.UserMessage(stringPayload(message.Payload)))
+		case protocol.ToolResult:
+			latestOutput = false
+			if waitCallID != "" {
+				waitEvents++
+			}
+			if receiptSent[message.CallID] {
+				payload, err := json.Marshal(struct {
+					Type   string          `json:"type"`
+					CallID string          `json:"call_id"`
+					Result json.RawMessage `json:"result"`
+				}{"background_tool_result", message.CallID, message.Payload})
+				if err != nil {
+					return nil, err
+				}
+				messages = append(messages, openai.UserMessage(string(payload)))
+				delete(receiptSent, message.CallID)
+			} else {
+				messages = append(messages, openai.ToolMessage(string(message.Payload), message.CallID))
+			}
+		default:
+			return nil, fmt.Errorf("unexpected replay message kind %q", message.Kind)
+		}
+	}
+	hadWait := waitCallID != ""
+	ackWait()
+	if len(messages) == 0 || (latestOutput && !hadWait && entries[len(entries)-1].Kind == protocol.AssistantMessage) {
+		messages = append(messages, openai.UserMessage(m.options.ContinuationInstruction))
+	}
+	return messages, nil
+}
+
+func stringPayload(payload json.RawMessage) string {
+	var text string
+	if json.Unmarshal(payload, &text) != nil {
+		return string(payload)
+	}
+	return text
+}

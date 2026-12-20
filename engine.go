@@ -61,6 +61,17 @@ func (e *engine) restore(ctx context.Context) ([]AgentRef, error) {
 		if err != nil {
 			return nil, err
 		}
+		// Run failures used to persist as stopped; reopen them as waiting so a
+		// process restart does not keep a non-explicit stop parked.
+		if record.Checkpoint.State == Stopped && record.Checkpoint.Failure != "" {
+			next := record.Checkpoint
+			next.State = Waiting
+			if _, err := e.options.Store.Commit(ctx, ref, record.Revision, next, nil); err != nil {
+				return nil, err
+			}
+			record.Checkpoint = next
+			record.Revision++
+		}
 		pending, err := e.runnable(ctx, ref, record.Checkpoint)
 		if err != nil {
 			return nil, err
@@ -77,6 +88,11 @@ func (e *engine) runnable(ctx context.Context, ref AgentRef, checkpoint Checkpoi
 	case Running:
 		return true, nil
 	case Waiting:
+		// A sticky run failure parks the agent until Resume or a new user event
+		// clears Failure, so a restart does not tight-loop the same error.
+		if checkpoint.Failure != "" && !checkpoint.ResumeRequested {
+			return false, nil
+		}
 		if checkpoint.ResumeRequested {
 			return true, nil
 		}
@@ -141,8 +157,26 @@ func (e *engine) Post(ctx context.Context, ref AgentRef, event Event) (EventSeq,
 	if err != nil {
 		return 0, err
 	}
+	if event.Kind == UserMessage || event.Kind == ExternalEvent {
+		if err := e.clearRunFailure(ctx, ref); err != nil {
+			return 0, err
+		}
+	}
 	e.options.Wakeups.Notify(ref)
 	return seq, nil
+}
+
+// clearRunFailure drops a sticky run error so a new inbound event can proceed.
+// Explicitly stopped agents are left alone.
+func (e *engine) clearRunFailure(ctx context.Context, ref AgentRef) error {
+	record, err := e.options.Store.Load(ctx, ref)
+	if err != nil || record.Checkpoint.State == Stopped || record.Checkpoint.Failure == "" {
+		return err
+	}
+	next := record.Checkpoint
+	next.Failure = ""
+	_, err = e.options.Store.Commit(ctx, ref, record.Revision, next, nil)
+	return err
 }
 
 func validateEvent(event Event) error {
@@ -206,10 +240,10 @@ func (e *engine) Status(ctx context.Context, ref AgentRef) (Status, error) {
 		return Status{}, err
 	}
 	record, err := e.options.Store.Load(ctx, ref)
-	if a.failure != "" {
-		return Status{State: Stopped, Revision: record.Revision, Failure: a.failure}, nil
-	}
 	if err != nil {
+		if a.failure != "" {
+			return Status{State: Waiting, Failure: a.failure}, nil
+		}
 		return Status{}, err
 	}
 	checkpoint := record.Checkpoint
@@ -217,9 +251,13 @@ func (e *engine) Status(ctx context.Context, ref AgentRef) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
+	failure := checkpoint.Failure
+	if a.failure != "" {
+		failure = a.failure
+	}
 	return Status{
 		State: checkpoint.State, Revision: record.Revision, Pending: len(pending),
-		ResumeRequested: checkpoint.ResumeRequested, Failure: checkpoint.Failure,
+		ResumeRequested: checkpoint.ResumeRequested, Failure: failure,
 	}, nil
 }
 
@@ -248,7 +286,7 @@ func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool) err
 	}
 	next := record.Checkpoint
 	if resume {
-		if next.State != Stopped && a.failure == "" {
+		if next.State != Stopped && next.Failure == "" && a.failure == "" {
 			return ErrInvalidState
 		}
 		next.State, next.ResumeRequested, next.Failure = Waiting, true, ""
@@ -256,9 +294,9 @@ func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool) err
 		if next.State == Stopped {
 			return nil
 		}
-		next.State, next.ResumeRequested = Stopped, false
+		next.State, next.ResumeRequested, next.Failure = Stopped, false, ""
 	}
-	if _, err := e.options.Store.Commit(ctx, ref, record.Revision, next); err != nil {
+	if _, err := e.options.Store.Commit(ctx, ref, record.Revision, next, nil); err != nil {
 		return err
 	}
 	a.failure = ""

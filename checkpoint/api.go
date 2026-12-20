@@ -1,0 +1,74 @@
+// Package checkpoint defines runtime state and its transactional persistence contract.
+package checkpoint
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/akzj/zeroloop/history"
+	"github.com/akzj/zeroloop/protocol"
+)
+
+type State string
+
+const (
+	Waiting State = "waiting"
+	Running State = "running"
+	Stopped State = "stopped"
+)
+
+type Status struct {
+	State    State
+	Revision protocol.Revision
+	// Pending is the number of events after the checkpoint's consumption cursor.
+	Pending         int
+	ResumeRequested bool
+	// Failure describes the last run failure. It is cleared on explicit resume.
+	Failure string
+}
+
+// Delivery.ID is stable across retries and unique within an agent.
+type Delivery struct {
+	ID      string           `json:"id"`
+	Message protocol.Message `json:"message"`
+}
+
+// ModelExchange retains the last provider request/response for debugging.
+type ModelExchange struct {
+	Request  json.RawMessage `json:"request,omitempty"`
+	Response json.RawMessage `json:"response,omitempty"`
+}
+
+type Checkpoint struct {
+	State           State             `json:"state"`
+	ResumeRequested bool              `json:"resume_requested,omitempty"`
+	Failure         string            `json:"failure,omitempty"`
+	HistoryThrough  history.Seq       `json:"history_through,omitempty"`
+	ConsumedThrough protocol.EventSeq `json:"consumed_through,omitempty"`
+	ModelState      json.RawMessage   `json:"model_state,omitempty"`
+	// LastExchange is the most recent provider payload pair. It is overwritten
+	// each model call and is not required for recovery.
+	LastExchange *ModelExchange `json:"last_exchange,omitempty"`
+	// ToolCalls maps a call ID to its result event ID. An empty value means
+	// the call has been issued and no result has been consumed.
+	ToolCalls  map[string]string `json:"tool_calls,omitempty"`
+	Deliveries []Delivery        `json:"deliveries,omitempty"`
+}
+
+type AgentRecord struct {
+	Revision   protocol.Revision `json:"revision"`
+	Checkpoint Checkpoint        `json:"checkpoint"`
+}
+
+// Store returns caller-owned records. Commit atomically saves a checkpoint
+// and appends the supplied messages at the expected revision. HistoryThrough
+// must equal the old history tail plus the number of appended messages. Commit
+// preserves newer unread mailbox events and may remove consumed ones.
+type Store interface {
+	history.Reader
+	CreateWorkspace(context.Context, protocol.WorkspaceID) error
+	CreateAgent(context.Context, protocol.AgentRef, Checkpoint) error
+	Load(context.Context, protocol.AgentRef) (AgentRecord, error)
+	Commit(context.Context, protocol.AgentRef, protocol.Revision, Checkpoint, []protocol.Message) (protocol.Revision, error)
+	ListAgents(context.Context) ([]protocol.AgentRef, error)
+}

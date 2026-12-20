@@ -1,0 +1,62 @@
+// Package modelcontext defines the boundary between the engine and LLM adapters.
+package modelcontext
+
+import (
+	"context"
+	"encoding/json"
+
+	"github.com/akzj/zeroloop/history"
+	"github.com/akzj/zeroloop/protocol"
+)
+
+// History is a read-only view fixed to the history committed before this model call.
+// Adapters can load a complete view or only the suffix after a continuation cursor.
+type History interface {
+	Through() history.Seq
+	ReadAfter(context.Context, history.Seq) ([]history.Entry, error)
+}
+
+type snapshot struct {
+	reader  history.Reader
+	agent   protocol.AgentRef
+	through history.Seq
+}
+
+func Snapshot(reader history.Reader, agent protocol.AgentRef, through history.Seq) History {
+	return snapshot{reader: reader, agent: agent, through: through}
+}
+
+func (s snapshot) Through() history.Seq { return s.through }
+func (s snapshot) ReadAfter(ctx context.Context, after history.Seq) ([]history.Entry, error) {
+	if after >= s.through {
+		return nil, ctx.Err()
+	}
+	return s.reader.ReadHistory(ctx, s.agent, after, s.through)
+}
+
+type Input struct {
+	Agent      protocol.AgentRef
+	History    History
+	ModelState json.RawMessage
+}
+
+// Exchange is the provider request/response pair for debugging. Adapters should
+// fill Request before the network call and Response after it, including when
+// returning an error after the request was built.
+type Exchange struct {
+	Request  json.RawMessage
+	Response json.RawMessage
+}
+
+// Output contains one completed response. If Wait is present it must be last.
+// ModelState replaces the previous adapter state in the same commit as the new history.
+type Output struct {
+	Messages   []protocol.Message
+	ModelState json.RawMessage
+	Exchange   Exchange
+}
+
+// Model generates a complete response without dispatching tools itself.
+type Model interface {
+	Generate(context.Context, Input) (Output, error)
+}

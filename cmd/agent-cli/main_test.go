@@ -30,6 +30,7 @@ func TestCLIExecutesBashAndResumesWaitingConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := `[responses]
+remote_store_responses = true
 model = "fixture-model"
 base_url = "https://fixture.example.test/v1"
 api_key_env = "FIXTURE_KEY"
@@ -70,11 +71,13 @@ api_key_env = "FIXTURE_KEY"
 	runPrompt := func(prompt string) {
 		t.Helper()
 		args := []string{"-dir", dir, "-prompt", prompt}
-		factory := func(config cliconfig.Responses) (openairesponses.Client, error) {
-			if config.APIKeyEnv != "FIXTURE_KEY" || config.BaseURL != "https://fixture.example.test/v1" {
-				return nil, fmt.Errorf("unexpected CLI config: %+v", config)
-			}
-			return &client.Responses, nil
+		factory := clientFactories{
+			Responses: func(config cliconfig.Responses) (openairesponses.Client, error) {
+				if config.APIKeyEnv != "FIXTURE_KEY" || config.BaseURL != "https://fixture.example.test/v1" {
+					return nil, fmt.Errorf("unexpected CLI config: %+v", config)
+				}
+				return &client.Responses, nil
+			},
 		}
 		if err := run(ctx, args, strings.NewReader(""), &stdout, &stderr, false, factory); err != nil {
 			t.Fatalf("run failed: %v; stderr: %s", err, &stderr)

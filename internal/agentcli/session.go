@@ -52,6 +52,9 @@ func (s Session) Await(ctx context.Context) (zeroloop.Status, error) {
 		}
 		if status.State == zeroloop.Waiting && status.Pending == 0 && !status.ResumeRequested &&
 			before.Active == 0 && after.Active == 0 && before.Revision == after.Revision {
+			if status.Failure != "" {
+				return status, fmt.Errorf("agent failed: %s", status.Failure)
+			}
 			return status, nil
 		}
 		select {

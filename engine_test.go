@@ -15,10 +15,23 @@ import (
 	"github.com/akzj/zeroloop/wakequeue"
 )
 
-type modelFunc func(context.Context, zeroloop.ModelInput) (zeroloop.ModelOutput, error)
+type modelInput struct {
+	zeroloop.ModelInput
+	Messages []zeroloop.Message
+}
+
+type modelFunc func(context.Context, modelInput) (zeroloop.ModelOutput, error)
 
 func (f modelFunc) Generate(ctx context.Context, input zeroloop.ModelInput) (zeroloop.ModelOutput, error) {
-	return f(ctx, input)
+	entries, err := input.History.ReadAfter(ctx, 0)
+	if err != nil {
+		return zeroloop.ModelOutput{}, err
+	}
+	view := modelInput{ModelInput: input}
+	for _, entry := range entries {
+		view.Messages = append(view.Messages, entry.Message)
+	}
+	return f(ctx, view)
 }
 
 type handlerFunc func(context.Context, zeroloop.AgentRef, zeroloop.Delivery) error
@@ -33,14 +46,14 @@ func TestEngineContinuesUntilWaitAndDeliversToolResults(t *testing.T) {
 	ctx := t.Context()
 	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
 	second := zeroloop.AgentRef{WorkspaceID: "another", AgentID: agent.AgentID}
-	calls := make(chan zeroloop.ModelInput, 10)
+	calls := make(chan modelInput, 10)
 	result := zeroloop.Event{ID: "result", Kind: zeroloop.ToolResult, CallID: "search-call"}
 	pendingAtWait := zeroloop.Event{ID: "at-wait", Kind: zeroloop.UserMessage}
 	var engine zeroloop.Engine
 	deliveries := make(chan zeroloop.Delivery, 5)
 	firstCalls := 0
 
-	options := optionsFor(store, func(ctx context.Context, input zeroloop.ModelInput) (zeroloop.ModelOutput, error) {
+	options := optionsFor(store, func(ctx context.Context, input modelInput) (zeroloop.ModelOutput, error) {
 		calls <- input
 		if input.Agent == second {
 			return wait(), nil
@@ -122,8 +135,8 @@ func TestStartupRecoversPendingBeforeNotificationAndKeepsStoppedAgent(t *testing
 		}
 	}
 
-	calls := make(chan zeroloop.ModelInput, 3)
-	engine := newEngine(t, optionsFor(openStore(t, path), func(_ context.Context, input zeroloop.ModelInput) (zeroloop.ModelOutput, error) {
+	calls := make(chan modelInput, 3)
+	engine := newEngine(t, optionsFor(openStore(t, path), func(_ context.Context, input modelInput) (zeroloop.ModelOutput, error) {
 		calls <- input
 		return wait(), nil
 	}))
@@ -166,7 +179,7 @@ func TestPostNotifiesOnlyAfterWritingToJSON(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "data.json")
 	store := openStore(t, path)
 	notifications := make(chan error, 2)
-	options := optionsFor(store, func(context.Context, zeroloop.ModelInput) (zeroloop.ModelOutput, error) {
+	options := optionsFor(store, func(context.Context, modelInput) (zeroloop.ModelOutput, error) {
 		return wait(), nil
 	})
 	options.Wakeups = observedWakeups{Wakeups: options.Wakeups, notify: func(ref zeroloop.AgentRef) {
@@ -202,7 +215,7 @@ func TestStartupReplaysUnacknowledgedDeliveryWithOriginalID(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "data.json")
 	calls := make(chan zeroloop.Delivery, 1)
-	options := optionsFor(openStore(t, path), func(context.Context, zeroloop.ModelInput) (zeroloop.ModelOutput, error) {
+	options := optionsFor(openStore(t, path), func(context.Context, modelInput) (zeroloop.ModelOutput, error) {
 		return output(zeroloop.Message{Kind: zeroloop.ToolCall, ToolName: "lookup", CallID: "original"}), nil
 	})
 	options.Handler = handlerFunc(func(ctx context.Context, _ zeroloop.AgentRef, delivery zeroloop.Delivery) error {
@@ -217,7 +230,7 @@ func TestStartupReplaysUnacknowledgedDeliveryWithOriginalID(t *testing.T) {
 	must(t, engine.Close(ctx))
 
 	replayed := make(chan zeroloop.Delivery, 1)
-	options = optionsFor(openStore(t, path), func(context.Context, zeroloop.ModelInput) (zeroloop.ModelOutput, error) {
+	options = optionsFor(openStore(t, path), func(context.Context, modelInput) (zeroloop.ModelOutput, error) {
 		return wait(), nil
 	})
 	options.Handler = handlerFunc(func(_ context.Context, _ zeroloop.AgentRef, delivery zeroloop.Delivery) error {
@@ -236,8 +249,8 @@ func TestStopAndResumeWaitForPreviousRunToRelease(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
 	release := make(chan struct{})
 	deferFunc := sync.OnceFunc(func() { close(release) })
-	calls := make(chan zeroloop.ModelInput, 3)
-	options := optionsFor(store, func(_ context.Context, input zeroloop.ModelInput) (zeroloop.ModelOutput, error) {
+	calls := make(chan modelInput, 3)
+	options := optionsFor(store, func(_ context.Context, input modelInput) (zeroloop.ModelOutput, error) {
 		calls <- input
 		if len(input.Messages) == 1 {
 			<-release
@@ -270,17 +283,17 @@ type failingStore struct {
 	zeroloop.Store
 }
 
-func (s *failingStore) Commit(ctx context.Context, ref zeroloop.AgentRef, expected zeroloop.Revision, next zeroloop.Checkpoint) (zeroloop.Revision, error) {
+func (s *failingStore) Commit(ctx context.Context, ref zeroloop.AgentRef, expected zeroloop.Revision, next zeroloop.Checkpoint, messages []zeroloop.Message) (zeroloop.Revision, error) {
 	if next.ConsumedThrough == 1 && next.State == zeroloop.Running {
 		return 0, errors.New("injected pre-model checkpoint failure")
 	}
-	return s.Store.Commit(ctx, ref, expected, next)
+	return s.Store.Commit(ctx, ref, expected, next, messages)
 }
 
 func TestCheckpointFailurePreventsModelCall(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
-	calls := make(chan zeroloop.ModelInput, 1)
-	options := optionsFor(store, func(_ context.Context, input zeroloop.ModelInput) (zeroloop.ModelOutput, error) {
+	calls := make(chan modelInput, 1)
+	options := optionsFor(store, func(_ context.Context, input modelInput) (zeroloop.ModelOutput, error) {
 		calls <- input
 		return wait(), nil
 	})
@@ -288,8 +301,8 @@ func TestCheckpointFailurePreventsModelCall(t *testing.T) {
 	engine := newEngine(t, options)
 	createAgent(t, engine, agent)
 	post(t, engine, agent, zeroloop.Event{ID: "pending", Kind: zeroloop.UserMessage})
-	if status := awaitState(t, engine, agent, zeroloop.Stopped); status.Failure == "" {
-		t.Fatal("expected checkpoint failure in status")
+	if status := awaitFailure(t, engine, agent); status.State != zeroloop.Waiting {
+		t.Fatalf("state after failure: %+v", status)
 	}
 	select {
 	case <-calls:
@@ -303,13 +316,13 @@ func TestCheckpointFailurePreventsModelCall(t *testing.T) {
 	}
 }
 
-func TestRejectedWaitDoesNotDispatchOtherOutputs(t *testing.T) {
+func TestWaitBeforeToolDoesNotDispatch(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
 	dispatched := make(chan zeroloop.Delivery, 1)
-	options := optionsFor(store, func(context.Context, zeroloop.ModelInput) (zeroloop.ModelOutput, error) {
+	options := optionsFor(store, func(context.Context, modelInput) (zeroloop.ModelOutput, error) {
 		return output(
+			zeroloop.Message{Kind: zeroloop.Wait, CallID: "wait-1", ToolName: "wait"},
 			zeroloop.Message{Kind: zeroloop.ToolCall, ToolName: "tool", CallID: "one"},
-			zeroloop.Message{Kind: zeroloop.Wait},
 		), nil
 	})
 	options.Handler = handlerFunc(func(_ context.Context, _ zeroloop.AgentRef, d zeroloop.Delivery) error {
@@ -319,13 +332,97 @@ func TestRejectedWaitDoesNotDispatchOtherOutputs(t *testing.T) {
 	engine := newEngine(t, options)
 	createAgent(t, engine, agent)
 	post(t, engine, agent, zeroloop.Event{ID: "first", Kind: zeroloop.UserMessage})
-	if status := awaitState(t, engine, agent, zeroloop.Stopped); status.Failure == "" {
-		t.Fatal("expected protocol failure in status")
+	if status := awaitFailure(t, engine, agent); status.State != zeroloop.Waiting {
+		t.Fatalf("state after failure: %+v", status)
 	}
 	select {
 	case delivery := <-dispatched:
 		t.Fatalf("dispatched invalid turn: %+v", delivery)
 	default:
+	}
+}
+
+func TestTextAndToolThenWaitAreDelivered(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
+	dispatched := make(chan zeroloop.Delivery, 2)
+	step := 0
+	options := optionsFor(store, func(context.Context, modelInput) (zeroloop.ModelOutput, error) {
+		step++
+		if step == 1 {
+			return output(
+				zeroloop.Message{Kind: zeroloop.AssistantMessage, Payload: json.RawMessage(`"working"`)},
+				zeroloop.Message{Kind: zeroloop.ToolCall, ToolName: "tool", CallID: "one", Payload: json.RawMessage(`{}`)},
+				zeroloop.Message{Kind: zeroloop.Wait, CallID: "wait-1", ToolName: "wait"},
+			), nil
+		}
+		return wait(), nil
+	})
+	options.Handler = handlerFunc(func(_ context.Context, _ zeroloop.AgentRef, d zeroloop.Delivery) error {
+		dispatched <- d
+		return nil
+	})
+	engine := newEngine(t, options)
+	createAgent(t, engine, agent)
+	post(t, engine, agent, zeroloop.Event{ID: "first", Kind: zeroloop.UserMessage})
+	first := receive(t, dispatched)
+	second := receive(t, dispatched)
+	if first.Message.Kind != zeroloop.AssistantMessage || second.Message.Kind != zeroloop.ToolCall {
+		t.Fatalf("unexpected deliveries: %+v %+v", first, second)
+	}
+	post(t, engine, agent, zeroloop.Event{ID: "result", Kind: zeroloop.ToolResult, CallID: "one"})
+	awaitState(t, engine, agent, zeroloop.Waiting)
+}
+
+func TestLastExchangePersistsOnSuccessAndFailure(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
+	calls := make(chan int, 2)
+	n := 0
+	engine := newEngine(t, optionsFor(store, func(context.Context, modelInput) (zeroloop.ModelOutput, error) {
+		n++
+		calls <- n
+		out := zeroloop.ModelOutput{}
+		if n == 1 {
+			out.Exchange.Request = json.RawMessage(`{"n":1}`)
+			out.Exchange.Response = json.RawMessage(`{"ok":true}`)
+			out.Messages = wait().Messages
+			return out, nil
+		}
+		out.Exchange.Request = json.RawMessage(`{"n":2}`)
+		out.Exchange.Response = json.RawMessage(`{"ok":false}`)
+		return out, errors.New("provider down")
+	}))
+	createAgent(t, engine, agent)
+	post(t, engine, agent, zeroloop.Event{ID: "go", Kind: zeroloop.UserMessage})
+	if got := receive(t, calls); got != 1 {
+		t.Fatalf("first call = %d", got)
+	}
+	awaitState(t, engine, agent, zeroloop.Waiting)
+	record, err := store.Load(t.Context(), agent)
+	must(t, err)
+	assertExchange(t, record.Checkpoint.LastExchange, `{"n":1}`, `{"ok":true}`)
+
+	post(t, engine, agent, zeroloop.Event{ID: "again", Kind: zeroloop.UserMessage})
+	if got := receive(t, calls); got != 2 {
+		t.Fatalf("second call = %d", got)
+	}
+	awaitFailure(t, engine, agent)
+	record, err = store.Load(t.Context(), agent)
+	must(t, err)
+	assertExchange(t, record.Checkpoint.LastExchange, `{"n":2}`, `{"ok":false}`)
+}
+
+func assertExchange(t *testing.T, got *zeroloop.ModelExchange, wantRequest, wantResponse string) {
+	t.Helper()
+	if got == nil {
+		t.Fatal("expected last_exchange")
+	}
+	var request, response, wantReq, wantResp any
+	must(t, json.Unmarshal(got.Request, &request))
+	must(t, json.Unmarshal(got.Response, &response))
+	must(t, json.Unmarshal([]byte(wantRequest), &wantReq))
+	must(t, json.Unmarshal([]byte(wantResponse), &wantResp))
+	if !reflect.DeepEqual(request, wantReq) || !reflect.DeepEqual(response, wantResp) {
+		t.Fatalf("exchange = {request:%s response:%s}", got.Request, got.Response)
 	}
 }
 
@@ -386,6 +483,22 @@ func awaitState(t *testing.T, engine zeroloop.Engine, ref zeroloop.AgentRef, wan
 	}
 }
 
+func awaitFailure(t *testing.T, engine zeroloop.Engine, ref zeroloop.AgentRef) zeroloop.Status {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		status, err := engine.Status(t.Context(), ref)
+		must(t, err)
+		if status.Failure != "" {
+			return status
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected failure in status: %+v", status)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
 func receive[T any](t *testing.T, ch <-chan T) T {
 	t.Helper()
 	select {
@@ -398,7 +511,7 @@ func receive[T any](t *testing.T, ch <-chan T) T {
 	}
 }
 
-func messageIDs(input zeroloop.ModelInput) []string {
+func messageIDs(input modelInput) []string {
 	var ids []string
 	for _, message := range input.Messages {
 		ids = append(ids, message.EventID)

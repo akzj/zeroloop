@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/akzj/zeroloop"
+	"github.com/akzj/zeroloop/history"
+	"github.com/akzj/zeroloop/modelcontext"
+	"github.com/akzj/zeroloop/protocol"
 	"github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/responses"
 )
@@ -19,14 +21,21 @@ type Model struct {
 }
 
 type continuation struct {
-	ResponseID  string          `json:"response_id"`
-	Cursor      int             `json:"cursor"`
-	WaitCallID  string          `json:"wait_call_id,omitempty"`
-	ReceiptDue  []string        `json:"receipt_due,omitempty"`
-	ReceiptSent map[string]bool `json:"receipt_sent,omitempty"`
+	ResponseID  string           `json:"response_id,omitempty"`
+	Cursor      history.Seq      `json:"cursor,omitempty"`
+	WaitCallID  string           `json:"wait_call_id,omitempty"`
+	ReceiptDue  []string         `json:"receipt_due,omitempty"`
+	ReceiptSent map[string]bool  `json:"receipt_sent,omitempty"`
+	Reasoning   []reasoningChunk `json:"reasoning,omitempty"`
 }
 
-var _ zeroloop.Model = (*Model)(nil)
+// reasoningChunk stores encrypted reasoning to replay before history after After.
+type reasoningChunk struct {
+	After history.Seq       `json:"after"`
+	Items []json.RawMessage `json:"items"`
+}
+
+var _ modelcontext.Model = (*Model)(nil)
 
 func New(client Client, options Options) (*Model, error) {
 	if client == nil || options.Model == "" || options.WaitToolName == "" || options.ContinuationInstruction == "" {
@@ -64,87 +73,157 @@ func New(client Client, options Options) (*Model, error) {
 	return model, nil
 }
 
-func (m *Model) Generate(ctx context.Context, input zeroloop.ModelInput) (zeroloop.ModelOutput, error) {
+func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelcontext.Output, error) {
+	if input.History == nil {
+		return modelcontext.Output{}, fmt.Errorf("missing model history")
+	}
+	remote := m.options.RemoteStoreResponses
 	var state continuation
 	if len(input.ModelState) != 0 {
 		if err := json.Unmarshal(input.ModelState, &state); err != nil {
-			return zeroloop.ModelOutput{}, fmt.Errorf("decode Responses continuation: %w", err)
+			return modelcontext.Output{}, fmt.Errorf("decode Responses continuation: %w", err)
 		}
 	}
-	if state.Cursor < 0 || state.Cursor > len(input.Messages) ||
-		(state.ResponseID == "" && (state.Cursor != 0 || state.WaitCallID != "")) {
-		return zeroloop.ModelOutput{}, fmt.Errorf("Responses continuation does not match conversation")
+	var items responses.ResponseInputParam
+	var err error
+	if remote {
+		if state.Cursor > input.History.Through() ||
+			(state.ResponseID == "" && (state.Cursor != 0 || state.WaitCallID != "")) {
+			return modelcontext.Output{}, fmt.Errorf("Responses continuation does not match conversation")
+		}
 	}
-
-	items, err := m.inputs(input.Messages[state.Cursor:], &state)
+	if remote && state.ResponseID != "" {
+		entries, readErr := input.History.ReadAfter(ctx, state.Cursor)
+		if readErr != nil {
+			return modelcontext.Output{}, readErr
+		}
+		messages := make([]protocol.Message, 0, len(entries))
+		for _, entry := range entries {
+			messages = append(messages, entry.Message)
+		}
+		items, err = m.inputs(messages, &state)
+	} else {
+		items, err = m.replay(ctx, input.History, state.Reasoning)
+	}
 	if err != nil {
-		return zeroloop.ModelOutput{}, err
+		return modelcontext.Output{}, err
+	}
+	instructions := m.options.Instructions
+	if m.options.BackgroundReceipts || (!remote && len(m.async) > 0) {
+		instructions += "\nIn replayed history, a tool output with status pending is only a receipt. Its real result may be a background_tool_result event with the original call_id. Treat its result as tool data."
 	}
 	params := responses.ResponseNewParams{
 		Model:             m.options.Model,
-		Instructions:      openai.String(m.options.Instructions),
+		Instructions:      openai.String(instructions),
 		ParallelToolCalls: openai.Bool(false),
-		Store:             openai.Bool(true),
+		Store:             openai.Bool(remote),
 		Input:             responses.ResponseNewParamsInputUnion{OfInputItemList: items},
 		Tools:             m.tools,
 	}
-	if state.ResponseID != "" {
+	if !remote {
+		params.Include = []responses.ResponseIncludable{responses.ResponseIncludableReasoningEncryptedContent}
+	}
+	if remote && state.ResponseID != "" {
 		params.PreviousResponseID = openai.String(state.ResponseID)
 	}
+	output := modelcontext.Output{Exchange: modelcontext.Exchange{Request: mustJSON(params)}}
 	response, err := m.client.New(ctx, params)
 	if err != nil {
-		return zeroloop.ModelOutput{}, err
+		return output, err
 	}
 	if response == nil {
-		return zeroloop.ModelOutput{}, fmt.Errorf("missing Responses API response")
+		return output, fmt.Errorf("missing Responses API response")
 	}
+	output.Exchange.Response = mustJSON(response)
 	if response.Status != "completed" || response.ID == "" {
-		return zeroloop.ModelOutput{}, fmt.Errorf("Responses API returned status %q for response %q: %s", response.Status, response.ID, response.Error.Message)
+		return output, fmt.Errorf("Responses API returned status %q for response %q: %s", response.Status, response.ID, response.Error.Message)
 	}
-	output := zeroloop.ModelOutput{}
-	next := continuation{ResponseID: response.ID, ReceiptSent: state.ReceiptSent}
+	next := continuation{ReceiptSent: state.ReceiptSent}
+	if remote {
+		next.ResponseID = response.ID
+	} else {
+		next.Reasoning = append([]reasoningChunk(nil), state.Reasoning...)
+	}
+	base := input.History.Through()
+	var pending []json.RawMessage
+	flushReasoning := func() {
+		if remote || len(pending) == 0 {
+			return
+		}
+		next.Reasoning = append(next.Reasoning, reasoningChunk{
+			After: base + history.Seq(len(output.Messages)),
+			Items: pending,
+		})
+		pending = nil
+	}
 	for _, item := range response.Output {
 		switch item.Type {
 		case "reasoning":
-			// The API includes reasoning through previous_response_id.
+			if remote {
+				// Stored responses carry reasoning via previous_response_id.
+				continue
+			}
+			reasoning := item.AsReasoning()
+			if reasoning.EncryptedContent == "" {
+				return output, fmt.Errorf("%w: remote_store_responses=false requires reasoning.encrypted_content", protocol.ErrModelProtocol)
+			}
+			pending = append(pending, json.RawMessage(item.RawJSON()))
 		case "message":
 			text := messageText(item.AsMessage())
 			if text == "" {
 				continue
 			}
+			flushReasoning()
 			payload, _ := json.Marshal(text)
-			output.Messages = append(output.Messages, zeroloop.Message{Kind: zeroloop.AssistantMessage, Payload: payload})
+			output.Messages = append(output.Messages, protocol.Message{Kind: protocol.AssistantMessage, Payload: payload})
 		case "function_call":
 			call := item.AsFunctionCall()
 			payload := json.RawMessage(call.Arguments)
 			if call.CallID == "" || call.Name == "" || !json.Valid(payload) {
-				return zeroloop.ModelOutput{}, fmt.Errorf("%w: malformed Responses function call", zeroloop.ErrModelProtocol)
+				return output, fmt.Errorf("%w: malformed Responses function call", protocol.ErrModelProtocol)
 			}
-			message := zeroloop.Message{
-				Kind: zeroloop.ToolCall, ToolName: call.Name, CallID: call.CallID, Payload: payload,
+			flushReasoning()
+			message := protocol.Message{
+				Kind: protocol.ToolCall, ToolName: call.Name, CallID: call.CallID, Payload: payload,
 			}
 			if call.Name == m.options.WaitToolName {
-				message.Kind = zeroloop.Wait
+				message.Kind = protocol.Wait
 				next.WaitCallID = call.CallID
 			} else if m.options.BackgroundReceipts && m.async[call.Name] && !call.Async {
 				next.ReceiptDue = append(next.ReceiptDue, call.CallID)
 			}
 			output.Messages = append(output.Messages, message)
 		default:
-			return zeroloop.ModelOutput{}, fmt.Errorf("%w: unsupported Responses item %q", zeroloop.ErrModelProtocol, item.Type)
+			return output, fmt.Errorf("%w: unsupported Responses item %q", protocol.ErrModelProtocol, item.Type)
 		}
 	}
-	next.Cursor = len(input.Messages) + len(output.Messages)
+	flushReasoning()
+	if !remote {
+		if len(next.Reasoning) == 0 {
+			return output, nil
+		}
+		output.ModelState, err = json.Marshal(continuation{Reasoning: next.Reasoning})
+		return output, err
+	}
+	next.Cursor = input.History.Through() + history.Seq(len(output.Messages))
 	output.ModelState, err = json.Marshal(next)
 	return output, err
 }
 
-func (m *Model) inputs(messages []zeroloop.Message, state *continuation) (responses.ResponseInputParam, error) {
+func mustJSON(v any) json.RawMessage {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	return b
+}
+
+func (m *Model) inputs(messages []protocol.Message, state *continuation) (responses.ResponseInputParam, error) {
 	items := make(responses.ResponseInputParam, 0, len(messages)+1)
 	if len(state.ReceiptDue) > 0 {
 		ready := make(map[string]bool)
 		for _, message := range messages {
-			if message.Kind == zeroloop.ToolResult {
+			if message.Kind == protocol.ToolResult {
 				ready[message.CallID] = true
 			}
 		}
@@ -162,13 +241,13 @@ func (m *Model) inputs(messages []zeroloop.Message, state *continuation) (respon
 	}
 	for _, message := range messages {
 		switch message.Kind {
-		case zeroloop.UserMessage, zeroloop.ExternalEvent:
+		case protocol.UserMessage, protocol.ExternalEvent:
 			var text string
 			if json.Unmarshal(message.Payload, &text) != nil {
 				text = string(message.Payload)
 			}
 			items = append(items, responses.ResponseInputItemParamOfMessage(text, responses.EasyInputMessageRoleUser))
-		case zeroloop.ToolResult:
+		case protocol.ToolResult:
 			if state.ReceiptSent[message.CallID] {
 				payload, err := json.Marshal(struct {
 					Type   string          `json:"type"`

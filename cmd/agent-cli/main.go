@@ -18,6 +18,8 @@ import (
 	"github.com/akzj/zeroloop/cmd/agent-cli/internal/agentcli"
 	"github.com/akzj/zeroloop/cmd/agent-cli/internal/apphost"
 	"github.com/akzj/zeroloop/cmd/agent-cli/internal/webui"
+	"github.com/akzj/zeroloop/internal/servicehttp"
+	"github.com/akzj/zeroloop/internal/workerhub"
 )
 
 func main() {
@@ -53,6 +55,15 @@ func run(ctx context.Context, args []string, input io.Reader, out, log io.Writer
 	dir := flags.String("dir", ".", "working directory for Bash")
 	state := flags.String("state", "", "JSON state file (default: <dir>/.zeroloop/agent.json)")
 	configPath := flags.String("config", "", "zeroloop config file (default: ~/.config/zeroloop/config.yaml)")
+	hubConfig := flags.String("worker-hub-config", "", "worker identity and task registry JSON")
+	hubAddr := flags.String("worker-hub-addr", "", "HTTPS address for outbound worker connections")
+	hubCert := flags.String("worker-hub-tls-cert", "", "worker listener certificate")
+	hubKey := flags.String("worker-hub-tls-key", "", "worker listener private key")
+	inferenceURL := flags.String("inference-url", "", "pin all models to this inference HTTPS base URL (/v1)")
+	inferenceCA := flags.String("inference-ca", "", "optional PEM CA file for the inference service")
+	inferenceTokenEnv := flags.String("inference-token-env", "", "inference token environment variable (default ZEROLOOP_INFERENCE_TOKEN)")
+	workerTarget := flags.String("worker-target", "", "OpenSSH alias for remote tasks (disables local Bash)")
+	workerTaskList := flags.String("worker-tasks", "", "comma-separated registered task IDs available to the agent")
 	modelName := flags.String("model", "", "override the default LLM model name")
 	prompt := flags.String("prompt", "", "send one message and exit when the agent is waiting (cli only)")
 	timeout := flags.Duration("bash-timeout", 30*time.Second, "maximum duration per Bash command")
@@ -70,8 +81,25 @@ func run(ctx context.Context, args []string, input io.Reader, out, log io.Writer
 		return fmt.Errorf("-prompt is only supported in cli mode")
 	}
 
+	var hub *workerhub.Hub
+	if *hubConfig != "" || *hubAddr != "" || *hubCert != "" || *hubKey != "" {
+		if *hubConfig == "" || *hubAddr == "" || *hubCert == "" || *hubKey == "" {
+			return fmt.Errorf("worker hub requires config, HTTPS address, certificate and key")
+		}
+		var err error
+		hub, err = workerhub.Load(*hubConfig)
+		if err != nil {
+			return fmt.Errorf("worker hub: %w", err)
+		}
+	}
+	var workerTasks []string
+	if *workerTaskList != "" {
+		workerTasks = strings.Split(*workerTaskList, ",")
+	}
 	app, err := apphost.Open(ctx, apphost.Options{
 		Dir: *dir, StatePath: *state, ConfigPath: *configPath, ModelOverride: *modelName,
+		WorkerTarget: *workerTarget, WorkerTasks: workerTasks, WorkerHub: hub,
+		Inference:   apphost.InferenceOptions{URL: *inferenceURL, TokenEnv: *inferenceTokenEnv, CAFile: *inferenceCA},
 		BashTimeout: *timeout, SyncWait: *syncWait, Output: out, Log: log,
 		Color: apphost.ColorEnabled(out), Clients: clients,
 	})
@@ -84,14 +112,33 @@ func run(ctx context.Context, args []string, input io.Reader, out, log io.Writer
 		_ = app.Close(shutdown)
 	}()
 
-	switch mode {
-	case "webui":
-		return webui.New(app, webui.Options{
-			Addr: *addr, IndexHTML: *uiPath, DisableHotReload: *noHot,
-		}).ListenAndServe(ctx)
-	default:
-		return runCLI(ctx, app, input, *prompt, terminal)
+	serve := func(ctx context.Context) error {
+		switch mode {
+		case "webui":
+			return webui.New(app, webui.Options{
+				Addr: *addr, IndexHTML: *uiPath, DisableHotReload: *noHot,
+			}).ListenAndServe(ctx)
+		default:
+			return runCLI(ctx, app, input, *prompt, terminal)
+		}
 	}
+	if hub == nil {
+		return serve(ctx)
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	workerDone := make(chan error, 1)
+	go func() {
+		err := servicehttp.Serve(ctx, *hubAddr, *hubCert, *hubKey, hub.Handler())
+		workerDone <- err
+		cancel()
+	}()
+	err = serve(ctx)
+	cancel()
+	if hubErr := <-workerDone; hubErr != nil && !errors.Is(hubErr, context.Canceled) {
+		return fmt.Errorf("worker listener: %w", hubErr)
+	}
+	return err
 }
 
 func runCLI(ctx context.Context, app *apphost.App, input io.Reader, prompt string, terminal bool) error {

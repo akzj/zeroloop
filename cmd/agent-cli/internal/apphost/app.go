@@ -15,8 +15,8 @@ import (
 
 	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/cmd/agent-cli/internal/agentcli"
-	"github.com/akzj/zeroloop/cmd/agent-cli/internal/bashrunner"
 	"github.com/akzj/zeroloop/cmd/agent-cli/internal/cliconfig"
+	"github.com/akzj/zeroloop/internal/workerhub"
 	"github.com/akzj/zeroloop/jsonstore"
 	"github.com/akzj/zeroloop/wakequeue"
 )
@@ -31,6 +31,10 @@ type Options struct {
 	StatePath     string
 	ConfigPath    string
 	ModelOverride string
+	WorkerTarget  string
+	WorkerTasks   []string
+	WorkerHub     *workerhub.Hub
+	Inference     InferenceOptions
 	BashTimeout   time.Duration
 	SyncWait      time.Duration
 	Output        io.Writer
@@ -60,8 +64,10 @@ type App struct {
 	ModelOverride string
 	Log           io.Writer
 
-	cancelJobs context.CancelFunc
-	jobsDone   <-chan struct{}
+	workerTasks    []string
+	cancelJobs     context.CancelFunc
+	closeInference func()
+	jobsDone       <-chan struct{}
 }
 
 func Open(ctx context.Context, opt Options) (*App, error) {
@@ -95,12 +101,25 @@ func Open(ctx context.Context, opt Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	var closeInference func()
+	opened := false
+	if opt.Inference != (InferenceOptions{}) {
+		settings, opt.Clients, closeInference, err = withInference(settings, opt.Inference)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if !opened {
+				closeInference()
+			}
+		}()
+	}
 	bus := NewBus()
-	router, defaultLLMID, err := BuildRouter(settings, opt.ModelOverride, opt.Clients)
+	executor, workerTasks, err := executionBackend(opt)
 	if err != nil {
 		return nil, err
 	}
-	executor, err := bashrunner.New(opt.Dir, opt.BashTimeout, 64*1024)
+	router, defaultLLMID, err := buildRouter(settings, opt.ModelOverride, opt.Clients, workerTasks)
 	if err != nil {
 		return nil, err
 	}
@@ -109,8 +128,8 @@ func Open(ctx context.Context, opt Options) (*App, error) {
 		return nil, err
 	}
 	host := agentcli.NewHost(executor, opt.Output, agentcli.HostOptions{
-		SyncWait: opt.SyncWait,
-		Color:    opt.Color,
+		SyncWait: opt.SyncWait, WorkerMode: len(workerTasks) > 0,
+		Color: opt.Color,
 		Notify: func(topic string, payload any) {
 			bus.Publish(topic, payload)
 		},
@@ -124,9 +143,9 @@ func Open(ctx context.Context, opt Options) (*App, error) {
 		return nil, err
 	}
 	app := &App{
-		Host: host, Store: store, Settings: settings, Router: router, Meta: meta,
+		Host: host, Store: store, Settings: settings, Router: router, Meta: meta, workerTasks: workerTasks,
 		DefaultLLMID: defaultLLMID, Workspace: DefaultWorkspace, Bus: bus,
-		Clients: opt.Clients, ModelOverride: opt.ModelOverride, Log: opt.Log,
+		Clients: opt.Clients, ModelOverride: opt.ModelOverride, Log: opt.Log, closeInference: closeInference,
 		MetaPath: metaPath,
 	}
 	for _, workspace := range app.WorkspaceCards() {
@@ -187,6 +206,7 @@ func Open(ctx context.Context, opt Options) (*App, error) {
 		return nil, err
 	}
 	close(ready)
+	opened = true
 	return app, nil
 }
 
@@ -218,6 +238,9 @@ func (w hostWakeups) Next(ctx context.Context) (zeroloop.AgentRef, error) {
 }
 
 func (a *App) Close(ctx context.Context) error {
+	if a.closeInference != nil {
+		defer a.closeInference()
+	}
 	// Stop host jobs first so in-flight bash work can post job_finished /
 	// interrupted outcomes into the mailbox before the engine parks agents.
 	if a.cancelJobs != nil {
@@ -297,7 +320,7 @@ func (a *App) ensureLLM(llm cliconfig.LLM) error {
 	if llm.ID == a.DefaultLLMID {
 		override = a.ModelOverride
 	}
-	model, err := NewModelFromLLM(llm, override, a.Clients)
+	model, err := newModelFromLLM(llm, override, a.Clients, a.workerTasks)
 	if err != nil {
 		return fmt.Errorf("llm %q: %w", llm.ID, err)
 	}

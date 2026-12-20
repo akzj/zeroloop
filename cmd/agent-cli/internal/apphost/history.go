@@ -143,6 +143,12 @@ func historyItemFromEntry(entry history.Entry) (HistoryItem, bool) {
 		if name == agentcli.BashTool && json.Unmarshal(entry.Payload, &bashReq) == nil && bashReq.Name != "" {
 			item.Text = bashReq.Name
 		}
+		if name == agentcli.WorkerTaskTool {
+			var req agentcli.WorkerTaskRequest
+			if json.Unmarshal(entry.Payload, &req) == nil && req.Task != "" {
+				item.Text = req.Task
+			}
+		}
 		return item, true
 	case zeroloop.ToolResult:
 		var delivered agentcli.SendToResult
@@ -157,6 +163,9 @@ func historyItemFromEntry(entry history.Entry) (HistoryItem, bool) {
 			item.Sync = true
 			item.DurationMS = bash.DurationMS
 			item.Tool = agentcli.BashTool
+			if bash.Tool == agentcli.WorkerTaskTool {
+				item.Tool = bash.Tool
+			}
 			item.JobID = bash.JobID
 			item.ExitCode = bash.ExitCode
 			item.Status = "同步完成"

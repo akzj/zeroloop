@@ -99,7 +99,7 @@ func toolDetailFromHistory(entries []history.Entry, seq history.Seq, liveJob str
 	if detail.Tool == "" {
 		return detail, "", zeroloop.ErrNotFound
 	}
-	if jobID != "" && detail.Tool == agentcli.BashTool {
+	if jobID != "" && (detail.Tool == agentcli.BashTool || detail.Tool == agentcli.WorkerTaskTool) {
 		for _, e := range entries {
 			if e.Kind != zeroloop.ExternalEvent {
 				continue

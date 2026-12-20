@@ -176,7 +176,7 @@ Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、�
 - **模型调用前** 提交本次请求将使用的完整逻辑输入。存储失败时不请求模型，已经收到的事件还可从邮箱或最后提交的 checkpoint 取回。
 - **模型调用后** 在派发任何对外动作前提交已校验输出及其稳定交付 ID。Handler 接受后再提交交付确认。模型输出提交失败时，当前响应没有对外派发。
 - **交付重放** 发生在 Handler 已接受消息但确认尚未提交的窗口。宿主使用 Delivery ID 去重。Engine 的交付契约是至少一次。
-- **运行失败** 时写入 `Failure` 并回到 `waiting`，不进入 `stopped`。新的用户事件会清掉失败标记并继续跑；也可用 `Resume` / `:start` 在空邮箱时显式再跑。只有宿主调用 `Stop` 才进入 `stopped`。如果 Store 不可用，Engine 可先报告进程内失败，重启时以最后成功的提交为准。
+- **运行失败** 时写入 `Failure` 并回到 `waiting`，不进入 `stopped`。新的用户事件会清掉失败标记并继续跑；也可用 `Resume` / `/start` 在空邮箱时显式再跑。只有宿主调用 `Stop` 才进入 `stopped`。如果 Store 不可用，Engine 可先报告进程内失败，重启时以最后成功的提交为准。
 - **进程恢复** 时读取记录并重建调度。原 `stopped` 保持停止，`waiting`（含带 Failure 的）在有 pending 事件或恢复请求时重新排队，最后提交为 `running` 的 agent 从 checkpoint 恢复。一次尚未提交的模型响应可能重新请求，因为它的输出还没交给宿主。
 - **进程所有权** 第一版由一个 Engine 管理一组已注册 agent。Store 的版本条件用于拒绝过期提交。跨进程共享 agent 的租约与接管协议留待有需求时设计。
 
@@ -224,10 +224,10 @@ Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、�
 
 ## Bash agent CLI
 
-`agent-cli` 是宿主应用。启动入口在 `cmd/agent-cli`；宿主逻辑、Bash 执行器和配置解析放在 `cmd/agent-cli/internal/{agentcli,bashrunner,cliconfig}`。入口组装 Engine、JSON 后端、唤醒队列、模型 client 和 Bash 执行器。终端依赖 SessionEngine，工具回调依赖 Poster 和 Executor。模型适配器由 `provider` 选择：`openairesponses` 或 `chatcompletions`。
+`agent-cli` 是宿主应用。启动入口在 `cmd/agent-cli`；共享运行时在 `cmd/agent-cli/internal/apphost`（Engine 组装、多 agent/LLM 路由、事件 Bus、session meta），宿主工具与会话在 `internal/{agentcli,bashrunner,cliconfig}`，观察面在 `internal/webui`（HTML + WebSocket）。CLI 与 WebUI 共用同一 `apphost.App`；模型适配器由 `provider` 选择：`openairesponses` 或 `chatcompletions`。
 
 - 宿主声明异步 `run_bash`，参数为 JSON 对象 `{"name":"...","command":"..."}`。`name` 是给用户看的短标签（例如 `read-config`、`start-server`）。调用后立刻以原 `call_id` 回传 `job_id`（状态 `pending`）；默认再随机等待一段时间（`-bash-start-delay`，默认最多 3s，均匀分布在 `[0, delay]`）后进入 `running` 并真正启动进程。进程结束时投递 `job_finished` 外部事件（退出码、错误、stdout/stderr 长度等），完整输出用 `read_job` 按 offset/size 读取。
-- 同步工具 `list_jobs` / `read_job` 查询内存中的任务表。交互命令 `:jobs`、`:job <id> [stdout_offset] [stdout_size]` 供用户直接查看。
+- 同步工具 `list_jobs` / `read_job` 查询内存中的任务表。交互命令 `/jobs`、`/job <id> [stdout_offset] [stdout_size]` 供用户直接查看。
 - `wait` 是普通工具。Responses 适配器可保存 response ID、已发送的会话位置和未回复的 wait ID；Chat 适配器始终从本地历史回放。只发文本或发出异步请求且没有新事件时，用宿主定义的续接指令发起下一次请求。
 - CLI 使用一个工作目录。退出后，已有 JSON 会话可以恢复。恢复时对仍没有结果的旧工具调用返回中断结果，避免自动重跑可能已有副作用的命令。Engine 的重放仍使用原交付 ID。进程内的 job 表不跨重启保留。
 
@@ -239,8 +239,11 @@ Chat / DeepSeek 示例：设置 `provider = "chat"`，并配置 `[chat]` 段与 
 
 ```sh
 go run ./cmd/agent-cli -dir /path/to/workspace
-go run ./cmd/agent-cli -dir /path/to/workspace -prompt '运行 pwd 并报告结果'
+go run ./cmd/agent-cli cli -dir /path/to/workspace -prompt '运行 pwd 并报告结果'
+go run ./cmd/agent-cli webui -dir /path/to/workspace -addr 127.0.0.1:8787
 ```
+
+子命令：默认/`cli` 为终端；`webui` 提供嵌入式 HTML 页面与 `/ws`。WebSocket 为消息驱动（`event` 推送 agent/tool/status/jobs）；浏览器侧用 `{id,type:"req",method,params}` / `{id,type:"res",ok,result|error}` 做 req-resp。
 
 zeroloop 的配置文件位于 `$XDG_CONFIG_HOME/zeroloop/config.yaml`。未设置 `XDG_CONFIG_HOME` 时使用 `~/.config/zeroloop/config.yaml`。也可以用 `-config` 指定文件。`-model` 覆盖默认 LLM 的模型名，凭据只通过 `api_key_env` 指向的环境变量读取（不会写入或打印密钥）。
 
@@ -266,12 +269,12 @@ llms:
 
 部分 Responses 网关会把异步 Bash 调用返回为普通工具调用。配置 `background_receipts = true` 时，CLI 会在需要时先发送任务接收回执，再把实际结果作为关联事件送回模型。原生异步调用继续使用原始 call ID 回传。Chat 适配器对声明为 async 的工具在结果未到时同样回放 pending 收据。
 
-交互模式一行一条消息。每条消息处理到当前 agent 进入等待且后台 job 已结束，再读取下一条。提示符为 `<agent_id>`。常用命令：
+交互模式一行一条消息。每条消息处理到当前 agent 进入等待且后台 job 已结束，再读取下一条。提示符为 `<agent_id>`。控制指令以 `/` 开头（未知 `/…` 报错，不会当作用户消息）；常用命令：
 
-- `:llms` 列出 LLM 配置（id / provider / model / base_url / api_key_env / key=set|missing，不含密钥）
-- `:new-agent <agent_id> [llm_id]` 创建 agent、绑定 LLM，并切换过去
-- `:agents` / `:use <agent_id>` 查看或切换 agent
-- `:status`、`:jobs` / `:job`、`:stop`、`:start` / `:resume`、`:quit`
+- `/llms` 列出 LLM 配置（id / provider / model / base_url / api_key_env / key=set|missing，不含密钥）
+- `/new-agent <agent_id> [llm_id]` 创建 agent、绑定 LLM，并切换过去
+- `/agents` / `/use <agent_id>` 查看或切换 agent
+- `/status`、`/jobs` / `/job`、`/stop`、`/start` / `/resume`、`/quit`、`/help`
 
 agent 与 LLM 绑定保存在工作目录 `.zeroloop/session.json`。Ctrl+C 结束 CLI，取消等待中的模型请求和 Bash 命令。使用同一 `-state` 文件重启可继续会话。
 

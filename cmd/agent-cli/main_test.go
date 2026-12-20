@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/cmd/agent-cli/internal/agentcli"
+	"github.com/akzj/zeroloop/cmd/agent-cli/internal/apphost"
 	"github.com/akzj/zeroloop/cmd/agent-cli/internal/cliconfig"
 	"github.com/akzj/zeroloop/openairesponses"
 	"github.com/openai/openai-go/v4"
@@ -71,7 +72,7 @@ func TestCLIExecutesBashAndResumesWaitingConversation(t *testing.T) {
 	runPrompt := func(prompt string) {
 		t.Helper()
 		args := []string{"-dir", dir, "-prompt", prompt, "-bash-start-delay", "0"}
-		factory := clientFactories{
+		factory := apphost.ClientFactories{
 			Responses: func(config cliconfig.Responses) (openairesponses.Client, error) {
 				if config.APIKeyEnv != "FIXTURE_KEY" || config.BaseURL != "https://fixture.example.test/v1" {
 					return nil, fmt.Errorf("unexpected CLI config: %+v", config)

@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>zeroloop</title>
+<style>
+  :root {
+    --bg: #12141a;
+    --panel: #1a1d26;
+    --line: #2a2f3a;
+    --text: #e8eaef;
+    --muted: #8b93a7;
+    --accent: #6ea8fe;
+    --ok: #3dd68c;
+    --warn: #f0b429;
+    --err: #ff6b6b;
+    --mono: "IBM Plex Mono", "SF Mono", ui-monospace, monospace;
+    --sans: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 var(--sans); }
+  body { display: grid; grid-template-rows: auto 1fr auto; min-height: 100%; }
+  header {
+    display: flex; align-items: center; gap: 1rem; padding: .75rem 1rem;
+    border-bottom: 1px solid var(--line); background: linear-gradient(180deg, #1c2030, var(--bg));
+  }
+  header h1 { margin: 0; font: 600 1.1rem/1 var(--sans); letter-spacing: .02em; }
+  header .meta { color: var(--muted); font-family: var(--mono); font-size: .8rem; }
+  #conn { font-family: var(--mono); font-size: .75rem; }
+  #conn.ok { color: var(--ok); }
+  #conn.bad { color: var(--err); }
+  main {
+    display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(280px, .9fr);
+    gap: 0; min-height: 0;
+  }
+  @media (max-width: 900px) {
+    main { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
+  }
+  .feed, .side { min-height: 0; overflow: auto; }
+  .feed { border-right: 1px solid var(--line); padding: .75rem 1rem; }
+  .side { padding: .75rem 1rem; background: var(--panel); }
+  .event {
+    font-family: var(--mono); font-size: .78rem; padding: .55rem .65rem;
+    border-left: 3px solid var(--line); margin: 0 0 .5rem; background: #161922;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .event .t { color: var(--muted); margin-right: .5rem; }
+  .event .n { color: var(--accent); font-weight: 600; }
+  .event.user { border-color: var(--accent); }
+  .event.assistant { border-color: var(--ok); }
+  .event.tool { border-color: var(--warn); }
+  .event.err { border-color: var(--err); }
+  .side h2 { margin: 0 0 .5rem; font-size: .75rem; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+  .side section { margin-bottom: 1.1rem; }
+  .side pre {
+    margin: 0; padding: .55rem .65rem; background: #12151d; border: 1px solid var(--line);
+    font: .75rem/1.4 var(--mono); white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto;
+  }
+  footer {
+    display: flex; gap: .5rem; padding: .75rem 1rem; border-top: 1px solid var(--line); background: #151821;
+  }
+  footer input {
+    flex: 1; min-width: 0; background: #0f1218; color: var(--text); border: 1px solid var(--line);
+    border-radius: 6px; padding: .65rem .8rem; font: 14px var(--sans);
+  }
+  footer input:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+  footer button, .side button {
+    background: var(--accent); color: #0b1020; border: 0; border-radius: 6px;
+    padding: .65rem 1rem; font-weight: 600; cursor: pointer;
+  }
+  footer button:disabled { opacity: .45; cursor: default; }
+  .row { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .5rem; }
+  .row button { padding: .4rem .7rem; font-size: .8rem; background: #2a3348; color: var(--text); }
+  .hint { color: var(--muted); font-size: .75rem; margin-top: .35rem; }
+</style>
+</head>
+<body>
+<header>
+  <h1>zeroloop</h1>
+  <div class="meta" id="sessionMeta">—</div>
+  <div style="margin-left:auto" id="conn" class="bad">disconnected</div>
+</header>
+<main>
+  <section class="feed" id="feed" aria-label="event feed"></section>
+  <aside class="side">
+    <section>
+      <h2>Controls</h2>
+      <div class="row">
+        <button type="button" data-cmd="status">status</button>
+        <button type="button" data-cmd="snapshot">snapshot</button>
+        <button type="button" data-cmd="jobs">jobs</button>
+        <button type="button" data-cmd="stop">stop</button>
+        <button type="button" data-cmd="start">start</button>
+      </div>
+      <div class="hint">WS is message-driven; the page correlates req/res by id.</div>
+    </section>
+    <section>
+      <h2>Session</h2>
+      <pre id="sessionBox">{}</pre>
+    </section>
+    <section>
+      <h2>Agents</h2>
+      <pre id="agentsBox">[]</pre>
+    </section>
+    <section>
+      <h2>Jobs</h2>
+      <pre id="jobsBox">[]</pre>
+    </section>
+    <section>
+      <h2>Status</h2>
+      <pre id="statusBox">{}</pre>
+    </section>
+    <section>
+      <h2>LLMs</h2>
+      <pre id="llmsBox">[]</pre>
+    </section>
+  </aside>
+</main>
+<footer>
+  <input id="prompt" placeholder="Message the active agent…" autocomplete="off"/>
+  <button id="send" type="button">Send</button>
+</footer>
+<script>
+(() => {
+  const feed = document.getElementById("feed");
+  const connEl = document.getElementById("conn");
+  const sessionMeta = document.getElementById("sessionMeta");
+  const promptEl = document.getElementById("prompt");
+  const sendBtn = document.getElementById("send");
+  const boxes = {
+    session: document.getElementById("sessionBox"),
+    agents: document.getElementById("agentsBox"),
+    jobs: document.getElementById("jobsBox"),
+    status: document.getElementById("statusBox"),
+    llms: document.getElementById("llmsBox"),
+  };
+
+  let ws;
+  let seq = 0;
+  const pending = new Map();
+
+  function pretty(v) {
+    try { return JSON.stringify(v, null, 2); } catch { return String(v); }
+  }
+
+  function addEvent(name, payload, cls) {
+    const el = document.createElement("div");
+    el.className = "event" + (cls ? " " + cls : "");
+    const ts = new Date().toISOString().slice(11, 19);
+    el.innerHTML = `<span class="t">${ts}</span><span class="n">${name}</span>`;
+    if (payload !== undefined) {
+      const body = document.createElement("div");
+      body.textContent = typeof payload === "string" ? payload : pretty(payload);
+      el.appendChild(body);
+    }
+    feed.appendChild(el);
+    feed.scrollTop = feed.scrollHeight;
+  }
+
+  function applySnapshot(snap) {
+    if (!snap || typeof snap !== "object") return;
+    if (snap.session) {
+      boxes.session.textContent = pretty(snap.session);
+      const a = snap.session.active_agent || "—";
+      const l = snap.session.llm_id || "—";
+      sessionMeta.textContent = `agent=${a}  llm=${l}`;
+    }
+    if (snap.agents) boxes.agents.textContent = pretty(snap.agents);
+    if (snap.jobs) boxes.jobs.textContent = pretty(snap.jobs);
+    if (snap.status) boxes.status.textContent = pretty(snap.status);
+    if (snap.llms) boxes.llms.textContent = pretty(snap.llms);
+  }
+
+  function onEvent(msg) {
+    const name = msg.name || "event";
+    let cls = "";
+    if (name === "user") cls = "user";
+    else if (name === "assistant") cls = "assistant";
+    else if (name === "tool") cls = "tool";
+    else if (name === "run.done" && msg.payload && msg.payload.error) cls = "err";
+    addEvent(name, msg.payload, cls);
+    if (name === "snapshot") applySnapshot(msg.payload);
+    if (name === "session") {
+      boxes.session.textContent = pretty(msg.payload);
+      if (msg.payload) {
+        sessionMeta.textContent = `agent=${msg.payload.active_agent || "—"}  llm=${msg.payload.llm_id || "—"}`;
+      }
+    }
+    if (name === "agents") boxes.agents.textContent = pretty(msg.payload);
+    if (name === "jobs") boxes.jobs.textContent = pretty(msg.payload);
+    if (name === "status") boxes.status.textContent = pretty(msg.payload);
+  }
+
+  function request(method, params) {
+    const id = "r" + (++seq);
+    const env = { id, type: "req", method };
+    if (params !== undefined) env.params = params;
+    return new Promise((resolve, reject) => {
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        reject(new Error("not connected"));
+        return;
+      }
+      pending.set(id, { resolve, reject });
+      ws.send(JSON.stringify(env));
+    });
+  }
+
+  function connect() {
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    ws = new WebSocket(`${proto}://${location.host}/ws`);
+    ws.onopen = () => {
+      connEl.textContent = "connected";
+      connEl.className = "ok";
+      addEvent("sys", "websocket open");
+      request("snapshot").then(applySnapshot).catch((e) => addEvent("error", String(e), "err"));
+    };
+    ws.onclose = () => {
+      connEl.textContent = "disconnected";
+      connEl.className = "bad";
+      for (const [, p] of pending) p.reject(new Error("closed"));
+      pending.clear();
+      setTimeout(connect, 1200);
+    };
+    ws.onerror = () => addEvent("error", "websocket error", "err");
+    ws.onmessage = (ev) => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch {
+        addEvent("error", "bad json", "err");
+        return;
+      }
+      if (msg.type === "event") {
+        onEvent(msg);
+        return;
+      }
+      if (msg.type === "res" && msg.id) {
+        const p = pending.get(msg.id);
+        if (!p) return;
+        pending.delete(msg.id);
+        if (msg.ok) p.resolve(msg.result);
+        else p.reject(new Error(msg.error || "request failed"));
+      }
+    };
+  }
+
+  async function sendPrompt() {
+    const text = promptEl.value.trim();
+    if (!text) return;
+    sendBtn.disabled = true;
+    try {
+      await request("send", { text });
+      promptEl.value = "";
+    } catch (e) {
+      addEvent("error", String(e), "err");
+    } finally {
+      sendBtn.disabled = false;
+      promptEl.focus();
+    }
+  }
+
+  sendBtn.addEventListener("click", sendPrompt);
+  promptEl.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey) {
+      e.preventDefault();
+      sendPrompt();
+    }
+  });
+
+  document.querySelectorAll("[data-cmd]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const method = btn.getAttribute("data-cmd");
+      try {
+        const result = await request(method);
+        if (method === "snapshot") applySnapshot(result);
+        else if (method === "jobs") boxes.jobs.textContent = pretty(result);
+        else if (method === "status") boxes.status.textContent = pretty(result);
+        else addEvent(method, result);
+      } catch (e) {
+        addEvent("error", String(e), "err");
+      }
+    });
+  });
+
+  connect();
+})();
+</script>
+</body>
+</html>

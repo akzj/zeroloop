@@ -1,4 +1,4 @@
-package main
+package apphost
 
 import (
 	"encoding/json"
@@ -10,38 +10,38 @@ import (
 
 var agentIDPattern = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_-]{0,63}$`)
 
-type sessionMeta struct {
-	ActiveAgent string                     `json:"active_agent"`
-	Agents      map[string]sessionAgentMeta `json:"agents"`
+type SessionMeta struct {
+	ActiveAgent string                      `json:"active_agent"`
+	Agents      map[string]SessionAgentMeta `json:"agents"`
 }
 
-type sessionAgentMeta struct {
+type SessionAgentMeta struct {
 	LLMID string `json:"llm_id"`
 }
 
-func sessionMetaPath(statePath string) string {
+func SessionMetaPath(statePath string) string {
 	return filepath.Join(filepath.Dir(statePath), "session.json")
 }
 
-func loadSessionMeta(path string) (sessionMeta, error) {
+func LoadSessionMeta(path string) (SessionMeta, error) {
 	raw, err := os.ReadFile(path)
-	if errorsIsNotExist(err) {
-		return sessionMeta{Agents: map[string]sessionAgentMeta{}}, nil
-	}
 	if err != nil {
-		return sessionMeta{}, err
+		if os.IsNotExist(err) {
+			return SessionMeta{Agents: map[string]SessionAgentMeta{}}, nil
+		}
+		return SessionMeta{}, err
 	}
-	var meta sessionMeta
+	var meta SessionMeta
 	if err := json.Unmarshal(raw, &meta); err != nil {
-		return sessionMeta{}, fmt.Errorf("decode session meta: %w", err)
+		return SessionMeta{}, fmt.Errorf("decode session meta: %w", err)
 	}
 	if meta.Agents == nil {
-		meta.Agents = map[string]sessionAgentMeta{}
+		meta.Agents = map[string]SessionAgentMeta{}
 	}
 	return meta, nil
 }
 
-func saveSessionMeta(path string, meta sessionMeta) error {
+func SaveSessionMeta(path string, meta SessionMeta) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
@@ -56,11 +56,7 @@ func saveSessionMeta(path string, meta sessionMeta) error {
 	return os.Rename(tmp, path)
 }
 
-func errorsIsNotExist(err error) bool {
-	return err != nil && os.IsNotExist(err)
-}
-
-func validateAgentID(id string) error {
+func ValidateAgentID(id string) error {
 	if !agentIDPattern.MatchString(id) {
 		return fmt.Errorf("agent id must match %s", agentIDPattern.String())
 	}

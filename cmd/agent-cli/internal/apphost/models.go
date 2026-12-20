@@ -1,7 +1,8 @@
-package main
+package apphost
 
 import (
 	"fmt"
+	"os"
 
 	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/chatcompletions"
@@ -9,7 +10,32 @@ import (
 	"github.com/akzj/zeroloop/cmd/agent-cli/internal/cliconfig"
 	"github.com/akzj/zeroloop/openairesponses"
 	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
 )
+
+const Instructions = `You are a local Bash agent. Use run_bash to start a named job in the working directory.
+run_bash requires a short name the user can recognize (for example read-config or
+start-server) and a command. It returns immediately with a job_id while the job
+is pending, then the host starts it after a short delay. Use list_jobs to see
+job_id, name, and status. Use read_job with job_id (and optional stdout/stderr
+offset and size) to inspect output while a job is running or after it stops.
+When a job stops, you receive a job_finished external event with exit metadata;
+read_job still has the buffered stdout/stderr. After sending an answer or
+starting jobs, continue if you have more work. When you have no work until the
+next event, call wait last. You may send text and/or tool calls before wait, but
+never call wait before other tool calls. Never claim a command succeeded until
+you see job_finished or read_job status stopped with a successful exit.`
+
+const Continuation = "Continue the current agent run. If you have no remaining action before a new event, call wait last."
+
+type ClientFactories struct {
+	Responses func(cliconfig.Responses) (openairesponses.Client, error)
+	Chat      func(cliconfig.Chat) (chatcompletions.Client, error)
+}
+
+func DefaultClients() ClientFactories {
+	return ClientFactories{Responses: NewResponsesClient, Chat: NewChatClient}
+}
 
 func toolSchemas() (bash, listJobs, readJob, wait map[string]any) {
 	bash = map[string]any{
@@ -41,13 +67,13 @@ func toolSchemas() (bash, listJobs, readJob, wait map[string]any) {
 	return bash, listJobs, readJob, wait
 }
 
-func newModelFromLLM(llm cliconfig.LLM, modelOverride string, clients clientFactories) (zeroloop.Model, error) {
+func NewModelFromLLM(llm cliconfig.LLM, modelOverride string, clients ClientFactories) (zeroloop.Model, error) {
 	modelName := modelOverride
 	if modelName == "" {
 		modelName = llm.Model
 	}
 	if modelName == "" {
-		modelName = defaultModel(llm.Provider)
+		modelName = DefaultModelName(llm.Provider)
 	}
 	bashTool, listJobsTool, readJobTool, waitParams := toolSchemas()
 	switch llm.Provider {
@@ -63,7 +89,7 @@ func newModelFromLLM(llm cliconfig.LLM, modelOverride string, clients clientFact
 			return nil, err
 		}
 		return chatcompletions.New(client, chatcompletions.Options{
-			Model: modelName, Instructions: instructions, ContinuationInstruction: continuation,
+			Model: modelName, Instructions: Instructions, ContinuationInstruction: Continuation,
 			WaitToolName: "wait", BackgroundReceipts: llm.BackgroundReceipts,
 			Tools: []chatcompletions.Tool{
 				{Name: agentcli.BashTool, Description: "Start a named Bash job; returns job_id immediately.", Async: true, Parameters: bashTool},
@@ -88,7 +114,7 @@ func newModelFromLLM(llm cliconfig.LLM, modelOverride string, clients clientFact
 		}
 		return openairesponses.New(client, openairesponses.Options{
 			RemoteStoreResponses: llm.RemoteStoreResponses,
-			Model:                modelName, Instructions: instructions, ContinuationInstruction: continuation,
+			Model:                modelName, Instructions: Instructions, ContinuationInstruction: Continuation,
 			WaitToolName: "wait", BackgroundReceipts: llm.BackgroundReceipts,
 			Tools: []openairesponses.Tool{
 				{Name: agentcli.BashTool, Description: "Start a named Bash job; returns job_id immediately.", Async: true, Parameters: bashTool},
@@ -102,7 +128,7 @@ func newModelFromLLM(llm cliconfig.LLM, modelOverride string, clients clientFact
 	}
 }
 
-func buildRouter(settings cliconfig.Config, modelOverride string, clients clientFactories) (*modelRouter, string, error) {
+func BuildRouter(settings cliconfig.Config, modelOverride string, clients ClientFactories) (*ModelRouter, string, error) {
 	defaultID := settings.ResolveDefaultLLMID()
 	profiles := settings.Profiles()
 	models := make(map[string]zeroloop.Model, len(profiles))
@@ -112,7 +138,7 @@ func buildRouter(settings cliconfig.Config, modelOverride string, clients client
 		if llm.ID == defaultID {
 			override = modelOverride
 		}
-		model, err := newModelFromLLM(llm, override, clients)
+		model, err := NewModelFromLLM(llm, override, clients)
 		if err != nil {
 			if llm.ID == defaultID {
 				return nil, "", err
@@ -131,15 +157,29 @@ func buildRouter(settings cliconfig.Config, modelOverride string, clients client
 		}
 		return nil, "", fmt.Errorf("default llm %q is not available", defaultID)
 	}
-	router := newModelRouter(fallback)
+	router := NewModelRouter(fallback)
 	for id, model := range models {
 		router.RegisterLLM(id, model)
 	}
-	_ = firstErr // non-default LLM failures are soft until :new-agent selects them
 	return router, defaultID, nil
 }
 
-func newResponsesClient(settings cliconfig.Responses) (openairesponses.Client, error) {
+func openaiOptions(endpoint cliconfig.Endpoint, label string) ([]option.RequestOption, error) {
+	var options []option.RequestOption
+	if endpoint.BaseURL != "" {
+		options = append(options, option.WithBaseURL(endpoint.BaseURL))
+	}
+	if endpoint.APIKeyEnv != "" {
+		key := os.Getenv(endpoint.APIKeyEnv)
+		if key == "" {
+			return nil, fmt.Errorf("configured %s provider requires %s", label, endpoint.APIKeyEnv)
+		}
+		options = append(options, option.WithAPIKey(key))
+	}
+	return options, nil
+}
+
+func NewResponsesClient(settings cliconfig.Responses) (openairesponses.Client, error) {
 	options, err := openaiOptions(settings.Endpoint, "Responses")
 	if err != nil {
 		return nil, err
@@ -148,11 +188,42 @@ func newResponsesClient(settings cliconfig.Responses) (openairesponses.Client, e
 	return &client.Responses, nil
 }
 
-func newChatClient(settings cliconfig.Chat) (chatcompletions.Client, error) {
+func NewChatClient(settings cliconfig.Chat) (chatcompletions.Client, error) {
 	options, err := openaiOptions(settings.Endpoint, "chat")
 	if err != nil {
 		return nil, err
 	}
 	client := openai.NewClient(options...)
 	return &client.Chat.Completions, nil
+}
+
+func DefaultModelName(provider string) string {
+	if model := os.Getenv("OPENAI_MODEL"); model != "" {
+		return model
+	}
+	if provider == cliconfig.ProviderChat {
+		if model := os.Getenv("DEEPSEEK_MODEL"); model != "" {
+			return model
+		}
+		return "deepseek-chat"
+	}
+	return "gpt-6-astra"
+}
+
+func LoadConfig(path string) (cliconfig.Config, error) {
+	if path != "" {
+		return cliconfig.Read(path)
+	}
+	path, err := cliconfig.DefaultPath()
+	if err != nil {
+		return cliconfig.Config{}, err
+	}
+	config, err := cliconfig.Read(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return cliconfig.Config{}, nil
+		}
+		return cliconfig.Config{}, err
+	}
+	return config, nil
 }

@@ -24,6 +24,8 @@ type HostOptions struct {
 	RandomizeStartDelay bool
 	// Color enables ANSI colors on developer tool traces when writing to a TTY.
 	Color bool
+	// Notify receives host-side observation events (tool traces, assistant text).
+	Notify func(topic string, payload any)
 }
 
 type Host struct {
@@ -116,8 +118,11 @@ func (h *Host) Handle(ctx context.Context, ref zeroloop.AgentRef, delivery zerol
 			return fmt.Errorf("decode assistant text: %w", err)
 		}
 		h.mu.Lock()
-		defer h.mu.Unlock()
 		_, err := fmt.Fprintln(h.output, text)
+		h.mu.Unlock()
+		if err == nil {
+			h.notify("assistant", map[string]string{"text": text})
+		}
 		return err
 	case zeroloop.ToolCall:
 		key := callKey{ref: ref, id: message.CallID}
@@ -319,6 +324,14 @@ func (h *Host) logTool(kind, id, name string) {
 		line = colorizeTool(kind, line)
 	}
 	_, _ = fmt.Fprintln(h.output, line)
+	h.notify("tool", map[string]string{"type": kind, "id": id, "name": name})
+}
+
+func (h *Host) notify(topic string, payload any) {
+	if h.options.Notify == nil {
+		return
+	}
+	h.options.Notify(topic, payload)
 }
 
 func colorizeTool(kind, line string) string {

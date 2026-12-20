@@ -29,6 +29,9 @@ go.work.sum
 # env file
 .env
 
+# local agent session state
+.zeroloop/
+
 # Editor/IDE
 # .idea/
 # .vscode/

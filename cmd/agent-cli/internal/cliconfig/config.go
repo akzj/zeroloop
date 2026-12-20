@@ -49,7 +49,7 @@ type Config struct {
 	// "responses" (default) or "chat".
 	Provider string `yaml:"provider"`
 	// DefaultLLM is the profile id used for the initial agent and when
-	// :new-agent omits an llm id.
+	// /new-agent omits an llm id.
 	DefaultLLM string    `yaml:"default_llm"`
 	LLMs       []LLM     `yaml:"llms"`
 	Responses  Responses `yaml:"responses"`

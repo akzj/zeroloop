@@ -1,4 +1,4 @@
-package main
+package apphost
 
 import (
 	"context"
@@ -8,29 +8,36 @@ import (
 	"github.com/akzj/zeroloop"
 )
 
-// modelRouter picks a per-agent model adapter.
-type modelRouter struct {
+// ModelRouter picks a per-agent model adapter.
+type ModelRouter struct {
 	mu       sync.RWMutex
 	byAgent  map[zeroloop.AgentID]zeroloop.Model
 	byLLMID  map[string]zeroloop.Model
 	fallback zeroloop.Model
 }
 
-func newModelRouter(fallback zeroloop.Model) *modelRouter {
-	return &modelRouter{
+func NewModelRouter(fallback zeroloop.Model) *ModelRouter {
+	return &ModelRouter{
 		byAgent:  make(map[zeroloop.AgentID]zeroloop.Model),
 		byLLMID:  make(map[string]zeroloop.Model),
 		fallback: fallback,
 	}
 }
 
-func (r *modelRouter) RegisterLLM(id string, model zeroloop.Model) {
+func (r *ModelRouter) RegisterLLM(id string, model zeroloop.Model) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.byLLMID[id] = model
 }
 
-func (r *modelRouter) BindAgent(agent zeroloop.AgentID, llmID string) error {
+func (r *ModelRouter) HasLLM(id string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.byLLMID[id]
+	return ok
+}
+
+func (r *ModelRouter) BindAgent(agent zeroloop.AgentID, llmID string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	model, ok := r.byLLMID[llmID]
@@ -41,7 +48,7 @@ func (r *modelRouter) BindAgent(agent zeroloop.AgentID, llmID string) error {
 	return nil
 }
 
-func (r *modelRouter) Generate(ctx context.Context, input zeroloop.ModelInput) (zeroloop.ModelOutput, error) {
+func (r *ModelRouter) Generate(ctx context.Context, input zeroloop.ModelInput) (zeroloop.ModelOutput, error) {
 	r.mu.RLock()
 	model := r.byAgent[input.Agent.AgentID]
 	if model == nil {

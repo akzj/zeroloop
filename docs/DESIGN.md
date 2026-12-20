@@ -289,7 +289,7 @@ llms:
 
 agent 与 LLM 绑定保存在工作目录 `.zeroloop/session.json`。Ctrl+C 结束 CLI，取消等待中的模型请求和 Bash 命令。使用同一 `-state` 文件重启可继续会话。
 
-Bash 以当前用户权限运行，`-dir` 设置工作目录。命令默认限时 30 秒，stdout、stderr 分别截取到 64 KiB。`run_bash` 默认最多同步等待 3 秒（`-bash-sync-wait`）：快命令直接出结果，慢命令才走 job_id。CLI 只把常用运行环境变量传给 Bash，API key 不会作为环境变量继承。
+Bash 以当前用户权限运行，`-dir` 设置工作目录。命令默认限时 30 秒，stdout、stderr 分别截取到 64 KiB。`run_bash` 默认最多同步等待 3 秒（`-bash-sync-wait`）：快命令直接出结果，慢命令才走 job_id。CLI 只把常用运行环境变量传给 Bash，API key 不会作为环境变量继承。 Unix 上的 Bash 命令在独立会话中启动，不继承宿主的控制终端；取消仍按命令进程组处理。这不改变 Bash 的文件访问权限。
 
 ### Web UI Workspace
 

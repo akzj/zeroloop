@@ -104,19 +104,21 @@ type JobAccepted struct {
 
 // BashCompleted is the ToolResult when run_bash finishes within SyncWait.
 type BashCompleted struct {
-	JobID     string    `json:"job_id"`
-	Name      string    `json:"name"`
-	Status    JobStatus `json:"status"`
-	ExitCode  *int      `json:"exit_code,omitempty"`
-	Error     string    `json:"error,omitempty"`
-	Stdout    string    `json:"stdout"`
-	Stderr    string    `json:"stderr"`
-	Truncated bool      `json:"truncated,omitempty"`
-	Sync      bool      `json:"sync"`
+	DurationMS *int64    `json:"duration_ms,omitempty"`
+	JobID      string    `json:"job_id"`
+	Name       string    `json:"name"`
+	Status     JobStatus `json:"status"`
+	ExitCode   *int      `json:"exit_code,omitempty"`
+	Error      string    `json:"error,omitempty"`
+	Stdout     string    `json:"stdout"`
+	Stderr     string    `json:"stderr"`
+	Truncated  bool      `json:"truncated,omitempty"`
+	Sync       bool      `json:"sync"`
 }
 
 // JobFinishedEvent is posted as an ExternalEvent when a bash job stops.
 type JobFinishedEvent struct {
+	DurationMS  *int64    `json:"duration_ms,omitempty"`
 	Type        string    `json:"type"`
 	JobID       string    `json:"job_id"`
 	Name        string    `json:"name"`

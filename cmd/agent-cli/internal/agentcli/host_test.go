@@ -107,7 +107,7 @@ func TestHostSyncCompletesWithinWait(t *testing.T) {
 	if err := json.Unmarshal(poster.events[0].Payload, &completed); err != nil {
 		t.Fatal(err)
 	}
-	if !completed.Sync || completed.Status != agentcli.JobStopped || completed.Stdout != "hello-out" {
+	if completed.DurationMS == nil || *completed.DurationMS < 0 || !completed.Sync || completed.Status != agentcli.JobStopped || completed.Stdout != "hello-out" {
 		t.Fatalf("completed = %+v", completed)
 	}
 	if host.State().Active != 0 {

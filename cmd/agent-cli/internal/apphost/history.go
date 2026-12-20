@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/cmd/agent-cli/internal/agentcli"
@@ -17,14 +18,17 @@ import (
 // recv_from(from=user) and send_to(to=user) become the human-facing column;
 // other tools and peer traffic are activity lines.
 type HistoryItem struct {
-	Seq    uint64 `json:"seq"`
-	Role   string `json:"role"` // user | agent | tool | system
-	Kind   string `json:"kind"`
-	Text   string `json:"text"`
-	Tool   string `json:"tool,omitempty"`
-	CallID string `json:"call_id,omitempty"`
-	From   string `json:"from,omitempty"`
-	To     string `json:"to,omitempty"`
+	At         time.Time `json:"at,omitzero"`
+	DurationMS *int64    `json:"duration_ms,omitempty"`
+	Seq        uint64    `json:"seq"`
+	Role       string    `json:"role"` // user | agent | tool | system
+	Kind       string    `json:"kind"`
+	Text       string    `json:"text"`
+	Tool       string    `json:"tool,omitempty"`
+	CallID     string    `json:"call_id,omitempty"`
+	Sync       bool      `json:"sync,omitempty"`
+	From       string    `json:"from,omitempty"`
+	To         string    `json:"to,omitempty"`
 }
 
 // ChatItem is a deprecated alias for HistoryItem.
@@ -71,6 +75,7 @@ func (a *App) ChatHistoryFor(ctx context.Context, ref zeroloop.AgentRef) ([]Hist
 func historyItemFromEntry(entry history.Entry) (HistoryItem, bool) {
 	item := HistoryItem{
 		Seq:    uint64(entry.Seq),
+		At:     entry.At,
 		Kind:   string(entry.Kind),
 		CallID: entry.CallID,
 		Tool:   entry.ToolName,
@@ -91,6 +96,10 @@ func historyItemFromEntry(entry history.Entry) (HistoryItem, bool) {
 		if entry.Kind == zeroloop.ExternalEvent {
 			item.Role = "system"
 			item.Text = "event " + summarizeJSONPayload(entry.Payload)
+			var finished agentcli.JobFinishedEvent
+			if json.Unmarshal(entry.Payload, &finished) == nil && finished.Type == "job_finished" {
+				item.DurationMS = finished.DurationMS
+			}
 			return item, true
 		}
 		return HistoryItem{}, false
@@ -128,6 +137,19 @@ func historyItemFromEntry(entry history.Entry) (HistoryItem, bool) {
 		item.Role = "tool"
 		summary := summarizeJSONPayload(entry.Payload)
 		item.Text = fmt.Sprintf("result %s %s", entry.CallID, summary)
+		var bash agentcli.BashCompleted
+		if json.Unmarshal(entry.Payload, &bash) == nil && bash.Sync && bash.JobID != "" {
+			item.Sync = true
+			item.DurationMS = bash.DurationMS
+			item.Tool = agentcli.BashTool
+			item.Text = fmt.Sprintf("%s · %s", bash.Name, bash.JobID)
+			if bash.ExitCode != nil {
+				item.Text += fmt.Sprintf(" · exit=%d", *bash.ExitCode)
+			}
+			if bash.Error != "" {
+				item.Text += " · " + truncate(bash.Error, 160)
+			}
+		}
 		return item, true
 	case zeroloop.Wait:
 		return HistoryItem{}, false

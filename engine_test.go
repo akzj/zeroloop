@@ -141,7 +141,7 @@ func TestStartupRecoversPendingBeforeNotificationAndKeepsStoppedAgent(t *testing
 		return wait(), nil
 	}))
 	input := receive(t, calls)
-	if input.Agent != agent || len(input.Messages) != 1 || input.Messages[0].EventID != event.ID {
+	if input.Agent != agent || len(input.Messages) != 1 || input.Messages[0].EventID != event.ID || input.Messages[0].At.IsZero() {
 		t.Fatalf("waiting agent did not recover pending input: %+v", input)
 	}
 	awaitState(t, engine, agent, zeroloop.Waiting)

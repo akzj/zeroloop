@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/akzj/zeroloop/checkpoint"
 	"github.com/akzj/zeroloop/history"
@@ -221,7 +222,7 @@ func (s *Store) Append(ctx context.Context, ref protocol.AgentRef, event protoco
 		}
 		agent.LastSequence++
 		sequence = agent.LastSequence
-		agent.Pending = append(agent.Pending, protocol.QueuedEvent{Seq: sequence, Event: event})
+		agent.Pending = append(agent.Pending, protocol.QueuedEvent{Seq: sequence, ReceivedAt: time.Now().UTC(), Event: event})
 		if agent.Seen == nil {
 			agent.Seen = make(map[string]receipt)
 		}

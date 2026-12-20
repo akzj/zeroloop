@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 
 	"github.com/akzj/zeroloop/history"
 	"github.com/akzj/zeroloop/modelcontext"
@@ -146,6 +147,7 @@ func (e *engine) prepare(ctx context.Context, ref AgentRef, a *agent) (ModelInpu
 			next.ToolCalls[event.CallID] = event.ID
 		}
 		messages = append(messages, Message{
+			At:   event.ReceivedAt,
 			Kind: event.Kind, EventID: event.ID, EventSeq: event.Seq,
 			CallID: event.CallID, Payload: event.Payload,
 		})
@@ -174,8 +176,10 @@ func (e *engine) accept(ctx context.Context, ref AgentRef, a *agent, output Mode
 	if err := validateModelOutput(output.Messages); err != nil {
 		return false, err
 	}
-	for _, message := range output.Messages {
-		if err := appendOutput(&next, message); err != nil {
+	acceptedAt := time.Now().UTC()
+	for i := range output.Messages {
+		output.Messages[i].At = acceptedAt
+		if err := appendOutput(&next, output.Messages[i]); err != nil {
 			return false, err
 		}
 	}

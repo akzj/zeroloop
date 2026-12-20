@@ -39,7 +39,6 @@
   ::-webkit-scrollbar { width: 8px; height: 8px; }
   ::-webkit-scrollbar-thumb { background: #2a3140; border-radius: 4px; }
   ::-webkit-scrollbar-track { background: transparent; }
-  .msg-tool { font-family: ui-monospace, monospace; font-size: .75rem; color: #c9b27a; }
   .msg-sys  { font-family: ui-monospace, monospace; font-size: .75rem; color: #8b93a7; }
   .msg-err  { font-family: ui-monospace, monospace; font-size: .75rem; color: #ff6b6b; }
 </style>
@@ -63,86 +62,9 @@
 </header>
 
 <!-- ================= Main ================= -->
-<div class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[1fr_300px]">
+<div class="flex-1 min-h-0 grid grid-cols-1 grid-rows-[minmax(22rem,1fr)_auto_auto] overflow-y-auto lg:grid-cols-[220px_minmax(0,1fr)_300px] lg:grid-rows-[minmax(0,1fr)] lg:overflow-hidden">
 
-  <!-- Chat -->
-  <section class="flex flex-col min-h-0 min-w-0">
-    <div id="messages" class="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-3" x-ref="messages">
-      <template x-if="!msgs.length">
-        <div class="h-full flex flex-col items-center justify-center text-center text-[#8b93a7] px-6">
-          <strong class="text-[#e8eaef] text-base block mb-1">Chat with the active agent</strong>
-          <div class="text-xs">Type a message below. Commands start with <code class="text-[#6ea8fe]">/</code>.</div>
-        </div>
-      </template>
-      <template x-for="m in msgs" :key="m.key">
-        <div
-          :class="m.role === 'user' ? 'ml-auto bg-[#243044] border border-[#31425c]'
-                 : m.role === 'assistant' ? 'mr-auto bg-[#1a1f2b] border border-[#2a3140]'
-                 : m.role === 'tool-line' ? 'msg-tool mx-auto'
-                 : m.role === 'err' ? 'msg-err mx-auto'
-                 : 'msg-sys mx-auto'"
-          class="max-w-[92%] md:max-w-[720px] rounded-xl px-3.5 py-2.5 break-words">
-          <template x-if="m.role === 'user' || m.role === 'assistant'">
-            <div>
-              <div class="text-[10px] uppercase tracking-widest text-[#8b93a7] mb-1"
-                   x-text="m.role === 'user' ? 'you' : 'agent'"></div>
-              <div class="md leading-relaxed" x-html="md(m.text)"></div>
-            </div>
-          </template>
-          <template x-if="m.role !== 'user' && m.role !== 'assistant'">
-            <div x-text="m.text"></div>
-          </template>
-        </div>
-      </template>
-    </div>
-
-    <!-- Composer -->
-    <div class="border-t border-[#2a3140] bg-[#12161f] px-4 pt-3 pb-4">
-      <template x-if="slashOpen">
-        <div class="mb-2 flex flex-wrap gap-1.5">
-          <template x-for="c in slashItems" :key="c.cmd">
-            <button type="button"
-              class="px-2.5 py-1 rounded-md text-xs bg-[#1a2438] border border-[#2a3140] text-[#6ea8fe] hover:border-[#6ea8fe]"
-              x-text="c.cmd + ' — ' + c.desc"
-              @click="pickCommand(c)"></button>
-          </template>
-        </div>
-      </template>
-      <div class="flex gap-2 items-end">
-        <textarea x-model="input" rows="1" placeholder="Message the agent…  ( / for commands)"
-          class="flex-1 resize-none bg-[#0c0f15] text-[#e8eaef] border border-[#2a3140] rounded-lg px-3 py-2 focus:outline-none focus:border-[#6ea8fe]"
-          @input="syncSlash()" @keydown="onKeydown($event)"
-          @compositionstart="composing = true" @compositionend="composing = false"></textarea>
-        <button @click="send()" :disabled="sending || conn !== 'connected' || !input.trim()"
-          class="h-[42px] px-4 rounded-lg bg-[#6ea8fe] text-[#0b1020] font-semibold disabled:opacity-40">
-          Send</button>
-      </div>
-      <div class="mt-2 text-[11px] text-[#8b93a7]">
-        Enter send · Shift+Enter newline · <code class="text-[#6ea8fe]">/</code> commands update the right panel
-      </div>
-    </div>
-  </section>
-
-  <!-- Side -->
-  <aside class="border-l border-[#2a3140] bg-[#161a22] overflow-y-auto p-3 space-y-5 lg:h-full">
-    <!-- Status -->
-    <section>
-      <h2 class="text-[10px] uppercase tracking-widest text-[#8b93a7] mb-2">Status</h2>
-      <div class="rounded-lg bg-[#12161f] border border-[#2a3140] p-3 font-mono text-xs space-y-1">
-        <div>agent <b x-text="agent"></b> · llm <b x-text="llm"></b></div>
-        <div>state <b x-text="state"></b> · pending <b x-text="pendingN"></b></div>
-        <div class="text-[#ff6b6b] break-all" x-show="failure" x-text="failure"></div>
-      </div>
-      <!-- Toasts -->
-      <div class="mt-2 space-y-1.5">
-        <template x-for="(t, i) in toasts" :key="i">
-          <div class="text-xs font-mono px-2 py-1 border-l-2 rounded-r text-[#8b93a7] break-all whitespace-pre-wrap"
-               :class="t.err ? 'border-[#ff6b6b] text-[#ffb4b4]' : 'border-[#6ea8fe]'"
-               x-text="t.text"></div>
-        </template>
-      </div>
-    </section>
-
+  <aside aria-label="Agents and status" class="order-2 lg:order-none border-r border-[#2a3140] bg-[#161a22] min-w-0 overflow-y-auto p-3 space-y-5">
     <!-- Agents -->
     <section>
       <div class="flex items-center justify-between mb-2">
@@ -183,6 +105,103 @@
       </div>
     </section>
 
+    <!-- Status -->
+    <section>
+      <h2 class="text-[10px] uppercase tracking-widest text-[#8b93a7] mb-2">Status</h2>
+      <div class="rounded-lg bg-[#12161f] border border-[#2a3140] p-3 font-mono text-xs space-y-1">
+        <div>agent <b x-text="agent"></b> · llm <b x-text="llm"></b></div>
+        <div>state <b x-text="state"></b> · pending <b x-text="pendingN"></b></div>
+        <div class="text-[#ff6b6b] break-all" x-show="failure" x-text="failure"></div>
+      </div>
+      <!-- Toasts -->
+      <div class="mt-2 space-y-1.5">
+        <template x-for="(t, i) in toasts" :key="i">
+          <div class="text-xs font-mono px-2 py-1 border-l-2 rounded-r text-[#8b93a7] break-all whitespace-pre-wrap"
+               :class="t.err ? 'border-[#ff6b6b] text-[#ffb4b4]' : 'border-[#6ea8fe]'"
+               x-text="t.text"></div>
+        </template>
+      </div>
+    </section>
+
+  </aside>
+
+  <!-- Chat -->
+  <section aria-label="Chat" class="order-1 lg:order-none flex flex-col min-h-0 min-w-0">
+    <div id="messages" class="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-3" x-ref="messages">
+      <template x-if="!msgs.length">
+        <div class="h-full flex flex-col items-center justify-center text-center text-[#8b93a7] px-6">
+          <strong class="text-[#e8eaef] text-base block mb-1">Chat with the active agent</strong>
+          <div class="text-xs">Type a message below. Commands start with <code class="text-[#6ea8fe]">/</code>.</div>
+        </div>
+      </template>
+      <template x-for="m in msgs" :key="m.key">
+        <div
+          :class="m.role === 'user' ? 'ml-auto bg-[#243044] border border-[#31425c]'
+                 : m.role === 'assistant' ? 'mr-auto bg-[#1a1f2b] border border-[#2a3140]'
+                 : m.role === 'err' ? 'msg-err mx-auto'
+                 : 'msg-sys mx-auto'"
+          class="max-w-[92%] md:max-w-[720px] rounded-xl px-3.5 py-2.5 break-words">
+          <template x-if="m.role === 'user' || m.role === 'assistant'">
+            <div>
+              <div class="text-[10px] uppercase tracking-widest text-[#8b93a7] mb-1">
+                <span x-text="m.role === 'user' ? 'you' : 'agent'"></span>
+                <time class="ml-2 normal-case tracking-normal" :datetime="m.at || null" :title="m.at || '历史时间未记录'" x-text="formatTime(m.at)"></time>
+              </div>
+              <div class="md leading-relaxed" x-html="md(m.text)"></div>
+            </div>
+          </template>
+          <template x-if="m.role !== 'user' && m.role !== 'assistant'">
+            <div x-text="m.text"></div>
+          </template>
+        </div>
+      </template>
+    </div>
+
+    <!-- Composer -->
+    <div class="border-t border-[#2a3140] bg-[#12161f] px-4 pt-3 pb-4">
+      <template x-if="slashOpen">
+        <div class="mb-2 flex flex-wrap gap-1.5">
+          <template x-for="c in slashItems" :key="c.cmd">
+            <button type="button"
+              class="px-2.5 py-1 rounded-md text-xs bg-[#1a2438] border border-[#2a3140] text-[#6ea8fe] hover:border-[#6ea8fe]"
+              x-text="c.cmd + ' — ' + c.desc"
+              @click="pickCommand(c)"></button>
+          </template>
+        </div>
+      </template>
+      <div class="flex gap-2 items-end">
+        <textarea x-model="input" rows="1" placeholder="Message the agent…  ( / for commands)"
+          class="flex-1 resize-none bg-[#0c0f15] text-[#e8eaef] border border-[#2a3140] rounded-lg px-3 py-2 focus:outline-none focus:border-[#6ea8fe]"
+          @input="syncSlash()" @keydown="onKeydown($event)"
+          @compositionstart="composing = true" @compositionend="composing = false"></textarea>
+        <button @click="send()" :disabled="sending || conn !== 'connected' || !input.trim()"
+          class="h-[42px] px-4 rounded-lg bg-[#6ea8fe] text-[#0b1020] font-semibold disabled:opacity-40">
+          Send</button>
+      </div>
+      <div class="mt-2 text-[11px] text-[#8b93a7]">
+        Enter send · Shift+Enter newline · <code class="text-[#6ea8fe]">/</code> commands open chat controls
+      </div>
+    </div>
+  </section>
+
+  <!-- Tools and jobs -->
+  <aside aria-label="Tools and jobs" class="order-3 lg:order-none border-l border-[#2a3140] bg-[#161a22] min-w-0 overflow-y-auto p-3 space-y-5">
+    <section>
+      <h2 class="text-[10px] uppercase tracking-widest text-[#8b93a7] mb-2">Tool calls &amp; activity</h2>
+      <div class="space-y-1.5">
+        <template x-for="entry in activities.slice().reverse()" :key="entry.key">
+          <div class="rounded-lg bg-[#12161f] border border-[#2a3140] p-2.5 font-mono text-xs text-[#c9b27a] whitespace-pre-wrap break-words">
+            <div x-text="entry.text"></div>
+            <div class="mt-1 text-[#8b93a7]">
+              <time :datetime="entry.at || null" :title="entry.at || '历史时间未记录'" x-text="formatTime(entry.at)"></time>
+              <span x-show="entry.durationMS != null" x-text="' · 耗时 ' + formatDuration(entry.durationMS)"></span>
+            </div>
+          </div>
+        </template>
+        <div class="text-xs text-[#8b93a7]" x-show="!activities.length">no tool activity</div>
+      </div>
+    </section>
+
     <!-- Jobs -->
     <section>
       <div class="flex items-center justify-between mb-2">
@@ -195,7 +214,7 @@
             class="w-full text-left rounded-lg bg-[#12161f] border border-[#2a3140] hover:border-[#6ea8fe] p-2.5 text-xs">
             <div class="font-mono font-semibold text-[#e8eaef]" x-text="j.job_id || j.JobID || 'job'"></div>
             <div class="text-[#8b93a7] mt-0.5 break-all"
-                 x-text="(j.status || j.Status) + ' · ' + (j.name || j.Name) + ' · out=' + (j.stdout_len ?? j.StdoutLen ?? 0)"></div>
+                 x-text="(j.status || j.Status) + ' · ' + (j.name || j.Name) + ' · out=' + (j.stdout_len ?? j.StdoutLen ?? 0) + (jobDuration(j) == null ? '' : ' · 耗时 ' + formatDuration(jobDuration(j)))"></div>
           </button>
         </template>
         <div class="text-xs text-[#8b93a7]" x-show="!jobs.length">no jobs</div>
@@ -458,6 +477,7 @@
       agents: [],
       llms: [],
       jobs: [],
+      activities: [],
 
       // 聊天
       msgs: [],
@@ -596,11 +616,8 @@
         if (Array.isArray(snap.agents)) this.agents = snap.agents;
         if (Array.isArray(snap.llms)) this.llms = snap.llms;
         if (Array.isArray(snap.jobs)) this.jobs = snap.jobs;
-        if (opts && opts.force) {
-          // Agent 切换或强制刷新：清空并重放一次完整历史
-          this.msgs = [];
-          this.maxSeq = 0;
-          if (Array.isArray(snap.history)) this.renderHistory(snap.history, true);
+        if (agentChanged || (opts && opts.force)) {
+          this.renderHistory(snap.history || [], true);
           this.loadedAgent = snap.session ? snap.session.active_agent : null;
         } else if (Array.isArray(snap.history)) {
           // 增量：只追加 seq > maxSeq 的条目
@@ -627,22 +644,30 @@
         // 推送的 live 过渡消息后按 maxSeq 增量追加，避免"推送一次+拉取一次"双份。
         if (force) {
           this.msgs = [];
+          this.activities = [];
           this.maxSeq = 0;
         } else {
           this.msgs = this.msgs.filter((m) => !m.live);
+          this.activities = this.activities.filter((entry) => !entry.live);
         }
         let added = 0;
         items.forEach((it) => {
           const s = Number(it.seq || 0);
           if (s <= this.maxSeq) return;
           if (s > this.maxSeq) this.maxSeq = s;
-          // stream 投影：user / agent(=send_to→user) 进气泡，其余 activity
-          let role = "sys";
-          if (it.role === "user") role = "user";
-          else if (it.role === "agent" || it.role === "assistant") role = "assistant";
-          else if (it.role === "tool") role = "tool-line";
-          this.msgs.push({ key: "h" + s, role, text: it.text || "", seq: s });
-          added++;
+          const item = { key: "h" + s, text: it.text || "", seq: s, at: it.at, durationMS: it.duration_ms };
+          if (it.role === "user" || it.role === "agent" || it.role === "assistant") {
+            this.msgs.push({ ...item, role: it.role === "user" ? "user" : "assistant" });
+            added++;
+          } else {
+            if (it.kind === "tool_result" && it.sync && it.tool === "run_bash" && it.call_id) {
+              const callIndex = this.activities.findIndex((entry) =>
+                entry.kind === "tool_call" && entry.tool === it.tool && entry.callID === it.call_id);
+              if (callIndex !== -1) this.activities.splice(callIndex, 1);
+              item.text = "run_bash · 同步完成 · " + item.text;
+            }
+            this.activities.push({ ...item, kind: it.kind, tool: it.tool, callID: it.call_id });
+          }
         });
         if (added) this.scrollBottom();
       },
@@ -679,7 +704,7 @@
             if (text && text === this.lastUserText && Date.now() - this.lastUserAt < 2500) return;
             this.pushMsg("user", text);
           } else if (from) {
-            this.pushMsg("sys", "recv_from " + from + ": " + text);
+            this.pushActivity("recv_from " + from + ": " + text);
           }
           return;
         }
@@ -691,36 +716,60 @@
           if (to === "user") {
             this.pushMsg("assistant", text);
           } else if (to) {
-            this.pushMsg("sys", "send_to " + from + " → " + to + ": " + text);
+            this.pushActivity("send_to " + from + " → " + to + ": " + text);
           }
           return;
         }
         if (ev === "tool") {
           const kind = (p && p.type) || "tool";
-          // send_to 已由上面的 send_to 事件进 chat/sys，跳过重复 tool 行
+          // User replies are chat; peer sends already have an activity entry.
           if (kind === "send_to") return;
           const id = (p && p.id) || "";
           const tool = (p && p.name) || "";
-          this.pushMsg("tool-line", ("tool " + kind + " " + tool + " " + id).trim());
+          this.pushActivity(("tool " + kind + " " + tool + " " + id).trim());
           return;
         }
         if (ev === "run.done") {
           if (p && p.agent && p.agent !== this.agent) return;
           if (p && p.status) this.applyStatus({ status: p.status });
-          if (p && p.error) this.pushMsg("err", "run error: " + p.error);
+          if (p && p.error) this.toast("run error: " + p.error, true);
           this.request("jobs").then((j) => { if (Array.isArray(j)) this.jobs = j; }).catch(() => {});
           // 增量拉取 history：把 seq > maxSeq 的新增消息补进来，不会重复已有推送
+          const agent = this.agent;
           this.request("history").then((h) => {
-            if (Array.isArray(h)) this.renderHistory(h, false);
+            if (agent === this.agent && Array.isArray(h)) this.renderHistory(h, false);
           }).catch(() => {});
           return;
         }
       },
 
+      formatTime(at) {
+        const time = at ? new Date(at) : null;
+        return time && Number.isFinite(time.getTime())
+          ? time.toLocaleTimeString([], { hour12: false }) : "—";
+      },
+
+      formatDuration(ms) {
+        if (!Number.isFinite(ms) || ms < 0) return "—";
+        if (ms < 1000) return ms + " ms";
+        if (ms < 60000) return (ms / 1000).toFixed(2) + " s";
+        return Math.floor(ms / 60000) + " min " + Math.floor((ms % 60000) / 1000) + " s";
+      },
+
+      jobDuration(job) {
+        const start = Date.parse(job.started_at || job.StartedAt);
+        const end = Date.parse(job.finished_at || job.FinishedAt);
+        return Number.isFinite(start) && Number.isFinite(end) && end >= start ? end - start : null;
+      },
+
+      pushActivity(text) {
+        this.activities.push({ key: "n" + (++this.seq), text, live: true, at: new Date().toISOString() });
+      },
+
       pushMsg(role, text) {
         // live 是实时推送的过渡视图；下一次历史渲染以已提交 history 为准，
         // 清理 live 后按 seq 增量追加，保证同一条消息只渲染一次。
-        this.msgs.push({ key: "n" + (++this.seq), role, text: text || "", seq: 0, live: true });
+        this.msgs.push({ key: "n" + (++this.seq), role, text: text || "", seq: 0, live: true, at: new Date().toISOString() });
         this.scrollBottom();
       },
 

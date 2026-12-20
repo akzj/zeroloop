@@ -77,3 +77,23 @@ func TestHistoryItemFromEntry(t *testing.T) {
 		t.Fatalf("legacy agent_message: %+v ok=%v", legacyPeer, ok)
 	}
 }
+
+func TestHistoryMarksOnlySynchronousBashResult(t *testing.T) {
+	for _, test := range []struct {
+		raw  string
+		sync bool
+	}{
+		{`{"job_id":"job_sync","name":"quick","status":"stopped","sync":true,"exit_code":0}`, true},
+		{`{"job_id":"job_async","name":"slow","status":"running","async":true}`, false},
+	} {
+		item, ok := historyItemFromEntry(history.Entry{Seq: 1, Message: zeroloop.Message{
+			Kind: zeroloop.ToolResult, CallID: "c1", Payload: json.RawMessage(test.raw),
+		}})
+		if !ok || item.CallID != "c1" || item.Sync != test.sync {
+			t.Fatalf("projection: %+v ok=%v", item, ok)
+		}
+		if test.sync && (item.Tool != agentcli.BashTool || item.Text != "quick · job_sync · exit=0") {
+			t.Fatalf("sync result: %+v", item)
+		}
+	}
+}

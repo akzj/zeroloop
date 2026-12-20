@@ -1,7 +1,10 @@
 // Package protocol defines provider-independent agent identities and messages.
 package protocol
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 type (
 	WorkspaceID string
@@ -35,13 +38,16 @@ type Event struct {
 }
 
 type QueuedEvent struct {
-	Seq EventSeq `json:"seq"`
+	Seq        EventSeq  `json:"seq"`
+	ReceivedAt time.Time `json:"received_at,omitzero"`
 	Event
 }
 
 // Message represents an inbound event or an item emitted by the model. The
 // engine fills in EventID and EventSeq for inbound messages.
 type Message struct {
+	// At is when an event entered the mailbox or a model output was accepted.
+	At       time.Time       `json:"at,omitzero"`
 	Kind     MessageKind     `json:"kind"`
 	EventID  string          `json:"event_id,omitempty"`
 	EventSeq EventSeq        `json:"event_seq,omitempty"`

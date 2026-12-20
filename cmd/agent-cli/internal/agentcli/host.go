@@ -283,9 +283,7 @@ func (h *Host) startBash(ctx context.Context, ref zeroloop.AgentRef, message zer
 	if err != nil {
 		cancel()
 		h.finishRecord(jobID, nil, err.Error())
-		return h.replyJSON(ctx, ref, message.CallID, "bash-result:"+message.CallID, BashCompleted{
-			JobID: jobID, Name: request.Name, Status: JobStopped, Error: err.Error(), Sync: true,
-		})
+		return h.replyJSON(ctx, ref, message.CallID, "bash-result:"+message.CallID, h.completedPayload(jobID, true))
 	}
 
 	done := make(chan BashResult, 1)
@@ -335,15 +333,16 @@ func (h *Host) completedPayload(jobID string, sync bool) BashCompleted {
 	stdout, _ := rec.stdout.Slice(0, 0)
 	stderr, _ := rec.stderr.Slice(0, 0)
 	return BashCompleted{
-		JobID:     jobID,
-		Name:      rec.summary.Name,
-		Status:    rec.summary.Status,
-		ExitCode:  rec.summary.ExitCode,
-		Error:     rec.summary.Error,
-		Stdout:    stdout,
-		Stderr:    stderr,
-		Truncated: rec.stdout.Truncated() || rec.stderr.Truncated(),
-		Sync:      sync,
+		DurationMS: jobDurationMS(rec.summary),
+		JobID:      jobID,
+		Name:       rec.summary.Name,
+		Status:     rec.summary.Status,
+		ExitCode:   rec.summary.ExitCode,
+		Error:      rec.summary.Error,
+		Stdout:     stdout,
+		Stderr:     stderr,
+		Truncated:  rec.stdout.Truncated() || rec.stderr.Truncated(),
+		Sync:       sync,
 	}
 }
 
@@ -368,10 +367,19 @@ func (h *Host) finishRecord(jobID string, exitCode *int, errText string) {
 	h.state.Revision++
 }
 
+func jobDurationMS(summary JobSummary) *int64 {
+	if summary.StartedAt == nil || summary.FinishedAt == nil || summary.FinishedAt.Before(*summary.StartedAt) {
+		return nil
+	}
+	ms := summary.FinishedAt.Sub(*summary.StartedAt).Milliseconds()
+	return &ms
+}
+
 func (h *Host) postFinished(poster Poster, rec *jobRecord) {
 	h.mu.Lock()
 	summary := rec.summary
 	event := JobFinishedEvent{
+		DurationMS:  jobDurationMS(summary),
 		Type:        "job_finished",
 		JobID:       summary.JobID,
 		Name:        summary.Name,

@@ -42,74 +42,58 @@
   .msg-sys  { font-family: ui-monospace, monospace; font-size: .75rem; color: #8b93a7; }
   .msg-err  { font-family: ui-monospace, monospace; font-size: .75rem; color: #ff6b6b; }
 
-  /* Agent context popover */
+  /* Agent context usage report */
   .context-panel {
     position: fixed; z-index: 50; box-sizing: border-box;
-    width: min(19.5rem, calc(100% - 16px)); max-height: calc(100dvh - 16px);
+    width: min(21rem, calc(100% - 16px)); max-height: calc(100dvh - 16px);
     padding: .875rem; overflow: auto; overscroll-behavior: contain;
-    color: #e8eef8; background: #161b24;
-    border: 1px solid #39465b; border-radius: 14px;
-    box-shadow: 0 16px 38px #05070db3, 0 2px 8px #05070d80;
-    font-size: .75rem; line-height: 1.45;
+    color: #eee; background: #1b1b1b; border: 1px solid #383838; border-radius: 12px;
+    box-shadow: 0 12px 36px #0008; font-size: .8125rem; line-height: 1.4;
   }
   .context-panel[x-cloak], .context-panel[hidden], .context-panel [hidden] { display: none; }
   .context-panel:focus { outline: none; }
-  .context-head { display: flex; align-items: center; gap: .625rem; }
-  .context-icon {
-    flex: none; display: grid; place-items: center; width: 2rem; height: 2rem;
-    color: #adcaff; background: #253452; border-radius: 9px;
-  }
-  .context-heading { flex: 1; min-width: 0; }
-  .context-heading h2 { margin: 0; font-size: .875rem; font-weight: 650; }
-  .context-model, .context-agent { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .context-model { color: #a2aec2; margin-top: .125rem; font-size: .6875rem; }
-  .context-agent {
-    max-width: 5rem; padding: .125rem .4rem; color: #c0cada; background: #242d3c;
-    border-radius: 5px; font: .6875rem/1.55 ui-monospace, monospace;
-  }
+  .context-head { display: flex; align-items: flex-start; justify-content: space-between; gap: .625rem; }
+  .context-head > div { min-width: 0; }
+  .context-head h2 { margin: 0; font-size: .875rem; font-weight: 600; }
+  .context-model { margin: .15rem 0 0; color: #aaa; font-size: .6875rem; overflow-wrap: anywhere; }
   .context-close {
-    flex: none; width: 1.625rem; height: 1.625rem; display: grid; place-items: center;
-    border: 0; border-radius: 6px; color: #a2aec2; background: transparent;
+    flex: none; width: 1.5rem; height: 1.5rem; display: grid; place-items: center;
+    border: 0; border-radius: 5px; color: #aaa; background: transparent;
   }
-  .context-close:hover { color: #e8eef8; background: #2a3445; }
-  .context-panel button:focus-visible { outline: 2px solid #9ac2ff; outline-offset: 2px; }
+  .context-close:hover { color: #fff; background: #303030; }
+  .context-panel button:focus-visible { outline: 2px solid #b9a1ff; outline-offset: 2px; }
   .context-usage {
-    margin-top: .75rem; padding: .625rem .75rem .6875rem; border: 1px solid #303c51;
-    border-radius: 10px; background: linear-gradient(125deg, #202d42, #192131 85%);
-    font-variant-numeric: tabular-nums;
+    display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+    gap: .125rem .75rem; margin-top: .875rem; color: #bdbdbd; font-variant-numeric: tabular-nums;
   }
-  .context-usage-label { color: #bdc9dc; font-size: .6875rem; }
-  .context-usage-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: .15rem .35rem; }
-  .context-used { font-size: 1.375rem; font-weight: 650; letter-spacing: -.035em; }
-  .context-limit { color: #b2bed1; font-size: .6875rem; }
-  .context-percent {
-    margin-left: auto; padding: .075rem .375rem; border-radius: 5px;
-    background: #0c132480; color: var(--context-accent); font-weight: 650;
-  }
-  .context-meter { height: 5px; margin-top: .375rem; overflow: hidden; border-radius: 999px; background: #354259; }
-  .context-meter span { display: block; height: 100%; border-radius: inherit; background: var(--context-accent); }
-  .context-breakdown { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; margin-top: .5rem; }
-  .context-stat { margin: 0; padding: .5rem .625rem; background: #1b222e; border: 1px solid #2c3647; border-radius: 8px; }
-  .context-stat dd { margin: 0; font-variant-numeric: tabular-nums; }
-  .context-stat-title { color: #adb9cc; font-size: .6875rem; }
-  .context-stat-value { color: #eef3fb; font-size: .875rem; font-weight: 650; overflow-wrap: anywhere; }
-  .context-stat-meta { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 .25rem; color: #adb9cc; font-size: .6875rem; }
-  .context-stat-meta dd { color: #c9d3e3; }
-  .context-stat-meta .context-hit { color: #8cdbc1; }
-  .context-settings { margin-top: .75rem; padding-top: .625rem; border-top: 1px solid #2d3748; }
+  .context-percent strong { color: #eee; font-weight: 600; }
+  .context-percent[data-level="near"] strong { color: #ffaf79; }
+  .context-percent[data-level="full"] strong { color: #ff8e87; }
+  .context-meter { display: flex; height: 5px; margin-top: .375rem; overflow: hidden; border-radius: 999px; background: #333; }
+  .context-meter span { flex: 0 0 auto; height: 100%; background: var(--context-color); }
+  .context-panel [data-kind="cached"] { --context-color: #ecc17a; }
+  .context-panel [data-kind="input"] { --context-color: #ff8665; }
+  .context-panel [data-kind="output"] { --context-color: #b9a1ff; }
+  .context-panel [data-kind="other"] { --context-color: #aaa; }
+  .context-breakdown { display: grid; gap: .5rem; margin: .875rem 0 0; }
+  .context-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .125rem .75rem; }
+  .context-row dt { display: flex; align-items: center; gap: .5rem; }
+  .context-swatch { width: .625rem; height: .625rem; flex: none; border-radius: 3px; background: var(--context-color); }
+  .context-row dd { margin: 0; color: #c8c8c8; text-align: right; font-variant-numeric: tabular-nums; }
+  .context-row dd.context-detail { grid-column: 1 / -1; padding-left: 1.125rem; color: #aaa; text-align: left; font-size: .6875rem; }
+  .context-settings { margin-top: .75rem; padding-top: .625rem; border-top: 1px solid #363636; }
   .context-settings-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .125rem .5rem; }
-  .context-settings-head h3 { margin: 0; font-size: .75rem; font-weight: 650; }
-  .context-auto-state { color: #a2aec2; font-size: .6875rem; }
-  .context-auto-state[data-enabled="true"] { color: #a5c5f7; }
+  .context-settings-head h3 { margin: 0; font-size: .75rem; font-weight: 600; }
+  .context-auto-state { color: #aaa; font-size: .6875rem; }
   .context-tiers { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .375rem; }
   .context-tier {
-    flex: 1 0 auto; padding: .225rem .45rem; border: 1px solid #313d50; border-radius: 6px;
-    background: #1b222e; color: #c7d1e1; font-size: .6875rem; font-variant-numeric: tabular-nums;
+    flex: 1 0 auto; padding: .225rem .45rem; border: 1px solid #3b3b3b; border-radius: 5px;
+    background: #242424; color: #ccc; font-size: .6875rem; font-variant-numeric: tabular-nums;
   }
-  .context-tier:hover:not(:disabled) { background: #26334a; border-color: #526787; }
-  .context-tier[aria-pressed="true"] { background: #2a3d5f; border-color: #6994d7; color: #e0ecff; font-weight: 650; }
+  .context-tier:hover:not(:disabled) { background: #303030; border-color: #656565; }
+  .context-tier[aria-pressed="true"] { background: #3a3530; border-color: #93765e; color: #ffe4ce; font-weight: 600; }
   .context-tier:disabled { opacity: .6; cursor: not-allowed; }
-  .context-note { margin: .5rem 0 0; color: #a2aec2; font-size: .6875rem; }
+  .context-note { margin: .5rem 0 0; color: #aaa; font-size: .6875rem; }
 
   /* Cursor-like compacting status in the chat stream */
   .compact-status {
@@ -170,7 +154,6 @@
               <span class="flex items-center gap-1.5 min-w-0">
                 <span class="w-2 h-2 shrink-0 rounded-full" aria-hidden="true" :style="{ background: agentStateColor(a) }"></span>
                 <span class="truncate font-mono font-semibold" x-text="a.id"></span>
-                <span x-show="a.supports_images" class="text-[#6ea8fe]" title="支持图片" aria-label="支持图片">▧</span>
               </span>
               <span class="block truncate text-[#8b93a7] mt-1 text-[10px]" x-text="agentState(a) + ' · ' + a.llm_id"></span>
             </button>
@@ -350,58 +333,40 @@
          @focusin="keepContextOpen()" @focusout="if (!$el.contains($event.relatedTarget)) scheduleContextClose()"
          @keydown.escape.stop="closeAgentContext(true)">
   <div class="context-head">
-    <span class="context-icon" aria-hidden="true">
-      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">
-        <path d="m12 3 9 5-9 5-9-5 9-5Z M3 12l9 5 9-5 M3 16l9 5 9-5"/>
-      </svg>
-    </span>
-    <div class="context-heading">
-      <h2 id="agent-context-title">上下文窗口</h2>
-      <div class="context-model" :title="contextModel(contextCard)" x-text="contextModel(contextCard)"></div>
+    <div>
+      <h2 id="agent-context-title">上下文用量</h2>
+      <p class="context-model" x-text="contextCard?.id + ' · ' + contextModel(contextCard)"></p>
     </div>
-    <span class="context-agent" :title="contextCard?.id" x-text="contextCard?.id"></span>
     <button type="button" class="context-close" @click="closeAgentContext(true)" aria-label="关闭上下文详情">
       <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-        <path d="m4 4 8 8m0-8-8 8"/>
+        <path d="M3 8h10"/>
       </svg>
     </button>
   </div>
 
-  <div class="context-usage" :style="{ '--context-accent': contextAccent(contextCard) }">
-    <div class="context-usage-label">上下文用量</div>
-    <div class="context-usage-line">
-      <strong class="context-used" x-text="formatTokens(contextUsed(contextCard))"></strong>
-      <span class="context-limit" x-text="contextLimit(contextCard) > 0 ? '/ ' + formatTokens(contextLimit(contextCard)) + ' tokens' : 'tokens · 上限未配置'"></span>
-      <span class="context-percent" :hidden="contextPercent(contextCard) === null" x-text="contextLabel(contextCard)"></span>
-    </div>
-    <div class="context-meter" aria-hidden="true" :hidden="contextPercent(contextCard) === null">
-      <span :style="{ width: Math.min(100, contextPercent(contextCard) ?? 0) + '%' }"></span>
-    </div>
+  <div class="context-usage">
+    <span class="context-percent" :data-level="contextPercent(contextCard) >= 100 ? 'full' : contextPercent(contextCard) >= 75 ? 'near' : null">
+      <span :hidden="contextPercent(contextCard) === null">已占用 <strong x-text="contextLabel(contextCard)"></strong></span>
+      <span :hidden="contextPercent(contextCard) !== null" x-text="contextUsed(contextCard) === null ? '暂无用量' : '上限未配置'"></span>
+    </span>
+    <span x-text="formatTokens(contextUsed(contextCard)) + (contextLimit(contextCard) > 0 ? ' / ' + formatTokens(contextLimit(contextCard)) : '') + ' tokens'"></span>
   </div>
+  <div class="context-meter" aria-hidden="true" :hidden="!(contextLimit(contextCard) > 0)">
+    <template x-for="slice in contextSlices(contextCard)" :key="slice.kind">
+      <span :data-kind="slice.kind" :style="{width: slice.width + '%'}"></span>
+    </template>
+  </div>
+  <p class="context-note" :hidden="contextRemainder(contextCard) >= 0 || contextUsed(contextCard) === null">总用量与明细不一致，占用条仅显示总用量。</p>
 
-  <div class="context-breakdown">
-    <dl class="context-stat">
-      <div>
-        <dt class="context-stat-title">输入 tokens</dt>
-        <dd class="context-stat-value" x-text="formatTokens(contextCard?.status?.context_usage?.input_tokens)"></dd>
+  <dl class="context-breakdown" :hidden="contextUsed(contextCard) === null">
+    <template x-for="row in contextRows(contextCard)" :key="row.kind">
+      <div class="context-row" :data-kind="row.kind">
+        <dt><span class="context-swatch" aria-hidden="true"></span><span x-text="row.label"></span></dt>
+        <dd x-text="formatTokens(row.tokens)"></dd>
+        <dd class="context-detail" :hidden="!row.detail" x-text="row.detail || ''"></dd>
       </div>
-      <div class="context-stat-meta">
-        <dt>缓存命中</dt><dd x-text="formatTokens(contextCard?.status?.context_usage?.cached_tokens)"></dd>
-      </div>
-      <div class="context-stat-meta">
-        <dt>命中率</dt><dd class="context-hit" x-text="contextCacheHitRate(contextCard)"></dd>
-      </div>
-    </dl>
-    <dl class="context-stat">
-      <div>
-        <dt class="context-stat-title">输出 tokens</dt>
-        <dd class="context-stat-value" x-text="formatTokens(contextCard?.status?.context_usage?.output_tokens)"></dd>
-      </div>
-      <div class="context-stat-meta">
-        <dt>推理 tokens</dt><dd x-text="formatTokens(contextCard?.status?.context_usage?.reasoning_tokens)"></dd>
-      </div>
-    </dl>
-  </div>
+    </template>
+  </dl>
 
   <div class="context-settings">
     <div class="context-settings-head">
@@ -956,10 +921,51 @@
           ? Number((used / limit * 100).toFixed(1)) : null;
       },
 
+      contextTokenCount(value) {
+        return Number.isFinite(value) && value >= 0 ? value : null;
+      },
+
       contextCacheHitRate(card) {
         const { input_tokens: input, cached_tokens: cached } = card?.status?.context_usage || {};
-        if (!Number.isFinite(input) || input <= 0 || !Number.isFinite(cached) || cached < 0 || cached > input) return "—";
+        if (!(input > 0) || this.contextTokenCount(input) === null || this.contextTokenCount(cached) === null || cached > input) return "—";
         return new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 }).format(cached / input);
+      },
+
+      contextRemainder(card) {
+        const { input_tokens: input, output_tokens: output } = card?.status?.context_usage || {};
+        return (this.contextUsed(card) ?? 0) - (this.contextTokenCount(input) ?? 0) - (this.contextTokenCount(output) ?? 0);
+      },
+
+      contextRows(card) {
+        const usage = card?.status?.context_usage;
+        const used = this.contextUsed(card);
+        if (!usage || used === null) return [];
+        const input = this.contextTokenCount(usage.input_tokens);
+        const output = this.contextTokenCount(usage.output_tokens);
+        const cached = this.contextTokenCount(usage.cached_tokens);
+        const reasoning = this.contextTokenCount(usage.reasoning_tokens);
+        const hasCache = input !== null && cached !== null && cached <= input;
+        const rows = [];
+        if (hasCache) rows.push({ kind: "cached", label: "已缓存输入", tokens: cached, detail: "缓存命中率 " + this.contextCacheHitRate(card) });
+        rows.push(
+          { kind: "input", label: hasCache ? "未缓存输入" : "输入", tokens: hasCache ? input - cached : input,
+            detail: hasCache ? "输入合计 " + this.formatTokens(input) : "缓存命中率 —" },
+          { kind: "output", label: "输出", tokens: output,
+            detail: "其中推理 " + this.formatTokens(output !== null && reasoning > output ? null : reasoning) },
+        );
+        const remainder = this.contextRemainder(card);
+        if (remainder > 0) rows.push({ kind: "other", label: "未细分用量", tokens: remainder });
+        return rows;
+      },
+
+      contextSlices(card) {
+        const used = this.contextUsed(card);
+        const limit = this.contextLimit(card);
+        if (!(used > 0) || !(limit > 0)) return [];
+        // Above the limit the bar is full, but its segments still show the usage proportions.
+        const capacity = Math.max(used, limit);
+        const rows = this.contextRemainder(card) >= 0 ? this.contextRows(card) : [{ kind: "other", tokens: used }];
+        return rows.filter(row => row.tokens > 0).map(row => ({ kind: row.kind, width: row.tokens / capacity * 100 }));
       },
 
       contextLabel(card) {

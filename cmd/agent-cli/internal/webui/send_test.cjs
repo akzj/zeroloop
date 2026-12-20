@@ -280,6 +280,40 @@ test('context cache hit rate uses input tokens and distinguishes zero from missi
   assert.equal(rate({ input_tokens: 100, cached_tokens: 101 }), '—');
 });
 
+test('context report segments account for each token once and use the effective limit', () => {
+  const ui = app();
+  const card = {
+    context_window_tokens: 10000, compact_window_tokens: 1000,
+    status: { context_usage: { input_tokens: 600, cached_tokens: 200, output_tokens: 200, reasoning_tokens: 40, total_tokens: 800 } },
+  };
+  const rows = ui.contextRows(card);
+  assert.deepEqual(Object.fromEntries(rows.map(r => [r.kind, r.tokens])), { cached: 200, input: 400, output: 200 });
+  assert.equal(rows[0].detail, '缓存命中率 ' + ui.contextCacheHitRate(card));
+  assert.equal(rows[2].detail, '其中推理 ' + ui.formatTokens(40));
+  const widths = () => Object.fromEntries(ui.contextSlices(card).map(s => [s.kind, s.width]));
+  assert.deepEqual(widths(), { cached: 20, input: 40, output: 20 });
+  card.compact_window_tokens = 400;
+  assert.equal(ui.contextLabel(card), '200%');
+  assert.deepEqual(widths(), { cached: 25, input: 50, output: 25 });
+});
+
+test('context report does not invent a split for missing or inconsistent provider usage', () => {
+  const ui = app();
+  const card = { context_window_tokens: 1000, status: {} };
+  const widths = () => Object.fromEntries(ui.contextSlices(card).map(s => [s.kind, s.width]));
+  assert.equal(ui.contextRows(card).length, 0);
+  assert.deepEqual(widths(), {});
+  card.status.context_usage = { input_tokens: 200, cached_tokens: 0, output_tokens: 100, total_tokens: 400 };
+  assert.equal(ui.contextRows(card).find(r => r.kind === 'cached').tokens, 0);
+  assert.deepEqual(widths(), { input: 20, output: 10, other: 10 });
+  card.status.context_usage.cached_tokens = 201;
+  assert.equal(ui.contextRows(card).some(r => r.kind === 'cached'), false);
+  card.status.context_usage.total_tokens = 100;
+  assert.deepEqual(widths(), { other: 10 });
+  delete card.context_window_tokens;
+  assert.deepEqual(widths(), {});
+});
+
 test('image-only messages require a vision agent and preserve the target', async () => {
   const ui = app();
   ui.agents = [{ id: 'vision', supports_images: true }, { id: 'text' }];

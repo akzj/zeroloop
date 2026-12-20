@@ -80,9 +80,15 @@ func (e *engine) claim(ref AgentRef, a *agent) context.Context {
 }
 
 func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
+	first := true
 	for ctx.Err() == nil {
 		if err := e.deliver(ctx, ref, a); err != nil {
 			return fmt.Errorf("deliver output: %w", err)
+		}
+		if first {
+			// A restored agent may already be over its host's threshold.
+			e.updateContext(ctx, ref, a)
+			first = false
 		}
 		input, err := e.prepare(ctx, ref, a)
 		if err != nil {
@@ -106,6 +112,7 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 		if err := e.deliver(ctx, ref, a); err != nil {
 			return fmt.Errorf("deliver output: %w", err)
 		}
+		e.updateContext(ctx, ref, a)
 		if hasWait {
 			parked, err := e.parkIfIdle(ctx, ref, a)
 			if err != nil {
@@ -117,6 +124,34 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 		}
 	}
 	return ctx.Err()
+}
+
+func (e *engine) updateContext(ctx context.Context, ref AgentRef, a *agent) {
+	update := e.options.UpdateContext
+	if update == nil {
+		return
+	}
+	a.mu.Lock()
+	record, err := e.running(ctx, ref)
+	a.mu.Unlock()
+	cp := record.Checkpoint
+	if err != nil || len(cp.Deliveries) != 0 || cp.ContextUsage == nil {
+		return
+	}
+	input := e.modelInput(ref, cp)
+	usage := *cp.ContextUsage
+	update(ctx, input, &usage, func(summary string, from history.Seq) error {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		current, err := e.running(ctx, ref)
+		if err != nil {
+			return err
+		}
+		if current.Revision != record.Revision {
+			return fmt.Errorf("%w: checkpoint changed during context update", ErrConflict)
+		}
+		return e.applyActiveContext(ctx, ref, current, summary, from)
+	})
 }
 
 func (e *engine) prepare(ctx context.Context, ref AgentRef, a *agent) (ModelInput, error) {
@@ -157,13 +192,17 @@ func (e *engine) prepare(ctx context.Context, ref AgentRef, a *agent) (ModelInpu
 	if _, err := e.options.Store.Commit(ctx, ref, record.Revision, next, messages); err != nil {
 		return ModelInput{}, err
 	}
+	return e.modelInput(ref, next), nil
+}
+
+func (e *engine) modelInput(ref AgentRef, cp Checkpoint) ModelInput {
 	return ModelInput{
 		Agent:          ref,
-		History:        modelcontext.Snapshot(e.options.Store, ref, next.HistoryThrough),
-		ModelState:     next.ModelState,
-		ContextSummary: next.ContextSummary,
-		ContextFrom:    next.ContextFrom,
-	}, nil
+		History:        modelcontext.Snapshot(e.options.Store, ref, cp.HistoryThrough),
+		ModelState:     cp.ModelState,
+		ContextSummary: cp.ContextSummary,
+		ContextFrom:    cp.ContextFrom,
+	}
 }
 
 func (e *engine) accept(ctx context.Context, ref AgentRef, a *agent, output ModelOutput) (bool, error) {
@@ -192,7 +231,7 @@ func (e *engine) accept(ctx context.Context, ref AgentRef, a *agent, output Mode
 	}
 	hasWait := endsWithWait(output.Messages)
 	// Stay Running while deliveries are outstanding so handlers can run.
-	if hasWait && len(next.Deliveries) == 0 {
+	if hasWait && len(next.Deliveries) == 0 && e.options.UpdateContext == nil {
 		events, err := e.options.Mailbox.ReadAfter(ctx, ref, next.ConsumedThrough)
 		if err != nil {
 			return false, err

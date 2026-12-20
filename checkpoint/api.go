@@ -42,15 +42,15 @@ type ModelExchange struct {
 }
 
 type Checkpoint struct {
-	State           State               `json:"state"`
-	ResumeRequested bool                `json:"resume_requested,omitempty"`
-	Failure         string              `json:"failure,omitempty"`
-	HistoryThrough  history.Seq         `json:"history_through,omitempty"`
-	ConsumedThrough protocol.EventSeq   `json:"consumed_through,omitempty"`
+	State           State             `json:"state"`
+	ResumeRequested bool              `json:"resume_requested,omitempty"`
+	Failure         string            `json:"failure,omitempty"`
+	HistoryThrough  history.Seq       `json:"history_through,omitempty"`
+	ConsumedThrough protocol.EventSeq `json:"consumed_through,omitempty"`
 	// ContextSummary is host-supplied working memory that replaces history
 	// before ContextFrom. Empty with ContextFrom zero means use full history.
-	ContextSummary string      `json:"context_summary,omitempty"`
-	ContextFrom    history.Seq `json:"context_from,omitempty"`
+	ContextSummary string              `json:"context_summary,omitempty"`
+	ContextFrom    history.Seq         `json:"context_from,omitempty"`
 	ModelState     json.RawMessage     `json:"model_state,omitempty"`
 	ContextUsage   *modelcontext.Usage `json:"context_usage,omitempty"`
 	// LastExchange is the most recent provider payload pair. It is overwritten
@@ -65,6 +65,12 @@ type Checkpoint struct {
 type AgentRecord struct {
 	Revision   protocol.Revision `json:"revision"`
 	Checkpoint Checkpoint        `json:"checkpoint"`
+}
+
+// StatusReader is an optional Store fast path. It returns caller-owned
+// checkpoint status (without Pending) and the checkpoint's consumed cursor.
+type StatusReader interface {
+	ReadCheckpointStatus(context.Context, protocol.AgentRef) (Status, protocol.EventSeq, error)
 }
 
 // Store returns caller-owned records. Commit atomically saves a checkpoint

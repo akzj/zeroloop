@@ -241,14 +241,22 @@ func ChooseBoundary(entries []history.Entry, positioned []PositionedBlock, keepR
 		// No user turns — keep a trailing slice of half the entries (min 1).
 		boundary = len(entries) / 2
 	}
-	boundary = TurnStart(entries, boundary)
-	for _, p := range positioned {
-		if p.Start < boundary && p.End >= boundary {
-			boundary = TurnStart(entries, p.Start)
-		}
-	}
+	boundary = safeBoundary(TurnStart(entries, boundary), positioned, func(i int) int { return TurnStart(entries, i) })
 	if boundary <= 0 {
 		return 0, ErrNothingToCompact
 	}
 	return boundary, nil
+}
+
+// Walk backwards so moving a cut left cannot miss another overlapping block.
+// An unresolved tool call must remain visible for its eventual result.
+func safeBoundary(boundary int, positioned []PositionedBlock, align func(int) int) int {
+	for i := len(positioned) - 1; i >= 0; i-- {
+		p := positioned[i]
+		unresolved := p.Block.Kind == string(protocol.ToolCall) && p.Block.CallID != "" && len(p.Block.ToolResults) == 0
+		if p.Start < boundary && (p.End >= boundary || unresolved) {
+			boundary = align(p.Start)
+		}
+	}
+	return boundary
 }

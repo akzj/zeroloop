@@ -15,15 +15,19 @@ import (
 
 // CompactResult is returned to CLI/WebUI after a successful compact.
 type CompactResult struct {
-	Summary     string      `json:"summary"`
-	ContextFrom history.Seq `json:"context_from"`
-	Intent      string      `json:"intent,omitempty"`
-	DumpDir     string      `json:"dump_dir,omitempty"`
+	Summary     string          `json:"summary"`
+	ContextFrom history.Seq     `json:"context_from"`
+	Intent      string          `json:"intent,omitempty"`
+	DumpDir     string          `json:"dump_dir,omitempty"`
 	Details     compact.Details `json:"details"`
 }
 
 // Compact runs the host Compactor (IGC) and applies the result to the engine.
-func (a *App) Compact(ctx context.Context, ref zeroloop.AgentRef) (CompactResult, error) {
+func (a *App) Compact(ctx context.Context, ref zeroloop.AgentRef) (out CompactResult, err error) {
+	if !a.beginManualCompact(ref) {
+		return CompactResult{}, errCompacting
+	}
+	defer func() { a.endCompact(ref, false, out, err) }()
 	status, err := a.Engine.Status(ctx, ref)
 	if err != nil {
 		return CompactResult{}, err
@@ -47,8 +51,18 @@ func (a *App) Compact(ctx context.Context, ref zeroloop.AgentRef) (CompactResult
 		return CompactResult{}, fmt.Errorf("no history to compact")
 	}
 
-	hist := modelcontext.Snapshot(a.Store, ref, cp.HistoryThrough)
-	entries, err := modelcontext.ReadActive(ctx, hist, cp.ContextFrom)
+	input := zeroloop.ModelInput{
+		Agent: ref, History: modelcontext.Snapshot(a.Store, ref, cp.HistoryThrough),
+		ContextFrom: cp.ContextFrom, ContextSummary: cp.ContextSummary,
+	}
+	return a.compactContext(ctx, input, 0, func(summary string, from history.Seq) error {
+		return a.Engine.ApplyActiveContext(ctx, ref, summary, from)
+	})
+}
+
+func (a *App) compactContext(ctx context.Context, input zeroloop.ModelInput, keepEntries int, apply func(string, history.Seq) error) (CompactResult, error) {
+	ref := input.Agent
+	entries, err := modelcontext.ReadActive(ctx, input.History, input.ContextFrom)
 	if err != nil {
 		return CompactResult{}, err
 	}
@@ -70,16 +84,20 @@ func (a *App) Compact(ctx context.Context, ref zeroloop.AgentRef) (CompactResult
 
 	positioned := compact.BuildMessageBlocks(entries)
 	before := compact.Snapshot{
-		At: time.Now().UTC(), PreviousSummary: cp.ContextSummary,
-		ContextFrom: cp.ContextFrom, Entries: entries, Blocks: positioned,
+		At: time.Now().UTC(), PreviousSummary: input.ContextSummary,
+		ContextFrom: input.ContextFrom, Entries: entries, Blocks: positioned,
 	}
 
 	result, err := compact.NewIGC().Compact(ctx, compact.Input{
-		PreviousSummary: cp.ContextSummary,
-		Entries:         entries,
-		Completer:       completer,
-		KeepRecentTurns: 2,
+		PreviousSummary:   input.ContextSummary,
+		Entries:           entries,
+		Completer:         completer,
+		KeepRecentTurns:   2,
+		KeepRecentEntries: keepEntries,
 	})
+	if err == nil {
+		err = apply(result.Summary, result.ContextFrom)
+	}
 	if err != nil {
 		if dumpDir != "" {
 			afterFail := compact.Snapshot{At: time.Now().UTC(), Intent: result.Intent}
@@ -93,13 +111,9 @@ func (a *App) Compact(ctx context.Context, ref zeroloop.AgentRef) (CompactResult
 		return CompactResult{}, err
 	}
 
-	if err := a.Engine.ApplyActiveContext(ctx, ref, result.Summary, result.ContextFrom); err != nil {
-		return CompactResult{}, err
-	}
-
 	afterEntries := filterFrom(entries, result.ContextFrom)
 	after := compact.Snapshot{
-		At: time.Now().UTC(), PreviousSummary: cp.ContextSummary,
+		At: time.Now().UTC(), PreviousSummary: input.ContextSummary,
 		Summary: result.Summary, ContextFrom: result.ContextFrom,
 		Entries: afterEntries, Blocks: compact.BuildMessageBlocks(afterEntries),
 		Intent: result.Intent, Details: &result.Details,
@@ -110,15 +124,10 @@ func (a *App) Compact(ctx context.Context, ref zeroloop.AgentRef) (CompactResult
 		}
 	}
 
-	out := CompactResult{
+	return CompactResult{
 		Summary: result.Summary, ContextFrom: result.ContextFrom,
 		Intent: result.Intent, DumpDir: dumpDir, Details: result.Details,
-	}
-	a.Bus.Publish("compact.done", map[string]any{
-		"agent": ref.AgentID, "context_from": result.ContextFrom,
-		"dump_dir": dumpDir, "dropped": result.Details.DroppedCount,
-	})
-	return out, nil
+	}, nil
 }
 
 func filterFrom(entries []history.Entry, from history.Seq) []history.Entry {

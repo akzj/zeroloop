@@ -262,6 +262,19 @@ func (s *Server) handle(ctx context.Context, action string, payload json.RawMess
 			return nil, err
 		}
 		return result, nil
+	case "compact_window":
+		var p struct {
+			AgentID string `json:"agent_id"`
+			Window  *int64 `json:"window_tokens"`
+		}
+		if err := decodeParams(payload, &p); err != nil || p.AgentID == "" || p.Window == nil {
+			return nil, fmt.Errorf("compact_window requires agent_id and window_tokens")
+		}
+		ref := protocol.AgentRef{WorkspaceID: s.App.Workspace, AgentID: protocol.AgentID(p.AgentID)}
+		if err := s.App.SetCompactWindow(ref, *p.Window); err != nil {
+			return nil, err
+		}
+		return s.App.AgentCards(ctx), nil
 	case "start", "resume":
 		ref := s.App.Active()
 		if err := s.App.Engine.Resume(ctx, ref); err != nil {

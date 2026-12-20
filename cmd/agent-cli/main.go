@@ -215,8 +215,15 @@ func handleCommand(ctx context.Context, app *apphost.App, text string) error {
 			if llm.Default {
 				mark = "*"
 			}
-			fmt.Fprintf(app.Log, "%s%s\t%s\t%s\t%s\t%s\t%s\n",
-				llm.ID, mark, llm.Provider, llm.Model, llm.BaseURL, llm.APIKeyEnv, key)
+			effort := ""
+			if llm.ReasoningEffort != "" {
+				effort = "\treasoning_effort=" + llm.ReasoningEffort
+			}
+			if llm.ReasoningEfforts != nil {
+				effort += "\treasoning_efforts=[" + strings.Join(llm.ReasoningEfforts, ",") + "]"
+			}
+			fmt.Fprintf(app.Log, "%s%s\t%s\t%s\t%s\t%s\t%s%s\n",
+				llm.ID, mark, llm.Provider, llm.Model, llm.BaseURL, llm.APIKeyEnv, key, effort)
 		}
 		return nil
 	case cmd == "/agents":

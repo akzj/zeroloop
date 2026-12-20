@@ -65,6 +65,7 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 	}
 	params := openai.ChatCompletionNewParams{
 		Model:             m.options.Model,
+		ReasoningEffort:   m.options.ReasoningEffort,
 		Messages:          append([]openai.ChatCompletionMessageParamUnion{openai.SystemMessage(instructions)}, messages...),
 		Tools:             m.tools,
 		ParallelToolCalls: openai.Bool(false),

@@ -174,7 +174,7 @@ Handler 返回成功表示已接受交付。工具请求由 Handler 交给外部
 
 Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、历史尾序号、已消费的邮箱序号、**模型面向的 active context**（`ContextSummary` + `ContextFrom`）、模型适配器续接状态、最近一次模型请求/响应调试快照（`last_exchange`）、工具调用与结果的关联索引，以及已经提交但尚未确认的交付。会话历史独立按序追加，历史序号从 1 开始，不等于邮箱序号；完整 transcript 可仍由宿主侧存储保留，引擎正确性依赖 checkpoint + active context，而不是“永远完整的历史文件”。AgentRecord 返回 checkpoint 和当前版本。Commit 比较期望版本，版本相符时，原子地追加新历史、更新 checkpoint、清理已消费的邮箱项并递增版本。交付 ID 基于稳定的历史序号。邮箱追加独立分配序号，不推进 checkpoint 版本。Resume 把状态提交为 `waiting` 并记录恢复请求，worker 取得执行权时提交 `running` 并清除恢复请求。即使进程在两次提交之间退出，空邮箱的显式 Resume 也能恢复。`last_exchange` 在每次模型调用后覆盖写入（请求失败时仍尽量保留已发出的请求体），仅供调试，不参与恢复。
 
-宿主可通过 `ApplyActiveContext` 在 agent 空闲（`waiting`、无未确认交付）时写入 summary 与 keep-from 游标，并清空 `ModelState`，避免适配器续接到已压缩掉的前缀。**压缩算法不在 Engine 内**：可选包 `compact/` 提供 `Compactor` 回调与 IGC 二阶段方案，由宿主注入并调用后再 `ApplyActiveContext`。
+宿主可通过 `ApplyActiveContext` 在 agent 空闲（`waiting`、无未确认交付）时写入 summary 与 keep-from 游标，也可通过可选的 `Options.UpdateContext` 在模型调用边界更新。在执行回调时不持有 agent 锁；提交时校验 checkpoint 版本和运行状态，再清空 `ModelState`，避免适配器续接到已压缩掉的前缀。**触发策略和压缩算法不在 Engine 内**：`compact/` 提供可选 `Compactor` 接口与 IGC 二阶段方案，宿主自行选择并调用。
 
 - **邮箱追加** 由 Mailbox 原子分配序号。读取不移除事件。Checkpoint 提交时把会话消息和新消费位置一起保存，只有这次提交成功，已消费的事件才可从待处理队列清理。提交期间到达的新消息继续保留。
 - **模型调用前** 提交本次请求将使用的完整逻辑输入。存储失败时不请求模型，已经收到的事件还可从邮箱或最后提交的 checkpoint 取回。
@@ -188,6 +188,7 @@ Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、�
 
 - 一个数据文件保存所有 workspace 和 agent。每个 agent 分别记录 checkpoint、history、pending 消息、最近的邮箱序号和重投去重所需的信息。文件包含格式版本。打开 v1 文件时会将旧 `checkpoint.messages` 迁移到独立的 `history` 字段并原子写为 v2，保留原先的交付 ID 和续接游标。虽然逻辑上已拆分，JSON 后端仍会读写整个文件。
 - 后端串行化每次读改写。更新时在同目录生成临时文件，写入并同步，原子重命名替换正式文件，再同步目录后确认成功。重启读取正式文件。已有文件损坏或版本不支持时返回启动错误，保留原文件。
+- WebUI 和 CLI 的状态轮询读取轻量元数据索引，不反复解析完整历史或模型请求快照。成功持久化后刷新索引；检测到文件被替换或改写时重新加载。完整记录的读写仍以 JSON 文件为准。
 - 邮箱和 checkpoint 使用同一个后端实例。后端可以在 checkpoint 的同一次提交中清除已消费的 pending 项，并保留重投去重信息。持久化的会话、消费位置和邮箱状态一致。
 - 启动依次枚举 agent、加载状态、按消费位置检查 pending，并重建唤醒通知。停止中的 agent 保留消息，保持停止。已经持久化但尚未发出通知的消息可以重新调度。
 - 首版一个数据文件由一个 Engine 进程独占写入。全文件写入适合首版规模，后续可以替换存储实现。
@@ -260,6 +261,7 @@ llms:
   - id: gpt
     provider: responses
     model: gpt-6-astra
+    # reasoning_effort: high   # 不填则使用模型默认值
     base_url: https://api.openai.com/v1
     api_key_env: OPENAI_API_KEY
     remote_store_responses: false
@@ -273,6 +275,8 @@ llms:
 
 仍兼容旧写法：`provider` + `responses` / `chat`；未配置 `llms` 时分别暴露为 id `responses` 与 `chat`。
 
+`reasoning_effort` 是实际使用的档位，`reasoning_efforts` 是该模型和端点声明支持的档位，例如 `[low, medium, high, xhigh, max]`。两者可写在每个 `llms` 项中，也可写在旧式 `responses` / `chat` 段。填了列表时，所选档位必须在列表中；空列表表示不提供显式档位，省略列表则不额外限制。可识别的值为 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`（Extra High）及 `max`，但并非每个端点都支持全部值。请求只发送所选档位，未选择则使用供应商默认值。两阶段 IGC 压缩仍使用自己的请求参数。
+
 部分 Responses 网关会把异步 Bash 调用返回为普通工具调用。配置 `background_receipts = true` 时，CLI 会在需要时先发送任务接收回执，再把实际结果作为关联事件送回模型。原生异步调用继续使用原始 call ID 回传。Chat 适配器对声明为 async 的工具在结果未到时同样回放 pending 收据。
 
 交互模式一行一条消息。每条消息处理到当前 agent 进入等待且后台 job 已结束，再读取下一条。提示符为 `<agent_id>`。控制指令以 `/` 开头（未知 `/…` 报错，不会当作用户消息）；常用命令：
@@ -282,13 +286,28 @@ llms:
 - `/agents` / `/use <agent_id>` 查看或切换 agent
 - `/status`、`/jobs` / `/job`、`/stop`、`/start` / `/resume`、`/quit`、`/help`
 
+收到需要执行操作的请求时，agent 先用 `send_to(to="user")` 简述第一步，再调用工作工具。长任务在阶段完成、遇到阻塞或调整方向时简洁更新；结束时说明结果和验证情况。只需直接回答的问题不用先发进度。
+
 agent 与 LLM 绑定保存在工作目录 `.zeroloop/session.json`。Ctrl+C 结束 CLI，取消等待中的模型请求和 Bash 命令。使用同一 `-state` 文件重启可继续会话。
 
 Bash 以当前用户权限运行，`-dir` 设置工作目录。命令默认限时 30 秒，stdout、stderr 分别截取到 64 KiB。`run_bash` 默认最多同步等待 3 秒（`-bash-sync-wait`）：快命令直接出结果，慢命令才走 job_id。CLI 只把常用运行环境变量传给 Bash，API key 不会作为环境变量继承。
 
 ### Web UI 上下文用量
 
-在所用的 `llms` 项（或旧式 `responses` / `chat` 配置段）中设置 `context_window_tokens` 为模型实际窗口大小。Web UI 的 Agents 列表为每个 agent 显示状态色和上下文环形指示器，指示器显示最近一次成功提交的模型调用的 `total_tokens / context_window_tokens`，悬浮可看输入、输出、缓存及推理 token，以及最近一次调用的缓存命中率（缓存命中 token ÷ 输入 token；缺少数据或输入为零时不计算）。未配置窗口时只显示已知用量，供应商未返回用量时显示未知。缓存和推理用量分别属于输入和输出，不叠加到总量。它不是实时 tokenizer 估算，不包含尚未提交的新输入，也不触发压缩。
+在所用的 `llms` 项（或旧式 `responses` / `chat` 配置段）中设置 `context_window_tokens` 为模型实际窗口大小。Web UI 的 Agents 列表为每个 agent 显示状态色和上下文环形指示器，指示器显示最近一次成功提交的模型调用用量除以有效上下文上限。开启自动压缩时，上限就是选定的压缩档位；关闭时才使用已配置的 `context_window_tokens`。Context 详情只列一个上限，并显示输入、输出、缓存及推理 token，以及最近一次调用的缓存命中率。没有可用的上限时只显示用量。缓存和推理用量分别属于输入和输出，不叠加到总量。用量不是实时 tokenizer 估算，不包含尚未提交的新输入；压缩成功后等待下一次模型调用重新测量。
+
+### 自动压缩
+
+在同一 LLM 配置项中，可以单独配置软档位，例如：
+
+```yaml
+    compact_window_tokens: 1000000
+    compact_windows: [200000, 350000, 512000, 1000000]
+```
+
+`compact_window_tokens` 是默认档位，省略或设为 `0` 则默认关闭；`compact_windows` 是 Web UI 上下文详情中可选的档位。Web UI 的选择按 agent 保存在 `.zeroloop/session.json`，对同一会话的 CLI 同样生效。用量达到或超过所选档位即触发，没有额外百分比阈值。例如模型支持 1M、Agent 选 200K 时，100K 用量显示为 50%，达到 200K 即自动压缩。档位只约束宿主的压缩策略，不改变供应商的实际窗口、不限制保存消息，也不会截断历史。
+
+agent-cli 通过可选的模型边界回调检查已提交的供应商用量，达到阈值就复用两阶段 IGC。工具循环中也可以压缩，保留最近的消息、完整工具调用/结果跨度及尚未返回的调用。成功后只更新活动上下文并重置模型续接状态，完整 transcript 和压缩调试 JSON 仍保留；失败时沿用原上下文。Web UI 压缩期间显示 `compacting` 并锁定对应 agent 的输入框。供应商未报告用量时不触发自动压缩，仍可使用 `/compact`。这是对成功提交的用量做检查，不预估下一次请求；如果新输入直接撞上供应商硬上限，当前没有压缩后自动重试。
 
 ### 图片输入
 

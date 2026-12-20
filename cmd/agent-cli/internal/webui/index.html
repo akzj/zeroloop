@@ -42,6 +42,75 @@
   .msg-sys  { font-family: ui-monospace, monospace; font-size: .75rem; color: #8b93a7; }
   .msg-err  { font-family: ui-monospace, monospace; font-size: .75rem; color: #ff6b6b; }
 
+  /* Agent context popover */
+  .context-panel {
+    position: fixed; z-index: 50; box-sizing: border-box;
+    width: min(19.5rem, calc(100% - 16px)); max-height: calc(100dvh - 16px);
+    padding: .875rem; overflow: auto; overscroll-behavior: contain;
+    color: #e8eef8; background: #161b24;
+    border: 1px solid #39465b; border-radius: 14px;
+    box-shadow: 0 16px 38px #05070db3, 0 2px 8px #05070d80;
+    font-size: .75rem; line-height: 1.45;
+  }
+  .context-panel[x-cloak], .context-panel[hidden], .context-panel [hidden] { display: none; }
+  .context-panel:focus { outline: none; }
+  .context-head { display: flex; align-items: center; gap: .625rem; }
+  .context-icon {
+    flex: none; display: grid; place-items: center; width: 2rem; height: 2rem;
+    color: #adcaff; background: #253452; border-radius: 9px;
+  }
+  .context-heading { flex: 1; min-width: 0; }
+  .context-heading h2 { margin: 0; font-size: .875rem; font-weight: 650; }
+  .context-model, .context-agent { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .context-model { color: #a2aec2; margin-top: .125rem; font-size: .6875rem; }
+  .context-agent {
+    max-width: 5rem; padding: .125rem .4rem; color: #c0cada; background: #242d3c;
+    border-radius: 5px; font: .6875rem/1.55 ui-monospace, monospace;
+  }
+  .context-close {
+    flex: none; width: 1.625rem; height: 1.625rem; display: grid; place-items: center;
+    border: 0; border-radius: 6px; color: #a2aec2; background: transparent;
+  }
+  .context-close:hover { color: #e8eef8; background: #2a3445; }
+  .context-panel button:focus-visible { outline: 2px solid #9ac2ff; outline-offset: 2px; }
+  .context-usage {
+    margin-top: .75rem; padding: .625rem .75rem .6875rem; border: 1px solid #303c51;
+    border-radius: 10px; background: linear-gradient(125deg, #202d42, #192131 85%);
+    font-variant-numeric: tabular-nums;
+  }
+  .context-usage-label { color: #bdc9dc; font-size: .6875rem; }
+  .context-usage-line { display: flex; align-items: baseline; flex-wrap: wrap; gap: .15rem .35rem; }
+  .context-used { font-size: 1.375rem; font-weight: 650; letter-spacing: -.035em; }
+  .context-limit { color: #b2bed1; font-size: .6875rem; }
+  .context-percent {
+    margin-left: auto; padding: .075rem .375rem; border-radius: 5px;
+    background: #0c132480; color: var(--context-accent); font-weight: 650;
+  }
+  .context-meter { height: 5px; margin-top: .375rem; overflow: hidden; border-radius: 999px; background: #354259; }
+  .context-meter span { display: block; height: 100%; border-radius: inherit; background: var(--context-accent); }
+  .context-breakdown { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; margin-top: .5rem; }
+  .context-stat { margin: 0; padding: .5rem .625rem; background: #1b222e; border: 1px solid #2c3647; border-radius: 8px; }
+  .context-stat dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .context-stat-title { color: #adb9cc; font-size: .6875rem; }
+  .context-stat-value { color: #eef3fb; font-size: .875rem; font-weight: 650; overflow-wrap: anywhere; }
+  .context-stat-meta { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 .25rem; color: #adb9cc; font-size: .6875rem; }
+  .context-stat-meta dd { color: #c9d3e3; }
+  .context-stat-meta .context-hit { color: #8cdbc1; }
+  .context-settings { margin-top: .75rem; padding-top: .625rem; border-top: 1px solid #2d3748; }
+  .context-settings-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .125rem .5rem; }
+  .context-settings-head h3 { margin: 0; font-size: .75rem; font-weight: 650; }
+  .context-auto-state { color: #a2aec2; font-size: .6875rem; }
+  .context-auto-state[data-enabled="true"] { color: #a5c5f7; }
+  .context-tiers { display: flex; flex-wrap: wrap; gap: .25rem; margin-top: .375rem; }
+  .context-tier {
+    flex: 1 0 auto; padding: .225rem .45rem; border: 1px solid #313d50; border-radius: 6px;
+    background: #1b222e; color: #c7d1e1; font-size: .6875rem; font-variant-numeric: tabular-nums;
+  }
+  .context-tier:hover:not(:disabled) { background: #26334a; border-color: #526787; }
+  .context-tier[aria-pressed="true"] { background: #2a3d5f; border-color: #6994d7; color: #e0ecff; font-weight: 650; }
+  .context-tier:disabled { opacity: .6; cursor: not-allowed; }
+  .context-note { margin: .5rem 0 0; color: #a2aec2; font-size: .6875rem; }
+
   /* Cursor-like compacting status in the chat stream */
   .compact-status {
     font-size: .875rem;
@@ -107,8 +176,8 @@
               <span class="block truncate text-[#8b93a7] mt-1 text-[10px]" x-text="agentState(a) + ' · ' + a.llm_id"></span>
             </button>
             <button type="button" @mouseenter="showAgentContext(a, $el)" @mouseleave="scheduleContextClose()"
-                    @focus="showAgentContext(a, $el)" @blur="scheduleContextClose()"
-                    @click="showAgentContext(a, $el)" @keydown.escape.stop="closeAgentContext()"
+                    @focus="if (!restoringContextFocus) showAgentContext(a, $el)" @blur="scheduleContextClose()"
+                    @click="showAgentContext(a, $el, $event.detail === 0)" @keydown.escape.stop="closeAgentContext()"
                     :aria-label="a.id + ' 上下文详情'" :aria-expanded="contextPopup?.id === a.id" aria-controls="agent-context-details"
                     class="shrink-0 flex items-center gap-1 px-1 py-1 rounded hover:bg-[#243044] text-[10px] text-[#8b93a7]">
               <span aria-hidden="true" class="grid h-3.5 w-3.5 place-items-center rounded-full" :style="contextRingStyle(a)">
@@ -145,7 +214,7 @@
   <!-- Chat -->
   <section aria-label="Chat" class="order-1 lg:order-none flex flex-col min-h-0 min-w-0">
     <div id="messages" class="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-2" x-ref="messages">
-      <template x-if="!msgs.length">
+      <template x-if="!msgs.length && !compacting">
         <div class="h-full flex flex-col items-center justify-center text-center text-[#8b93a7] px-6">
           <strong class="text-[#e8eaef] text-base block mb-1">Chat with the active agent</strong>
           <div class="text-xs">Type a message below. Commands start with <code class="text-[#6ea8fe]">/</code>.</div>
@@ -276,23 +345,82 @@
 </div>
 
 <!-- Fixed outside the scrolling Agent list. -->
-<section id="agent-context-details" x-show="contextCard" x-cloak aria-label="上下文详情"
-         class="fixed z-50 w-64 max-w-[calc(100vw-1rem)] max-h-[calc(100dvh-1rem)] overflow-auto rounded-lg border border-[#3d5f99] bg-[#161a22] p-3 shadow-2xl text-xs select-text"
-         :style="contextPopup?.style" @mouseenter="keepContextOpen()" @mouseleave="scheduleContextClose()"
+<section id="agent-context-details" x-ref="contextDetails" :hidden="!contextCard" x-cloak
+         class="context-panel" aria-labelledby="agent-context-title" tabindex="-1"
+         :style="contextPopup?.style" @resize.window="positionContextPopup()"
+         @mouseenter="keepContextOpen()" @mouseleave="scheduleContextClose()"
          @focusin="keepContextOpen()" @focusout="if (!$el.contains($event.relatedTarget)) scheduleContextClose()"
-         @keydown.escape.stop="closeAgentContext()">
-  <div class="flex justify-between gap-2 mb-2"><b>上下文窗口</b><span class="text-[#8b93a7]" x-text="contextCard?.id"></span></div>
-  <div class="break-words text-[#8b93a7] mb-2" x-text="contextCard?.status?.context_usage?.model || contextCard?.llm_id"></div>
-  <dl class="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1.5">
-    <dt>总用量</dt><dd x-text="formatTokens(contextCard?.status?.context_usage?.total_tokens)"></dd>
-    <dt>窗口上限</dt><dd x-text="contextCard?.context_window_tokens > 0 ? formatTokens(contextCard.context_window_tokens) : '未配置'"></dd>
-    <dt>输入 tokens</dt><dd x-text="formatTokens(contextCard?.status?.context_usage?.input_tokens)"></dd>
-    <dt>输出 tokens</dt><dd x-text="formatTokens(contextCard?.status?.context_usage?.output_tokens)"></dd>
-    <dt>缓存命中率</dt><dd x-text="contextCacheHitRate(contextCard)"></dd>
-    <dt>缓存命中 tokens（输入）</dt><dd x-text="formatTokens(contextCard?.status?.context_usage?.cached_tokens)"></dd>
-    <dt>推理 tokens（输出）</dt><dd x-text="formatTokens(contextCard?.status?.context_usage?.reasoning_tokens)"></dd>
-  </dl>
-  <p class="mt-2 text-[11px] text-[#8b93a7]" x-text="contextCard?.status?.context_usage ? '最近一次成功提交的模型调用；不含后续消息。' : '暂无供应商返回的 token 用量。'"></p>
+         @keydown.escape.stop="closeAgentContext(true)">
+  <div class="context-head">
+    <span class="context-icon" aria-hidden="true">
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">
+        <path d="m12 3 9 5-9 5-9-5 9-5Z M3 12l9 5 9-5 M3 16l9 5 9-5"/>
+      </svg>
+    </span>
+    <div class="context-heading">
+      <h2 id="agent-context-title">上下文窗口</h2>
+      <div class="context-model" :title="contextModel(contextCard)" x-text="contextModel(contextCard)"></div>
+    </div>
+    <span class="context-agent" :title="contextCard?.id" x-text="contextCard?.id"></span>
+    <button type="button" class="context-close" @click="closeAgentContext(true)" aria-label="关闭上下文详情">
+      <svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+        <path d="m4 4 8 8m0-8-8 8"/>
+      </svg>
+    </button>
+  </div>
+
+  <div class="context-usage" :style="{ '--context-accent': contextAccent(contextCard) }">
+    <div class="context-usage-label">上下文用量</div>
+    <div class="context-usage-line">
+      <strong class="context-used" x-text="formatTokens(contextUsed(contextCard))"></strong>
+      <span class="context-limit" x-text="contextLimit(contextCard) > 0 ? '/ ' + formatTokens(contextLimit(contextCard)) + ' tokens' : 'tokens · 上限未配置'"></span>
+      <span class="context-percent" :hidden="contextPercent(contextCard) === null" x-text="contextLabel(contextCard)"></span>
+    </div>
+    <div class="context-meter" aria-hidden="true" :hidden="contextPercent(contextCard) === null">
+      <span :style="{ width: Math.min(100, contextPercent(contextCard) ?? 0) + '%' }"></span>
+    </div>
+  </div>
+
+  <div class="context-breakdown">
+    <dl class="context-stat">
+      <div>
+        <dt class="context-stat-title">输入 tokens</dt>
+        <dd class="context-stat-value" x-text="formatTokens(contextCard?.status?.context_usage?.input_tokens)"></dd>
+      </div>
+      <div class="context-stat-meta">
+        <dt>缓存命中</dt><dd x-text="formatTokens(contextCard?.status?.context_usage?.cached_tokens)"></dd>
+      </div>
+      <div class="context-stat-meta">
+        <dt>命中率</dt><dd class="context-hit" x-text="contextCacheHitRate(contextCard)"></dd>
+      </div>
+    </dl>
+    <dl class="context-stat">
+      <div>
+        <dt class="context-stat-title">输出 tokens</dt>
+        <dd class="context-stat-value" x-text="formatTokens(contextCard?.status?.context_usage?.output_tokens)"></dd>
+      </div>
+      <div class="context-stat-meta">
+        <dt>推理 tokens</dt><dd x-text="formatTokens(contextCard?.status?.context_usage?.reasoning_tokens)"></dd>
+      </div>
+    </dl>
+  </div>
+
+  <div class="context-settings">
+    <div class="context-settings-head">
+      <h3>自动压缩</h3>
+      <span class="context-auto-state" :data-enabled="String(contextCard?.compact_window_tokens > 0)"
+            x-text="contextCard?.compact_window_tokens > 0 ? '达到上限时触发' : '已关闭'"></span>
+    </div>
+    <div class="context-tiers" role="group" aria-label="自动压缩档位" :hidden="!contextCard?.compact_windows?.length">
+      <template x-for="tier in [0, ...(contextCard?.compact_windows || [])]" :key="tier">
+        <button type="button" class="context-tier"
+                :aria-pressed="tier === (contextCard?.compact_window_tokens || 0)"
+                :disabled="savingCompactWindow || isAgentCompacting(contextCard?.id)"
+                @click="setCompactWindow(contextCard.id, tier)" x-text="compactTierLabel(tier)"></button>
+      </template>
+    </div>
+  </div>
+  <p class="context-note" x-text="contextUsed(contextCard) !== null ? '用量来自最近一次成功调用，不含后续消息。' : '暂无供应商返回的用量。'"></p>
 </section>
 
 <!-- Kept outside the scrolling sidebar so the detail panel is not clipped. -->
@@ -599,6 +727,7 @@
       stateColor: "#8b93a7",
       pendingN: 0,
       contextPopup: null,
+      restoringContextFocus: false,
       contextCloseTimer: null,
       failure: "",
 
@@ -621,7 +750,9 @@
       // 输入 / 斜杠
       input: "",
       sending: false,
-      compacting: false,
+      manualCompactAgent: null,
+      compactingAgents: {},
+      savingCompactWindow: false,
       imageDraft: null,
       loadingImage: false,
       composing: false,
@@ -658,6 +789,12 @@
         { cmd: "/clear", desc: "Clear on-screen chat (not disk)" },
       ],
 
+      isAgentCompacting(id) {
+        return this.manualCompactAgent === id || this.compactingAgents[id] === true;
+      },
+      get compacting() {
+        return this.isAgentCompacting(this.agent);
+      },
       get displayState() {
         return this.compacting ? "compacting" : this.state;
       },
@@ -753,7 +890,7 @@
           this.applySession(snap.session);
         }
         if (snap.status) this.applyStatus(snap.status, snap.session);
-        if (Array.isArray(snap.agents)) this.agents = snap.agents;
+        if (Array.isArray(snap.agents)) this.applyAgents(snap.agents);
         if (Array.isArray(snap.llms)) this.llms = snap.llms;
         if (Array.isArray(snap.jobs)) this.jobs = snap.jobs;
         if (agentChanged || (opts && opts.force)) {
@@ -767,16 +904,56 @@
       },
 
       agentState(card) {
+        if (this.isAgentCompacting(card.id)) return "compacting";
         return card.status?.Failure ? "failed" : card.status?.State || "unknown";
       },
 
       agentStateColor(card) {
-        return { running: "#3dd68c", waiting: "#e8c56a", stopped: "#8b93a7", failed: "#ff6b6b" }[this.agentState(card)] || "#4a5366";
+        return { running: "#3dd68c", waiting: "#e8c56a", compacting: "#f0b429", stopped: "#8b93a7", failed: "#ff6b6b" }[this.agentState(card)] || "#4a5366";
+      },
+
+      applyAgents(cards) {
+        this.agents = cards;
+        this.compactingAgents = Object.fromEntries(cards.map((card) => [card.id, !!card.compacting]));
+      },
+
+      compactTierLabel(tier) {
+        if (tier === 0) return "关闭";
+        if (tier % 1000000 === 0) return tier / 1000000 + "M";
+        if (tier % 1000 === 0) return tier / 1000 + "K";
+        return this.formatTokens(tier);
+      },
+
+      async setCompactWindow(agent, window) {
+        if (this.savingCompactWindow || this.isAgentCompacting(agent)) return;
+        this.savingCompactWindow = true;
+        try {
+          const cards = await this.request("compact_window", { agent_id: agent, window_tokens: window });
+          if (Array.isArray(cards)) this.applyAgents(cards);
+        } catch (e) {
+          this.toast(String(e.message || e), true);
+        } finally {
+          this.savingCompactWindow = false;
+        }
+      },
+
+      contextUsed(card) {
+        const usage = card?.status?.context_usage;
+        if (!usage) return null;
+        const { total_tokens: total, input_tokens: input, output_tokens: output } = usage;
+        if (Number.isFinite(total) && total > 0) return total;
+        const nonnegative = (n) => Number.isFinite(n) ? Math.max(n, 0) : 0;
+        const sum = nonnegative(input) + nonnegative(output);
+        return sum > 0 || total === 0 || input === 0 || output === 0 ? sum : null;
+      },
+
+      contextLimit(card) {
+        return card?.compact_window_tokens > 0 ? card.compact_window_tokens : card?.context_window_tokens;
       },
 
       contextPercent(card) {
-        const used = card.status?.context_usage?.total_tokens;
-        const limit = card.context_window_tokens;
+        const used = this.contextUsed(card);
+        const limit = this.contextLimit(card);
         return limit > 0 && Number.isFinite(used) && used >= 0
           ? Number((used / limit * 100).toFixed(1)) : null;
       },
@@ -789,25 +966,65 @@
 
       contextLabel(card) {
         const percent = this.contextPercent(card);
-        return percent == null ? this.formatTokens(card.status?.context_usage?.total_tokens) : percent + "%";
+        return percent == null ? this.formatTokens(this.contextUsed(card)) : percent + "%";
+      },
+
+      contextAccent(card) {
+        const percent = this.contextPercent(card);
+        return percent >= 90 ? "#ff888e" : percent >= 75 ? "#f3c177" : "#83b7ff";
       },
 
       contextRingStyle(card) {
         const percent = this.contextPercent(card);
-        const color = percent >= 90 ? "#ff6b6b" : percent >= 75 ? "#e8c56a" : "#6ea8fe";
-        return { background: `conic-gradient(${color} ${Math.min(100, percent ?? 0)}%, #2a3140 0)` };
+        return { background: `conic-gradient(${this.contextAccent(card)} ${Math.min(100, percent ?? 0)}%, #2a3140 0)` };
+      },
+
+      contextModel(card) {
+        return card?.status?.context_usage?.model || card?.llm_id || "—";
       },
 
       get contextCard() {
         return this.agents.find((card) => card.id === this.contextPopup?.id);
       },
 
-      showAgentContext(card, anchor) {
+      showAgentContext(card, anchor, focus = false) {
         this.keepContextOpen();
-        const rect = anchor.getBoundingClientRect();
-        const left = Math.max(8, Math.min(rect.right + 6, window.innerWidth - 264));
-        const top = Math.max(8, Math.min(rect.top, window.innerHeight - 260));
-        this.contextPopup = { id: card.id, style: { left: left + "px", top: top + "px" } };
+        if (this.contextPopup?.anchor !== anchor) {
+          this.contextPopup = { id: card.id, anchor, style: { visibility: "hidden" } };
+        }
+        this.$nextTick(async () => {
+          if (this.contextPopup?.anchor !== anchor) return;
+          this.positionContextPopup();
+          if (!focus) return;
+          // Wait for the new position to remove the initial visibility:hidden.
+          await this.$nextTick();
+          if (this.contextPopup?.anchor === anchor) this.$refs.contextDetails.focus({ preventScroll: true });
+        });
+      },
+
+      positionContextPopup() {
+        const popup = this.contextPopup;
+        const panel = this.$refs.contextDetails;
+        if (!popup || !panel) return;
+        const rect = popup.anchor.getBoundingClientRect();
+        const { width, height } = panel.getBoundingClientRect();
+        const gap = 8;
+        let left = rect.right + gap;
+        let top = rect.top;
+        if (left + width + gap > window.innerWidth) {
+          left = rect.left - gap - width;
+          if (left < gap) {
+            left = rect.left;
+            top = rect.bottom + gap;
+            if (top + height + gap > window.innerHeight && rect.top - height - gap >= gap) {
+              top = rect.top - height - gap;
+            }
+          }
+        }
+        popup.style = {
+          left: Math.max(gap, Math.min(left, window.innerWidth - width - gap)) + "px",
+          top: Math.max(gap, Math.min(top, window.innerHeight - height - gap)) + "px",
+        };
       },
 
       keepContextOpen() {
@@ -817,12 +1034,20 @@
 
       scheduleContextClose() {
         this.keepContextOpen();
-        this.contextCloseTimer = setTimeout(() => this.closeAgentContext(), 300);
+        this.contextCloseTimer = setTimeout(() => {
+          if (!this.$refs.contextDetails?.contains(document.activeElement)) this.closeAgentContext();
+        }, 300);
       },
 
-      closeAgentContext() {
+      closeAgentContext(restoreFocus = false) {
         this.keepContextOpen();
+        const anchor = this.contextPopup?.anchor;
         this.contextPopup = null;
+        if (restoreFocus && anchor?.isConnected && this.$refs.contextDetails?.contains(document.activeElement)) {
+          this.restoringContextFocus = true;
+          try { anchor.focus({ preventScroll: true }); }
+          finally { this.restoringContextFocus = false; }
+        }
       },
 
       formatTokens(value) {
@@ -839,6 +1064,7 @@
         if (!st) return;
         if (session) this.applySession(session);
         if (st.agent && st.agent !== this.agent) return;
+        if (typeof st.compacting === "boolean") this.compactingAgents[this.agent] = st.compacting;
         const s = st.status || st;
         const state = s.State || s.state || this.state;
         this.state = String(state);
@@ -902,11 +1128,20 @@
           if (p) this.applySession(p);
           return;
         }
-        if (ev === "agents") { if (Array.isArray(p)) this.agents = p; return; }
+        if (ev === "agents") { if (Array.isArray(p)) this.applyAgents(p); return; }
         if (ev === "llms") { if (Array.isArray(p)) this.llms = p; return; }
         if (ev === "jobs") { if (Array.isArray(p)) this.jobs = p; return; }
         if (ev === "status") {
           if (p && (!p.agent || p.agent === this.agent)) this.applyStatus(p);
+          return;
+        }
+        if (p?.agent && (ev === "compact.start" || ev === "compact.done" || ev === "compact.failed")) {
+          this.compactingAgents[p.agent] = ev === "compact.start";
+          if (p.agent === this.agent) {
+            if (ev === "compact.start") this.scrollBottom();
+            if (p.automatic && ev === "compact.done") this.toast("自动压缩完成");
+            if (p.automatic && p.error) this.toast("自动压缩失败: " + p.error, true);
+          }
           return;
         }
         // 人机面：recv_from(from=user) + send_to(to=user)；裸 assistant 忽略。
@@ -1171,6 +1406,7 @@
       },
 
       async pickCommand(c) {
+        if (this.compacting) return;
         this.slashOpen = false;
         this.input = c.cmd;
         try {
@@ -1294,7 +1530,7 @@
               return;
             }
             case "/status": return this.request("status").then((s) => this.applyStatus(s));
-            case "/agents": return this.request("agents").then((a) => { if (Array.isArray(a)) this.agents = a; });
+            case "/agents": return this.request("agents").then((a) => { if (Array.isArray(a)) this.applyAgents(a); });
             case "/jobs": return this.request("jobs").then((j) => { if (Array.isArray(j)) this.jobs = j; });
             case "/snapshot": return this.reload();
             case "/stop":
@@ -1304,12 +1540,11 @@
               });
             case "/compact": {
               if (this.compacting) return;
-              this.compacting = true;
+              this.manualCompactAgent = this.agent;
               this.slashOpen = false;
               this.input = "";
-              if (typeof this.$nextTick === "function") this.$nextTick(() => this.scrollBottom());
-              else this.scrollBottom();
               try {
+                this.scrollBottom();
                 const r = await this.request("compact", {}, 120000);
                 const from = r && (r.context_from ?? r.ContextFrom);
                 const dump = r && (r.dump_dir || r.DumpDir || "");
@@ -1319,7 +1554,7 @@
               } catch (e) {
                 this.toast(String(e.message || e), true);
               } finally {
-                this.compacting = false;
+                this.manualCompactAgent = null;
               }
               return;
             }

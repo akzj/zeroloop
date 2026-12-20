@@ -22,7 +22,9 @@ type Tool struct {
 }
 
 type Options struct {
-	Model                   string
+	Model string
+	// ReasoningEffort is omitted when empty, leaving the provider default.
+	ReasoningEffort         openai.ReasoningEffort
 	Instructions            string
 	ContinuationInstruction string
 	WaitToolName            string

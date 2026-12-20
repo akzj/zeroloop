@@ -16,7 +16,8 @@ type SessionMeta struct {
 }
 
 type SessionAgentMeta struct {
-	LLMID string `json:"llm_id"`
+	LLMID         string `json:"llm_id"`
+	CompactWindow *int64 `json:"compact_window_tokens,omitempty"`
 }
 
 func SessionMetaPath(statePath string) string {

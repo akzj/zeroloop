@@ -24,8 +24,9 @@ const formatVersion = 2
 
 // Store owns a single JSON file. Use one instance and one writer process per file.
 type Store struct {
-	path string
-	mu   sync.Mutex
+	path   string
+	mu     sync.Mutex
+	status statusIndex
 }
 
 type database struct {
@@ -298,7 +299,16 @@ func (s *Store) change(ctx context.Context, mutate func(*database) error) error 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return s.write(data)
+	s.status = statusIndex{}
+	if err := s.write(data); err != nil {
+		return err
+	}
+	// Use the just-persisted data to refresh the polling view. If stat
+	// fails, leave it invalid; the next read will check the file again.
+	if info, err := os.Stat(s.path); err == nil {
+		s.status = buildStatusIndex(info, data)
+	}
+	return nil
 }
 
 func (s *Store) ReadHistory(ctx context.Context, ref protocol.AgentRef, after, through history.Seq) ([]history.Entry, error) {

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/akzj/zeroloop/checkpoint"
 	"github.com/akzj/zeroloop/history"
+	"github.com/akzj/zeroloop/mailbox"
 )
 
 type engine struct {
@@ -241,26 +243,42 @@ func (e *engine) Status(ctx context.Context, ref AgentRef) (Status, error) {
 	if err := ctx.Err(); err != nil {
 		return Status{}, err
 	}
-	record, err := e.options.Store.Load(ctx, ref)
+	status, consumed, err := e.checkpointStatus(ctx, ref)
 	if err != nil {
 		if a.failure != "" {
 			return Status{State: Waiting, Failure: a.failure}, nil
 		}
 		return Status{}, err
 	}
-	checkpoint := record.Checkpoint
-	pending, err := e.options.Mailbox.ReadAfter(ctx, ref, checkpoint.ConsumedThrough)
+	if counter, ok := e.options.Mailbox.(mailbox.PendingCounter); ok {
+		status.Pending, err = counter.PendingCount(ctx, ref, consumed)
+	} else {
+		var pending []QueuedEvent
+		pending, err = e.options.Mailbox.ReadAfter(ctx, ref, consumed)
+		status.Pending = len(pending)
+	}
 	if err != nil {
 		return Status{}, err
 	}
-	failure := checkpoint.Failure
 	if a.failure != "" {
-		failure = a.failure
+		status.Failure = a.failure
 	}
+	return status, nil
+}
+
+func (e *engine) checkpointStatus(ctx context.Context, ref AgentRef) (Status, EventSeq, error) {
+	if reader, ok := e.options.Store.(checkpoint.StatusReader); ok {
+		return reader.ReadCheckpointStatus(ctx, ref)
+	}
+	record, err := e.options.Store.Load(ctx, ref)
+	if err != nil {
+		return Status{}, 0, err
+	}
+	cp := record.Checkpoint
 	return Status{
-		State: checkpoint.State, Revision: record.Revision, Pending: len(pending),
-		ResumeRequested: checkpoint.ResumeRequested, Failure: failure, ContextUsage: checkpoint.ContextUsage,
-	}, nil
+		State: cp.State, Revision: record.Revision,
+		ResumeRequested: cp.ResumeRequested, Failure: cp.Failure, ContextUsage: cp.ContextUsage,
+	}, cp.ConsumedThrough, nil
 }
 
 func (e *engine) Stop(ctx context.Context, ref AgentRef) error {
@@ -301,6 +319,12 @@ func (e *engine) ApplyActiveContext(ctx context.Context, ref AgentRef, summary s
 	if len(cp.Deliveries) != 0 {
 		return fmt.Errorf("%w: outstanding deliveries", ErrInvalidState)
 	}
+	return e.applyActiveContext(ctx, ref, record, summary, fromSeq)
+}
+
+// applyActiveContext is called under the agent lock.
+func (e *engine) applyActiveContext(ctx context.Context, ref AgentRef, record AgentRecord, summary string, fromSeq history.Seq) error {
+	cp := record.Checkpoint
 	if summary == "" && fromSeq == 0 {
 		// clear compact
 	} else if fromSeq == 0 || fromSeq > cp.HistoryThrough {
@@ -312,7 +336,8 @@ func (e *engine) ApplyActiveContext(ctx context.Context, ref AgentRef, summary s
 	next.ContextSummary = summary
 	next.ContextFrom = fromSeq
 	next.ModelState = nil
-	_, err = e.options.Store.Commit(ctx, ref, record.Revision, next, nil)
+	next.ContextUsage = nil // The last measurement belonged to the old context.
+	_, err := e.options.Store.Commit(ctx, ref, record.Revision, next, nil)
 	return err
 }
 

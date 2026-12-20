@@ -46,6 +46,9 @@ func validateImage(dataURL string) (string, error) {
 }
 
 func (a *App) SendImage(ctx context.Context, ref zeroloop.AgentRef, text, dataURL string) error {
+	if a.isCompacting(ref) {
+		return errCompacting
+	}
 	if !a.supportsImages(a.agentLLMID(string(ref.AgentID))) {
 		return fmt.Errorf("this agent's LLM does not support images")
 	}

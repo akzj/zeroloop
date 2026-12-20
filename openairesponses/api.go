@@ -24,8 +24,10 @@ type Options struct {
 	// RemoteStoreResponses opts into store:true and previous_response_id
 	// continuation. When false (default), requests are rebuilt locally with
 	// store:false and encrypted reasoning in ModelState.
-	RemoteStoreResponses    bool
-	Model                   string
+	RemoteStoreResponses bool
+	Model                string
+	// ReasoningEffort is omitted when empty, leaving the provider default.
+	ReasoningEffort         responses.ReasoningEffort
 	Instructions            string
 	ContinuationInstruction string
 	WaitToolName            string

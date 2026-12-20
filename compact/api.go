@@ -27,6 +27,9 @@ type Input struct {
 	// KeepRecentTurns keeps at least this many user/recv_from turns verbatim.
 	// Zero defaults to 2.
 	KeepRecentTurns int
+	// KeepRecentEntries opts into a bounded suffix instead of whole turns.
+	// A long tool-driven turn can then be compacted without waiting for user input.
+	KeepRecentEntries int
 	// IntentMaxTokens / CompactMaxTokens bound phase outputs. Zero uses defaults.
 	IntentMaxTokens  int
 	CompactMaxTokens int

@@ -3,11 +3,13 @@ package zeroloop_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 
 	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/history"
+	"github.com/akzj/zeroloop/modelcontext"
 )
 
 func TestApplyActiveContext(t *testing.T) {
@@ -69,5 +71,62 @@ func TestApplyActiveContext(t *testing.T) {
 	}
 	if record.Checkpoint.ContextSummary != "" || record.Checkpoint.ContextFrom != 0 {
 		t.Fatalf("clear failed: %+v", record.Checkpoint)
+	}
+}
+
+func TestContextUpdateAtWaitBoundary(t *testing.T) {
+	for _, action := range []string{"apply", "stop"} {
+		t.Run(action, func(t *testing.T) {
+			store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
+			entered := make(chan zeroloop.ModelInput, 1)
+			release := make(chan struct{})
+			applied := make(chan error, 1)
+			options := optionsFor(store, func(_ context.Context, _ modelInput) (zeroloop.ModelOutput, error) {
+				out := wait()
+				out.Usage = &modelcontext.Usage{TotalTokens: 850_000}
+				out.ModelState = json.RawMessage(`{"cursor":"old"}`)
+				return out, nil
+			})
+			options.UpdateContext = func(ctx context.Context, in zeroloop.ModelInput, _ *modelcontext.Usage, apply func(string, history.Seq) error) {
+				entered <- in
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+				applied <- apply("memory", 2)
+			}
+			engine := newEngine(t, options)
+			createAgent(t, engine, agent)
+			post(t, engine, agent, zeroloop.Event{ID: "u", Kind: zeroloop.UserMessage})
+			if in := receive(t, entered); in.History.Through() != 2 {
+				t.Fatalf("snapshot did not include the wait output")
+			}
+			awaitState(t, engine, agent, zeroloop.Running)
+			wantState := zeroloop.Waiting
+			if action == "stop" {
+				wantState = zeroloop.Stopped
+				if err := engine.Stop(t.Context(), agent); err != nil {
+					t.Fatal(err)
+				}
+			}
+			close(release)
+			err := receive(t, applied)
+			awaitState(t, engine, agent, wantState)
+			record, loadErr := store.Load(t.Context(), agent)
+			if loadErr != nil {
+				t.Fatal(loadErr)
+			}
+			cp := record.Checkpoint
+			if action == "stop" {
+				if !errors.Is(err, context.Canceled) && !errors.Is(err, zeroloop.ErrInvalidState) {
+					t.Fatalf("stopped update = %v", err)
+				}
+				if cp.ContextFrom != 0 {
+					t.Fatal("stopped update committed")
+				}
+			} else if err != nil || cp.ContextFrom != 2 || len(cp.ModelState) != 0 || cp.ContextUsage != nil {
+				t.Fatalf("context update not committed before waiting: %+v, %v", cp, err)
+			}
+		})
 	}
 }

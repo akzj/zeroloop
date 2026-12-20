@@ -82,3 +82,22 @@ func TestIGCIntentFailureSkipsCompact(t *testing.T) {
 		t.Fatalf("should stop after intent: calls=%d", len(comp.calls))
 	}
 }
+
+func TestIGCBoundedSuffixPreservesOverlappingAndPendingCalls(t *testing.T) {
+	entries := []history.Entry{
+		{Seq: 1, Message: protocol.Message{Kind: protocol.UserMessage, Payload: json.RawMessage(`"refactor the parser"`)}},
+		{Seq: 2, Message: protocol.Message{Kind: protocol.ToolCall, CallID: "a"}},
+		{Seq: 3, Message: protocol.Message{Kind: protocol.ToolCall, CallID: "b"}},
+		{Seq: 4, Message: protocol.Message{Kind: protocol.ToolResult, CallID: "a"}},
+		{Seq: 5, Message: protocol.Message{Kind: protocol.ToolCall, CallID: "pending"}},
+		{Seq: 6, Message: protocol.Message{Kind: protocol.ToolResult, CallID: "b"}},
+		{Seq: 7, Message: protocol.Message{Kind: protocol.AssistantMessage, Payload: json.RawMessage(`"next step"`)}},
+	}
+	comp := &scriptCompleter{}
+	result, err := compact.NewIGC().Compact(t.Context(), compact.Input{
+		Entries: entries, Completer: comp, KeepRecentEntries: 1,
+	})
+	if err != nil || result.ContextFrom != 2 || result.Details.DroppedCount != 1 || len(comp.calls) != 2 {
+		t.Fatalf("unsafe cut or incomplete compaction: %+v, %v", result, err)
+	}
+}

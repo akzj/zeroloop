@@ -40,7 +40,9 @@ type Options struct {
 }
 
 type App struct {
-	mu sync.Mutex
+	mu             sync.Mutex
+	compacting     map[zeroloop.AgentRef]bool
+	compactAttempt map[zeroloop.AgentRef]compactAttempt
 
 	Engine        zeroloop.Engine
 	Host          *agentcli.Host
@@ -110,12 +112,30 @@ func Open(ctx context.Context, opt Options) (*App, error) {
 	if err := recoverInterrupted(ctx, store, store, host); err != nil {
 		return nil, err
 	}
+	metaPath := SessionMetaPath(opt.StatePath)
+	meta, err := LoadSessionMeta(metaPath)
+	if err != nil {
+		return nil, err
+	}
+	app := &App{
+		Host: host, Store: store, Settings: settings, Router: router, Meta: meta,
+		DefaultLLMID: defaultLLMID, Workspace: DefaultWorkspace, Bus: bus,
+		Clients: opt.Clients, ModelOverride: opt.ModelOverride, Log: opt.Log,
+		MetaPath: metaPath,
+	}
+	for id, agentMeta := range meta.Agents {
+		if err := app.bindAgent(id, agentMeta.LLMID); err != nil {
+			return nil, fmt.Errorf("restore agent %q: %w", id, err)
+		}
+	}
 	engine, err := zeroloop.New(ctx, zeroloop.Options{
 		Workers: 1, Model: router, Handler: host, Store: store, Mailbox: store, Wakeups: wakequeue.New(),
+		UpdateContext: app.autoCompact,
 	})
 	if err != nil {
 		return nil, err
 	}
+	app.Engine = engine
 	host.SetPoster(engine)
 	jobsCtx, cancelJobs := context.WithCancel(ctx)
 	jobsDone := make(chan struct{})
@@ -124,12 +144,7 @@ func Open(ctx context.Context, opt Options) (*App, error) {
 		host.Run(jobsCtx)
 	}()
 
-	app := &App{
-		Engine: engine, Host: host, Store: store, Settings: settings, Router: router,
-		DefaultLLMID: defaultLLMID, Workspace: DefaultWorkspace, Bus: bus,
-		Clients: opt.Clients, ModelOverride: opt.ModelOverride, Log: opt.Log,
-		MetaPath: SessionMetaPath(opt.StatePath), cancelJobs: cancelJobs, jobsDone: jobsDone,
-	}
+	app.cancelJobs, app.jobsDone = cancelJobs, jobsDone
 	host.SetResolveAgent(func(agentID string) (zeroloop.AgentRef, bool) {
 		app.mu.Lock()
 		defer app.mu.Unlock()
@@ -138,13 +153,6 @@ func Open(ctx context.Context, opt Options) (*App, error) {
 		}
 		return zeroloop.AgentRef{WorkspaceID: app.Workspace, AgentID: zeroloop.AgentID(agentID)}, true
 	})
-	meta, err := LoadSessionMeta(app.MetaPath)
-	if err != nil {
-		cancelJobs()
-		_ = engine.Close(context.Background())
-		return nil, err
-	}
-	app.Meta = meta
 	if _, ok := app.Meta.Agents[DefaultAgentID]; !ok {
 		if err := app.EnsureAgent(ctx, DefaultAgentID, defaultLLMID); err != nil {
 			_ = app.Close(context.Background())
@@ -204,17 +212,7 @@ func (a *App) SaveMeta() error {
 }
 
 func (a *App) EnsureAgent(ctx context.Context, agentID, llmID string) error {
-	if err := ValidateAgentID(agentID); err != nil {
-		return err
-	}
-	llm, err := a.Settings.LLM(llmID)
-	if err != nil {
-		return err
-	}
-	if err := a.ensureLLM(llm); err != nil {
-		return err
-	}
-	if err := a.Router.BindAgent(zeroloop.AgentID(agentID), llmID); err != nil {
+	if err := a.bindAgent(agentID, llmID); err != nil {
 		return err
 	}
 	if err := a.Engine.CreateWorkspace(ctx, a.Workspace); err != nil && !errors.Is(err, zeroloop.ErrExists) {
@@ -228,10 +226,27 @@ func (a *App) EnsureAgent(ctx context.Context, agentID, llmID string) error {
 	if a.Meta.Agents == nil {
 		a.Meta.Agents = map[string]SessionAgentMeta{}
 	}
-	a.Meta.Agents[agentID] = SessionAgentMeta{LLMID: llmID}
+	meta := a.Meta.Agents[agentID]
+	if meta.LLMID != llmID {
+		a.Meta.Agents[agentID] = SessionAgentMeta{LLMID: llmID}
+	}
 	a.mu.Unlock()
 	a.Bus.Publish("agents", a.AgentCards(ctx))
 	return nil
+}
+
+func (a *App) bindAgent(agentID, llmID string) error {
+	if err := ValidateAgentID(agentID); err != nil {
+		return err
+	}
+	llm, err := a.Settings.LLM(llmID)
+	if err != nil {
+		return err
+	}
+	if err := a.ensureLLM(llm); err != nil {
+		return err
+	}
+	return a.Router.BindAgent(zeroloop.AgentID(agentID), llmID)
 }
 
 func (a *App) ensureLLM(llm cliconfig.LLM) error {
@@ -306,6 +321,9 @@ func (a *App) Send(ctx context.Context, text string) error {
 }
 
 func (a *App) SendAgent(ctx context.Context, ref zeroloop.AgentRef, text string) error {
+	if a.isCompacting(ref) {
+		return errCompacting
+	}
 	session := agentcli.Session{Engine: a.Engine, Agent: ref}
 	if err := session.Send(ctx, rand.Text(), text); err != nil {
 		return err
@@ -338,7 +356,9 @@ func (a *App) AgentStatus(ctx context.Context, ref zeroloop.AgentRef) (map[strin
 		return nil, err
 	}
 	id := a.agentLLMID(string(ref.AgentID))
-	return map[string]any{"agent": ref.AgentID, "llm": id, "status": status, "context_window_tokens": a.contextWindow(id)}, nil
+	window, _ := a.compactWindow(ref)
+	return map[string]any{"agent": ref.AgentID, "llm": id, "status": status, "context_window_tokens": a.contextWindow(id),
+		"compacting": a.isCompacting(ref), "compact_window_tokens": window}, nil
 }
 
 func (a *App) contextWindow(id string) int64 {
@@ -378,6 +398,9 @@ type AgentCard struct {
 	Status         *zeroloop.Status `json:"status,omitempty"`
 	SupportsImages bool             `json:"supports_images,omitempty"`
 	ContextWindow  int64            `json:"context_window_tokens,omitempty"`
+	Compacting     bool             `json:"compacting,omitempty"`
+	CompactWindow  int64            `json:"compact_window_tokens,omitempty"`
+	CompactWindows []int64          `json:"compact_windows,omitempty"`
 }
 
 func (a *App) AgentCards(ctx context.Context) []AgentCard {
@@ -393,6 +416,8 @@ func (a *App) AgentCards(ctx context.Context) []AgentCard {
 		card.ContextWindow = a.contextWindow(card.LLMID)
 		card.SupportsImages = a.supportsImages(card.LLMID)
 		ref := zeroloop.AgentRef{WorkspaceID: a.Workspace, AgentID: zeroloop.AgentID(card.ID)}
+		card.Compacting = a.isCompacting(ref)
+		card.CompactWindow, card.CompactWindows = a.compactWindow(ref)
 		if status, err := a.Engine.Status(ctx, ref); err == nil {
 			card.Status = &status
 		}

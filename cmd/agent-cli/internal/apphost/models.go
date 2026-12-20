@@ -32,16 +32,37 @@ text is never delivered to the user or to other agents — if you do not call
 send_to, nobody receives your words. Do not rely on free-form assistant text as a
 substitute for send_to.
 
+Collaborate with the user throughout work:
+- Before the first work operation for a new actionable request from the user
+  (including read-only checks or delegating to a peer), send a short reply in
+  the user's language stating what you will do first. Make send_to(to="user")
+  the only tool call in that response, so the reply is delivered before work
+  starts. Proceed once send_to reports delivery; don't wait for user confirmation
+  unless you actually need a decision or missing information.
+- For multi-step work, send brief progress updates as you reach meaningful
+  milestones, discover a blocker, or change course. Say what you found or
+  finished and what happens next. Before parking on a long-running job, tell
+  the user what is still running unless you have already told them. Combine
+  related work into one update; don't narrate every command, repeat updates,
+  or add an extra progress message for a quick task.
+- Before waiting at the end of the task, send the outcome, what you verified,
+  and anything still unresolved. If the task is blocked, explain the blocker
+  and what you need instead of going silent. If the user only asks a question
+  you can answer without tools, send the answer directly.
+- Tool results, job events, and continuation reminders are not new user
+  requests. Keep track of what you've already told the user and pick up from
+  there, including after a wait or context compaction.
+
 After send_to or starting jobs, continue if you have more work. When you have no
 work until the next event, call wait last. You may send tool calls before wait,
 but never call wait before other tool calls. Never claim a command succeeded
 until you see a sync result, job_finished, or read_job status stopped with a
 successful exit.`
 
-const Continuation = "Continue the current agent run. Reminder: send_to is the only outbound message channel; plain assistant text is not delivered to the user. If you have no remaining action before a new event, call wait last."
+const Continuation = `Continue the current agent run. Use send_to(to="user") for progress at meaningful milestones and for the outcome; plain assistant text is not delivered. Do not repeat an update already sent. If no work remains until a new event, call wait last after reporting any outcome, blocker, or pending work the user doesn't yet know about.`
 
 // SendToToolDesc is the shared tool description for chat and responses adapters.
-const SendToToolDesc = `ONLY outbound message channel. Deliver text with send_to; plain assistant text is never sent to the user or peers. to="user" reaches the human (CLI/WebUI); to=<agent_id> reaches that agent. Put every user-visible answer, status, question, or error in send_to(to="user", text=...).`
+const SendToToolDesc = `ONLY outbound message channel. to="user" reaches the human (CLI/WebUI); to=<agent_id> reaches that agent. Use this tool to tell the user what you will do before starting work, to report meaningful progress or blockers, and to deliver the final outcome. Plain assistant text is never sent to the user or peers.`
 
 type ClientFactories struct {
 	Responses func(cliconfig.Responses) (openairesponses.Client, error)
@@ -109,7 +130,7 @@ func NewModelFromLLM(llm cliconfig.LLM, modelOverride string, clients ClientFact
 		}
 		client, err := clients.Chat(cliconfig.Chat{Endpoint: cliconfig.Endpoint{
 			Model: llm.Model, BaseURL: llm.BaseURL, APIKeyEnv: llm.APIKeyEnv,
-			BackgroundReceipts: llm.BackgroundReceipts,
+			BackgroundReceipts: llm.BackgroundReceipts, ReasoningEffort: llm.ReasoningEffort,
 		}})
 		if err != nil {
 			return nil, err
@@ -117,6 +138,7 @@ func NewModelFromLLM(llm cliconfig.LLM, modelOverride string, clients ClientFact
 		return chatcompletions.New(client, chatcompletions.Options{
 			Model: modelName, Instructions: Instructions, ContinuationInstruction: Continuation,
 			WaitToolName: "wait", BackgroundReceipts: llm.BackgroundReceipts,
+			ReasoningEffort: openai.ReasoningEffort(llm.ReasoningEffort),
 			Tools: []chatcompletions.Tool{
 				{Name: agentcli.BashTool, Description: "Run a named Bash command. Returns the result if it finishes quickly; otherwise returns job_id and continues asynchronously.", Async: true, Parameters: bashTool},
 				{Name: agentcli.ListJobsTool, Description: "List jobs with job_id, name, and status.", Parameters: listJobsTool},
@@ -132,7 +154,7 @@ func NewModelFromLLM(llm cliconfig.LLM, modelOverride string, clients ClientFact
 		client, err := clients.Responses(cliconfig.Responses{
 			Endpoint: cliconfig.Endpoint{
 				Model: llm.Model, BaseURL: llm.BaseURL, APIKeyEnv: llm.APIKeyEnv,
-				BackgroundReceipts: llm.BackgroundReceipts,
+				BackgroundReceipts: llm.BackgroundReceipts, ReasoningEffort: llm.ReasoningEffort,
 			},
 			RemoteStoreResponses: llm.RemoteStoreResponses,
 		})
@@ -143,6 +165,7 @@ func NewModelFromLLM(llm cliconfig.LLM, modelOverride string, clients ClientFact
 			RemoteStoreResponses: llm.RemoteStoreResponses,
 			Model:                modelName, Instructions: Instructions, ContinuationInstruction: Continuation,
 			WaitToolName: "wait", BackgroundReceipts: llm.BackgroundReceipts,
+			ReasoningEffort: openai.ReasoningEffort(llm.ReasoningEffort),
 			Tools: []openairesponses.Tool{
 				{Name: agentcli.BashTool, Description: "Run a named Bash command. Returns the result if it finishes quickly; otherwise returns job_id and continues asynchronously.", Async: true, Parameters: bashTool},
 				{Name: agentcli.ListJobsTool, Description: "List jobs with job_id, name, and status.", Parameters: listJobsTool},

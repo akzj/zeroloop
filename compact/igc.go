@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-
 )
 
 const (
@@ -46,9 +45,16 @@ func (c *IGC) Compact(ctx context.Context, in Input) (Result, error) {
 	}
 
 	positioned := BuildMessageBlocks(in.Entries)
-	boundary, err := ChooseBoundary(in.Entries, positioned, in.KeepRecentTurns)
-	if err != nil {
-		return Result{}, err
+	var boundary int
+	if in.KeepRecentEntries > 0 {
+		boundary = len(in.Entries) - min(in.KeepRecentEntries, (len(in.Entries)+1)/2)
+		boundary = safeBoundary(boundary, positioned, func(i int) int { return i })
+	} else {
+		var err error
+		boundary, err = ChooseBoundary(in.Entries, positioned, in.KeepRecentTurns)
+		if err != nil {
+			return Result{}, err
+		}
 	}
 	dropped := make([]MessageBlock, 0)
 	droppedIDs := make([]string, 0)

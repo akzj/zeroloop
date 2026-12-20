@@ -24,17 +24,17 @@ var (
 // Core contracts are exposed here for callers assembling an engine. Their
 // owning packages are protocol, checkpoint, history and modelcontext.
 type (
-	WorkspaceID = protocol.WorkspaceID
-	AgentID     = protocol.AgentID
-	EventSeq    = protocol.EventSeq
-	Revision    = protocol.Revision
-	AgentRef    = protocol.AgentRef
-	MessageKind = protocol.MessageKind
-	Event       = protocol.Event
-	QueuedEvent = protocol.QueuedEvent
-	Message     = protocol.Message
-	State       = checkpoint.State
-	Status      = checkpoint.Status
+	WorkspaceID   = protocol.WorkspaceID
+	AgentID       = protocol.AgentID
+	EventSeq      = protocol.EventSeq
+	Revision      = protocol.Revision
+	AgentRef      = protocol.AgentRef
+	MessageKind   = protocol.MessageKind
+	Event         = protocol.Event
+	QueuedEvent   = protocol.QueuedEvent
+	Message       = protocol.Message
+	State         = checkpoint.State
+	Status        = checkpoint.Status
 	Delivery      = checkpoint.Delivery
 	ModelExchange = checkpoint.ModelExchange
 	Checkpoint    = checkpoint.Checkpoint
@@ -92,11 +92,18 @@ type Wakeups interface {
 	Next(context.Context) (AgentRef, error)
 }
 
+// UpdateContext is an optional host hook at a model boundary. The hook may
+// synchronously apply a new active context using apply, or leave it unchanged.
+// The engine does not choose when or how to compact. Apply is scoped to this
+// invocation and rejects a stopped run or a changed checkpoint.
+type UpdateContext func(ctx context.Context, input ModelInput, usage *modelcontext.Usage, apply func(summary string, from history.Seq) error)
+
 type Options struct {
-	Workers int
-	Model   Model
-	Handler Handler
-	Store   Store
-	Mailbox Mailbox
-	Wakeups Wakeups
+	Workers       int
+	Model         Model
+	Handler       Handler
+	Store         Store
+	Mailbox       Mailbox
+	Wakeups       Wakeups
+	UpdateContext UpdateContext
 }

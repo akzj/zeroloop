@@ -213,9 +213,60 @@ test('agent cards display independent context and status', () => {
   assert.equal(ui.agentState(b), 'failed');
   assert.notEqual(ui.agentStateColor(a), ui.agentStateColor(b));
   ui.applySession({ active_agent: 'a' });
-  ui.showAgentContext(b, { getBoundingClientRect: () => ({ right: 200, top: 100 }) });
+  ui.$nextTick = (render) => render?.();
+  ui.$refs = { contextDetails: { getBoundingClientRect: () => ({ width: 312, height: 290 }) } };
+  ui.showAgentContext(b, { getBoundingClientRect: () => ({ right: 200, left: 160, top: 100, bottom: 128 }) });
+  assert.equal(ui.contextPopup.style.left, '208px');
+  assert.equal(ui.contextPopup.style.top, '100px');
   assert.equal(ui.contextCard.id, 'b');
   assert.equal(ui.agent, 'a');
+});
+
+test('context details fit a narrow viewport and restore keyboard focus after closing', async () => {
+  const panel = { getBoundingClientRect: () => ({ width: 304, height: 310 }), contains: (el) => el === panel };
+  const document = { activeElement: null, addEventListener: (_, register) => register() };
+  panel.focus = () => { document.activeElement = panel; };
+  const ui = app({ window: { innerWidth: 320, innerHeight: 520 }, document });
+  const card = { id: 'a' };
+  const anchor = {
+    isConnected: true,
+    getBoundingClientRect: () => ({ left: 200, right: 250, top: 403, bottom: 435 }),
+    focus() {
+      document.activeElement = anchor;
+      if (!ui.restoringContextFocus) ui.showAgentContext(card, anchor);
+    },
+  };
+  ui.agents = [card];
+  ui.$refs = { contextDetails: panel };
+  ui.$nextTick = (render) => render?.();
+  ui.showAgentContext(card, anchor, true);
+  await Promise.resolve();
+  assert.equal(ui.contextPopup.style.left, '8px');
+  assert.equal(ui.contextPopup.style.top, '85px');
+  assert.equal(document.activeElement, panel);
+  ui.closeAgentContext(true);
+  assert.equal(ui.contextPopup, null);
+  assert.equal(document.activeElement, anchor);
+});
+
+test('Context uses the selected automatic compaction limit instead of the model window', () => {
+  const ui = app();
+  const card = {
+    context_window_tokens: 1000000,
+    compact_window_tokens: 200000,
+    status: { context_usage: { total_tokens: 100000 } },
+  };
+  assert.equal(ui.contextLimit(card), 200000);
+  assert.equal(ui.contextLabel(card), '50%');
+  card.status.context_usage = { total_tokens: 0, input_tokens: 175000, output_tokens: 25000 };
+  assert.equal(ui.contextLabel(card), '100%');
+  card.status.context_usage = { total_tokens: 220000 };
+  assert.equal(ui.contextLabel(card), '110%');
+  card.compact_window_tokens = 0;
+  assert.equal(ui.contextLimit(card), 1000000);
+  assert.equal(ui.contextLabel(card), '22%');
+  delete card.context_window_tokens;
+  assert.equal(ui.contextLabel(card), ui.formatTokens(220000));
 });
 
 test('context cache hit rate uses input tokens and distinguishes zero from missing', () => {
@@ -273,6 +324,26 @@ test('compacting locks the composer and blocks send until finished', async () =>
   resolveCompact({ context_from: 12, details: { dropped_count: 3 } });
   await pending;
   assert.equal(ui.compacting, false);
+  assert.equal(ui.composerLocked, false);
+});
+
+test('automatic compaction locks only the affected agent and recovers from snapshots', async () => {
+  const ui = app();
+  ui.applySession({ active_agent: 'a' });
+  ui.onNotify({ event: 'compact.start', payload: { agent: 'b', automatic: true } });
+  assert.equal(ui.composerLocked, false);
+  assert.equal(ui.agentState({ id: 'b' }), 'compacting');
+  ui.applySession({ active_agent: 'b' });
+  assert.equal(ui.displayState, 'compacting');
+  ui.input = 'preserve this draft';
+  ui.request = () => assert.fail('must not send from a compacting agent');
+  await ui.send();
+  assert.equal(ui.input, 'preserve this draft');
+  ui.onNotify({ event: 'compact.failed', payload: { agent: 'b', automatic: true, error: 'model unavailable' } });
+  assert.equal(ui.composerLocked, false);
+  ui.applySnapshot({ status: { agent: 'b', compacting: true } });
+  assert.equal(ui.composerLocked, true);
+  ui.onNotify({ event: 'compact.done', payload: { agent: 'b', automatic: true } });
   assert.equal(ui.composerLocked, false);
 });
 

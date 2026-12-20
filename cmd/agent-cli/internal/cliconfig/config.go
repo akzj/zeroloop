@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -17,12 +18,15 @@ const (
 )
 
 type Endpoint struct {
-	SupportsImages      bool   `yaml:"supports_images"`
-	ContextWindowTokens int64  `yaml:"context_window_tokens"`
-	Model               string `yaml:"model"`
-	BaseURL             string `yaml:"base_url"`
-	APIKeyEnv           string `yaml:"api_key_env"`
-	BackgroundReceipts  bool   `yaml:"background_receipts"`
+	CompactPolicy       `yaml:",inline"`
+	SupportsImages      bool     `yaml:"supports_images"`
+	ContextWindowTokens int64    `yaml:"context_window_tokens"`
+	Model               string   `yaml:"model"`
+	ReasoningEffort     string   `yaml:"reasoning_effort"`
+	ReasoningEfforts    []string `yaml:"reasoning_efforts"`
+	BaseURL             string   `yaml:"base_url"`
+	APIKeyEnv           string   `yaml:"api_key_env"`
+	BackgroundReceipts  bool     `yaml:"background_receipts"`
 }
 
 type Responses struct {
@@ -37,15 +41,37 @@ type Chat struct {
 
 // LLM is a named model endpoint the CLI can assign to agents.
 type LLM struct {
-	SupportsImages       bool   `yaml:"supports_images"`
-	ContextWindowTokens  int64  `yaml:"context_window_tokens"`
-	ID                   string `yaml:"id"`
-	Provider             string `yaml:"provider"`
-	Model                string `yaml:"model"`
-	BaseURL              string `yaml:"base_url"`
-	APIKeyEnv            string `yaml:"api_key_env"`
-	BackgroundReceipts   bool   `yaml:"background_receipts"`
-	RemoteStoreResponses bool   `yaml:"remote_store_responses"`
+	CompactPolicy        `yaml:",inline"`
+	SupportsImages       bool     `yaml:"supports_images"`
+	ContextWindowTokens  int64    `yaml:"context_window_tokens"`
+	ID                   string   `yaml:"id"`
+	Provider             string   `yaml:"provider"`
+	Model                string   `yaml:"model"`
+	ReasoningEffort      string   `yaml:"reasoning_effort"`
+	ReasoningEfforts     []string `yaml:"reasoning_efforts"`
+	BaseURL              string   `yaml:"base_url"`
+	APIKeyEnv            string   `yaml:"api_key_env"`
+	BackgroundReceipts   bool     `yaml:"background_receipts"`
+	RemoteStoreResponses bool     `yaml:"remote_store_responses"`
+}
+
+// CompactPolicy describes soft host thresholds, independent of the model's
+// physical window. Zero disables automatic compaction.
+type CompactPolicy struct {
+	CompactWindowTokens int64   `yaml:"compact_window_tokens"`
+	CompactWindows      []int64 `yaml:"compact_windows"`
+}
+
+func (p CompactPolicy) Allows(window int64) bool {
+	if window == 0 || window == p.CompactWindowTokens {
+		return true
+	}
+	for _, tier := range p.CompactWindows {
+		if window == tier {
+			return true
+		}
+	}
+	return false
 }
 
 type Config struct {
@@ -62,13 +88,15 @@ type Config struct {
 
 // LLMSummary is safe to print: it never includes secret values.
 type LLMSummary struct {
-	ID         string
-	Provider   string
-	Model      string
-	BaseURL    string
-	APIKeyEnv  string
-	KeyPresent bool
-	Default    bool
+	ID               string
+	Provider         string
+	Model            string
+	ReasoningEffort  string
+	ReasoningEfforts []string
+	BaseURL          string
+	APIKeyEnv        string
+	KeyPresent       bool
+	Default          bool
 }
 
 func DefaultPath() (string, error) {
@@ -129,6 +157,7 @@ func (c *Config) normalize() error {
 		}
 		if err := validateEndpoint("llms."+llm.ID, Endpoint{
 			Model: llm.Model, BaseURL: llm.BaseURL, APIKeyEnv: llm.APIKeyEnv, ContextWindowTokens: llm.ContextWindowTokens, SupportsImages: llm.SupportsImages,
+			CompactPolicy: llm.CompactPolicy, ReasoningEffort: llm.ReasoningEffort, ReasoningEfforts: llm.ReasoningEfforts,
 		}); err != nil {
 			return err
 		}
@@ -142,8 +171,34 @@ func (c *Config) normalize() error {
 }
 
 func validateEndpoint(section string, endpoint Endpoint) error {
+	if endpoint.ReasoningEffort != "" && !validReasoningEffort(endpoint.ReasoningEffort) {
+		return fmt.Errorf("%s.reasoning_effort %q is invalid: use none, minimal, low, medium, high, xhigh, or max", section, endpoint.ReasoningEffort)
+	}
+	efforts := make(map[string]bool)
+	for _, effort := range endpoint.ReasoningEfforts {
+		if !validReasoningEffort(effort) {
+			return fmt.Errorf("%s.reasoning_efforts contains invalid option %q", section, effort)
+		}
+		if efforts[effort] {
+			return fmt.Errorf("%s.reasoning_efforts contains duplicate option %q", section, effort)
+		}
+		efforts[effort] = true
+	}
+	if endpoint.ReasoningEfforts != nil && endpoint.ReasoningEffort != "" && !efforts[endpoint.ReasoningEffort] {
+		return fmt.Errorf("%s.reasoning_effort %q is not in reasoning_efforts", section, endpoint.ReasoningEffort)
+	}
 	if endpoint.ContextWindowTokens < 0 {
 		return fmt.Errorf("%s.context_window_tokens must be nonnegative", section)
+	}
+	if endpoint.CompactWindowTokens < 0 {
+		return fmt.Errorf("%s.compact_window_tokens must be nonnegative", section)
+	}
+	seen := make(map[int64]bool)
+	for _, tier := range endpoint.CompactWindows {
+		if tier <= 0 || seen[tier] {
+			return fmt.Errorf("%s.compact_windows must contain unique positive token counts", section)
+		}
+		seen[tier] = true
 	}
 	if base := endpoint.BaseURL; base != "" {
 		parsed, err := url.Parse(base)
@@ -158,6 +213,15 @@ func validateEndpoint(section string, endpoint Endpoint) error {
 	return nil
 }
 
+func validReasoningEffort(effort string) bool {
+	switch effort {
+	case "none", "minimal", "low", "medium", "high", "xhigh", "max":
+		return true
+	default:
+		return false
+	}
+}
+
 func (c Config) ActiveEndpoint() Endpoint {
 	llm, err := c.LLM(c.ResolveDefaultLLMID())
 	if err != nil {
@@ -168,7 +232,8 @@ func (c Config) ActiveEndpoint() Endpoint {
 	}
 	return Endpoint{
 		Model: llm.Model, BaseURL: llm.BaseURL, APIKeyEnv: llm.APIKeyEnv, ContextWindowTokens: llm.ContextWindowTokens, SupportsImages: llm.SupportsImages,
-		BackgroundReceipts: llm.BackgroundReceipts,
+		BackgroundReceipts: llm.BackgroundReceipts, CompactPolicy: llm.CompactPolicy,
+		ReasoningEffort: llm.ReasoningEffort, ReasoningEfforts: slices.Clone(llm.ReasoningEfforts),
 	}
 }
 
@@ -183,13 +248,17 @@ func (c Config) Profiles() []LLM {
 	return []LLM{
 		{
 			ID: ProviderResponses, Provider: ProviderResponses, ContextWindowTokens: c.Responses.ContextWindowTokens, SupportsImages: c.Responses.SupportsImages,
-			Model: c.Responses.Model, BaseURL: c.Responses.BaseURL, APIKeyEnv: c.Responses.APIKeyEnv,
+			CompactPolicy: c.Responses.CompactPolicy,
+			Model:         c.Responses.Model, BaseURL: c.Responses.BaseURL, APIKeyEnv: c.Responses.APIKeyEnv,
 			BackgroundReceipts: c.Responses.BackgroundReceipts, RemoteStoreResponses: c.Responses.RemoteStoreResponses,
+			ReasoningEffort: c.Responses.ReasoningEffort, ReasoningEfforts: slices.Clone(c.Responses.ReasoningEfforts),
 		},
 		{
 			ID: ProviderChat, Provider: ProviderChat, ContextWindowTokens: c.Chat.ContextWindowTokens, SupportsImages: c.Chat.SupportsImages,
-			Model: c.Chat.Model, BaseURL: c.Chat.BaseURL, APIKeyEnv: c.Chat.APIKeyEnv,
+			CompactPolicy: c.Chat.CompactPolicy,
+			Model:         c.Chat.Model, BaseURL: c.Chat.BaseURL, APIKeyEnv: c.Chat.APIKeyEnv,
 			BackgroundReceipts: c.Chat.BackgroundReceipts,
+			ReasoningEffort:    c.Chat.ReasoningEffort, ReasoningEfforts: slices.Clone(c.Chat.ReasoningEfforts),
 		},
 	}
 }
@@ -227,6 +296,7 @@ func (c Config) Summaries() []LLMSummary {
 		}
 		out = append(out, LLMSummary{
 			ID: llm.ID, Provider: llm.Provider, Model: model, BaseURL: llm.BaseURL,
+			ReasoningEffort: llm.ReasoningEffort, ReasoningEfforts: slices.Clone(llm.ReasoningEfforts),
 			APIKeyEnv: llm.APIKeyEnv, KeyPresent: keyPresent(llm.APIKeyEnv),
 			Default: llm.ID == defaultID,
 		})

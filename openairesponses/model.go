@@ -122,6 +122,7 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 		Store:             openai.Bool(remote),
 		Input:             responses.ResponseNewParamsInputUnion{OfInputItemList: items},
 		Tools:             m.tools,
+		Reasoning:         responses.ReasoningParam{Effort: m.options.ReasoningEffort},
 	}
 	if !remote {
 		params.Include = []responses.ResponseIncludable{responses.ResponseIncludableReasoningEncryptedContent}

@@ -3,10 +3,12 @@ package agentcli
 import (
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/big"
 	"slices"
 	"sync"
 	"time"
@@ -15,8 +17,13 @@ import (
 )
 
 type HostOptions struct {
-	// StartDelay keeps a new job in pending before the process starts.
+	// StartDelay is the pending delay before a job starts. Zero disables it.
+	// When RandomizeStartDelay is true, each job waits uniformly in [0, StartDelay].
 	StartDelay time.Duration
+	// RandomizeStartDelay selects a per-job delay in [0, StartDelay].
+	RandomizeStartDelay bool
+	// Color enables ANSI colors on developer tool traces when writing to a TTY.
+	Color bool
 }
 
 type Host struct {
@@ -125,22 +132,27 @@ func (h *Host) Handle(ctx context.Context, ref zeroloop.AgentRef, delivery zerol
 		case BashTool:
 			return h.startBash(ctx, ref, message)
 		case ListJobsTool:
+			h.logTool("jobs", message.CallID, "")
 			return h.replyJSON(ctx, ref, message.CallID, "list-jobs:"+message.CallID, h.ListJobs())
 		case ReadJobTool:
 			var req JobReadRequest
 			if err := json.Unmarshal(message.Payload, &req); err != nil || req.JobID == "" {
+				h.logTool("read_job", message.CallID, "")
 				return h.replyJSON(ctx, ref, message.CallID, "read-job:"+message.CallID, map[string]string{
 					"error": "read_job requires job_id",
 				})
 			}
 			snap, err := h.ReadJob(req)
 			if err != nil {
+				h.logTool("read_job", req.JobID, "")
 				return h.replyJSON(ctx, ref, message.CallID, "read-job:"+message.CallID, map[string]string{
 					"error": err.Error(),
 				})
 			}
+			h.logTool("read_job", snap.JobID, snap.Name)
 			return h.replyJSON(ctx, ref, message.CallID, "read-job:"+message.CallID, snap)
 		default:
+			h.logTool(message.ToolName, message.CallID, "")
 			return h.replyJSON(ctx, ref, message.CallID, "unknown-tool:"+message.CallID, map[string]string{
 				"error": fmt.Sprintf("unknown tool %q", message.ToolName),
 			})
@@ -196,7 +208,7 @@ func (h *Host) startBash(ctx context.Context, ref zeroloop.AgentRef, message zer
 		h.finishRecord(jobID, nil, "failed to accept job: "+err.Error())
 		return err
 	}
-	_, _ = fmt.Fprintf(h.output, "job %s %q pending\n", jobID, request.Name)
+	h.logTool("bash", jobID, request.Name)
 
 	h.wg.Add(1)
 	go func() {
@@ -208,7 +220,11 @@ func (h *Host) startBash(ctx context.Context, ref zeroloop.AgentRef, message zer
 
 func (h *Host) runJob(ctx context.Context, poster Poster, rec *jobRecord, request BashRequest) {
 	defer rec.cancel()
-	if delay := h.options.StartDelay; delay > 0 {
+	delay := h.options.StartDelay
+	if h.options.RandomizeStartDelay {
+		delay = randomDelay(delay)
+	}
+	if delay > 0 {
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
@@ -225,7 +241,6 @@ func (h *Host) runJob(ctx context.Context, poster Poster, rec *jobRecord, reques
 		current.summary.Status = JobRunning
 		current.summary.StartedAt = &started
 		h.state.Revision++
-		_, _ = fmt.Fprintf(h.output, "job %s %q running\n", current.summary.JobID, current.summary.Name)
 	}
 	h.mu.Unlock()
 
@@ -259,7 +274,6 @@ func (h *Host) finishRecord(jobID string, exitCode *int, errText string) {
 		h.state.Active--
 	}
 	h.state.Revision++
-	_, _ = fmt.Fprintf(h.output, "job %s %q stopped\n", rec.summary.JobID, rec.summary.Name)
 }
 
 func (h *Host) postFinished(poster Poster, rec *jobRecord) {
@@ -293,6 +307,32 @@ func (h *Host) postFinished(poster Poster, rec *jobRecord) {
 		}
 		h.mu.Unlock()
 	}
+}
+
+// logTool prints a compact developer trace of agent tool activity (no command args).
+func (h *Host) logTool(kind, id, name string) {
+	line := fmt.Sprintf("agent type=%s id=%s", kind, id)
+	if name != "" {
+		line += " name=" + name
+	}
+	if h.options.Color {
+		line = colorizeTool(kind, line)
+	}
+	_, _ = fmt.Fprintln(h.output, line)
+}
+
+func colorizeTool(kind, line string) string {
+	const reset = "\033[0m"
+	color := "\033[36m" // cyan default
+	switch kind {
+	case "bash":
+		color = "\033[36m" // cyan
+	case "jobs":
+		color = "\033[35m" // magenta
+	case "read_job":
+		color = "\033[33m" // yellow
+	}
+	return color + line + reset
 }
 
 func (h *Host) replyJSON(ctx context.Context, ref zeroloop.AgentRef, callID, eventID string, value any) error {
@@ -390,6 +430,21 @@ func newJobID() string {
 		return fmt.Sprintf("job_%d", time.Now().UnixNano())
 	}
 	return "job_" + hex.EncodeToString(b[:])
+}
+
+func randomDelay(max time.Duration) time.Duration {
+	if max <= 0 {
+		return 0
+	}
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(max)+1))
+	if err != nil {
+		var b [8]byte
+		if _, readErr := rand.Read(b[:]); readErr != nil {
+			return max / 2
+		}
+		return time.Duration(binary.LittleEndian.Uint64(b[:]) % uint64(max+1))
+	}
+	return time.Duration(n.Int64())
 }
 
 type streamBuffer struct {

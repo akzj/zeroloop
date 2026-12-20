@@ -75,7 +75,7 @@ func run(ctx context.Context, args []string, input io.Reader, out, log io.Writer
 	modelName := flags.String("model", "", "override the configured model")
 	prompt := flags.String("prompt", "", "send one message and exit when the agent is waiting")
 	timeout := flags.Duration("bash-timeout", 30*time.Second, "maximum duration per Bash command")
-	startDelay := flags.Duration("bash-start-delay", 10*time.Second, "delay before a bash job leaves pending and starts running")
+	startDelay := flags.Duration("bash-start-delay", 3*time.Second, "max random delay before a bash job leaves pending (uniform in [0, delay])")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -115,7 +115,11 @@ func run(ctx context.Context, args []string, input io.Reader, out, log io.Writer
 	if err != nil {
 		return err
 	}
-	host := agentcli.NewHost(executor, out, agentcli.HostOptions{StartDelay: *startDelay})
+	host := agentcli.NewHost(executor, out, agentcli.HostOptions{
+		StartDelay:          *startDelay,
+		RandomizeStartDelay: true,
+		Color:               colorEnabled(out),
+	})
 	if err := recoverInterrupted(ctx, store, store, host); err != nil {
 		return err
 	}
@@ -193,6 +197,18 @@ func recoverInterrupted(ctx context.Context, store zeroloop.Store, mailbox zerol
 	return nil
 }
 
+func colorEnabled(out io.Writer) bool {
+	if os.Getenv("NO_COLOR") != "" {
+		return false
+	}
+	file, ok := out.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := file.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
+}
+
 func loadConfig(path string) (cliconfig.Config, error) {
 	if path != "" {
 		return cliconfig.Read(path)
@@ -220,15 +236,16 @@ func newModel(settings cliconfig.Config, modelName string, clients clientFactori
 	listJobsTool := map[string]any{
 		"type": "object", "additionalProperties": false, "properties": map[string]any{}, "required": []string{},
 	}
+	// Strict tool schemas require every property key to appear in required.
 	readJobTool := map[string]any{
 		"type": "object", "additionalProperties": false,
-		"required": []string{"job_id"},
+		"required": []string{"job_id", "stdout_offset", "stdout_size", "stderr_offset", "stderr_size"},
 		"properties": map[string]any{
 			"job_id":        map[string]any{"type": "string"},
-			"stdout_offset": map[string]any{"type": "integer", "minimum": 0},
-			"stdout_size":   map[string]any{"type": "integer", "minimum": 1},
-			"stderr_offset": map[string]any{"type": "integer", "minimum": 0},
-			"stderr_size":   map[string]any{"type": "integer", "minimum": 1},
+			"stdout_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Byte offset into stdout; use 0 for the start."},
+			"stdout_size":   map[string]any{"type": "integer", "minimum": 0, "description": "Max stdout bytes to return; 0 means through the end."},
+			"stderr_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Byte offset into stderr; use 0 for the start."},
+			"stderr_size":   map[string]any{"type": "integer", "minimum": 0, "description": "Max stderr bytes to return; 0 means through the end."},
 		},
 	}
 	waitParams := map[string]any{
@@ -250,7 +267,7 @@ func newModel(settings cliconfig.Config, modelName string, clients clientFactori
 			Tools: []chatcompletions.Tool{
 				{Name: agentcli.BashTool, Description: "Start a named Bash job; returns job_id immediately.", Async: true, Parameters: bashTool},
 				{Name: agentcli.ListJobsTool, Description: "List jobs with job_id, name, and status.", Parameters: listJobsTool},
-				{Name: agentcli.ReadJobTool, Description: "Read one job's status and a stdout/stderr window.", Parameters: readJobTool},
+				{Name: agentcli.ReadJobTool, Description: "Read one job's status and a stdout/stderr window. Always pass stdout/stderr offset and size (0 size means through the end).", Parameters: readJobTool},
 				{Name: "wait", Description: "Yield until the next external event. Call last in the response.", Parameters: waitParams},
 			},
 		})
@@ -269,7 +286,7 @@ func newModel(settings cliconfig.Config, modelName string, clients clientFactori
 			Tools: []openairesponses.Tool{
 				{Name: agentcli.BashTool, Description: "Start a named Bash job; returns job_id immediately.", Async: true, Parameters: bashTool},
 				{Name: agentcli.ListJobsTool, Description: "List jobs with job_id, name, and status.", Parameters: listJobsTool},
-				{Name: agentcli.ReadJobTool, Description: "Read one job's status and a stdout/stderr window.", Parameters: readJobTool},
+				{Name: agentcli.ReadJobTool, Description: "Read one job's status and a stdout/stderr window. Always pass stdout/stderr offset and size (0 size means through the end).", Parameters: readJobTool},
 				{Name: "wait", Description: "Yield until the next external event. Call last in the response.", Parameters: waitParams},
 			},
 		})

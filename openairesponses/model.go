@@ -3,6 +3,7 @@ package openairesponses
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -129,6 +130,8 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 	output := modelcontext.Output{Exchange: modelcontext.Exchange{Request: mustJSON(params)}}
 	response, err := m.client.New(ctx, params)
 	if err != nil {
+		err = formatAPIError(err)
+		output.Exchange.Response = mustJSON(map[string]string{"error": err.Error()})
 		return output, err
 	}
 	if response == nil {
@@ -216,6 +219,18 @@ func mustJSON(v any) json.RawMessage {
 		return nil
 	}
 	return b
+}
+
+func formatAPIError(err error) error {
+	var apiErr *responses.Error
+	if errors.As(err, &apiErr) && apiErr != nil && apiErr.Message != "" {
+		detail := apiErr.Message
+		if apiErr.Param != "" {
+			detail += " (param: " + apiErr.Param + ")"
+		}
+		return fmt.Errorf("%w: %s", err, detail)
+	}
+	return err
 }
 
 func (m *Model) inputs(messages []protocol.Message, state *continuation) (responses.ResponseInputParam, error) {

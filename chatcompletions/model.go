@@ -3,6 +3,7 @@ package chatcompletions
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/akzj/zeroloop/modelcontext"
@@ -70,6 +71,8 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 	output := modelcontext.Output{Exchange: modelcontext.Exchange{Request: mustJSON(params)}}
 	completion, err := m.client.New(ctx, params)
 	if err != nil {
+		err = formatAPIError(err)
+		output.Exchange.Response = mustJSON(map[string]string{"error": err.Error()})
 		return output, err
 	}
 	if completion == nil || len(completion.Choices) == 0 {
@@ -94,6 +97,18 @@ func mustJSON(v any) json.RawMessage {
 		return nil
 	}
 	return b
+}
+
+func formatAPIError(err error) error {
+	var apiErr *openai.Error
+	if errors.As(err, &apiErr) && apiErr != nil && apiErr.Message != "" {
+		detail := apiErr.Message
+		if apiErr.Param != "" {
+			detail += " (param: " + apiErr.Param + ")"
+		}
+		return fmt.Errorf("%w: %s", err, detail)
+	}
+	return err
 }
 
 func (m *Model) decode(message openai.ChatCompletionMessage) (modelcontext.Output, error) {

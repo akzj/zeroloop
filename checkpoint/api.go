@@ -47,8 +47,12 @@ type Checkpoint struct {
 	Failure         string              `json:"failure,omitempty"`
 	HistoryThrough  history.Seq         `json:"history_through,omitempty"`
 	ConsumedThrough protocol.EventSeq   `json:"consumed_through,omitempty"`
-	ModelState      json.RawMessage     `json:"model_state,omitempty"`
-	ContextUsage    *modelcontext.Usage `json:"context_usage,omitempty"`
+	// ContextSummary is host-supplied working memory that replaces history
+	// before ContextFrom. Empty with ContextFrom zero means use full history.
+	ContextSummary string      `json:"context_summary,omitempty"`
+	ContextFrom    history.Seq `json:"context_from,omitempty"`
+	ModelState     json.RawMessage     `json:"model_state,omitempty"`
+	ContextUsage   *modelcontext.Usage `json:"context_usage,omitempty"`
 	// LastExchange is the most recent provider payload pair. It is overwritten
 	// each model call and is not required for recovery.
 	LastExchange *ModelExchange `json:"last_exchange,omitempty"`

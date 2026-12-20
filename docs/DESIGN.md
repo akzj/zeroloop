@@ -42,6 +42,7 @@ flowchart TD
 | `mailbox/` | 定义入站事件的持久化与有序读取。 |
 | `modelcontext/` | 定义模型接口和固定到已提交历史尾部的只读视图。适配器按需读取，不依赖存储实现。 |
 | `jsonstore/` | 实现事务存储、历史读取和邮箱；当前用一个文件保证原子性。 |
+| `compact/` | **可选**压缩方案包（`Compactor` 回调、message blocks、IGC 二阶段、调试 dump）。Engine 不依赖此包；宿主调用后再 `ApplyActiveContext`。 |
 | 模型适配器 | 将通用消息和控制信号映射到模型协议。模型选择、会话续接、prompt、工具 schema 和流式响应都在此层。 |
 | 消息处理器 | 把面向用户的输出和工具请求交给宿主。工具的返回通过独立的邮箱事件到达。 |
 
@@ -58,6 +59,7 @@ type Engine interface {
     Status(ctx context.Context, ref AgentRef) (Status, error)
     Stop(ctx context.Context, ref AgentRef) error
     Resume(ctx context.Context, ref AgentRef) error
+    ApplyActiveContext(ctx context.Context, ref AgentRef, summary string, fromSeq history.Seq) error
     Close(ctx context.Context) error
 }
 
@@ -118,7 +120,7 @@ Engine 只依赖这些接口。Mailbox 保存事件正文，Wakeups 只传 Agent
 
 ## 消息协议
 
-ModelInput 包含 AgentRef、固定到某次已提交历史尾部的 `History` 只读视图，以及适配器的续接状态。模型适配器可从序号零读取完整的应用层历史，也可只读取某个序号后的增量。ModelOutput 包含按模型输出顺序排列的消息，以及替换当前续接状态的数据。运行器据此区分待交付的输出和控制指令。整个响应通过校验后才修改会话并生成交付项。
+ModelInput 包含 AgentRef、固定到某次已提交历史尾部的 `History` 只读视图、适配器续接状态，以及可选的 **active context** 字段（`ContextSummary` / `ContextFrom`）。有 summary 时适配器应先注入工作记忆，再只回放 `ContextFrom` 起的历史；未压缩时 `ContextFrom` 为零，行为与从序号零完整回放一致。ModelOutput 包含按模型输出顺序排列的消息，以及替换当前续接状态的数据。运行器据此区分待交付的输出和控制指令。整个响应通过校验后才修改会话并生成交付项。
 
 | 数据 | 字段与语义 |
 | --- | --- |
@@ -170,7 +172,9 @@ Handler 返回成功表示已接受交付。工具请求由 Handler 交给外部
 
 ## Checkpoint 与恢复
 
-Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、历史尾序号、已消费的邮箱序号、模型适配器续接状态、最近一次模型请求/响应调试快照（`last_exchange`）、工具调用与结果的关联索引，以及已经提交但尚未确认的交付。会话历史独立按序追加，历史序号从 1 开始，不等于邮箱序号。AgentRecord 返回 checkpoint 和当前版本。Commit 比较期望版本，版本相符时，原子地追加新历史、更新 checkpoint、清理已消费的邮箱项并递增版本。交付 ID 基于稳定的历史序号。邮箱追加独立分配序号，不推进 checkpoint 版本。Resume 把状态提交为 `waiting` 并记录恢复请求，worker 取得执行权时提交 `running` 并清除恢复请求。即使进程在两次提交之间退出，空邮箱的显式 Resume 也能恢复。`last_exchange` 在每次模型调用后覆盖写入（请求失败时仍尽量保留已发出的请求体），仅供调试，不参与恢复。
+Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、历史尾序号、已消费的邮箱序号、**模型面向的 active context**（`ContextSummary` + `ContextFrom`）、模型适配器续接状态、最近一次模型请求/响应调试快照（`last_exchange`）、工具调用与结果的关联索引，以及已经提交但尚未确认的交付。会话历史独立按序追加，历史序号从 1 开始，不等于邮箱序号；完整 transcript 可仍由宿主侧存储保留，引擎正确性依赖 checkpoint + active context，而不是“永远完整的历史文件”。AgentRecord 返回 checkpoint 和当前版本。Commit 比较期望版本，版本相符时，原子地追加新历史、更新 checkpoint、清理已消费的邮箱项并递增版本。交付 ID 基于稳定的历史序号。邮箱追加独立分配序号，不推进 checkpoint 版本。Resume 把状态提交为 `waiting` 并记录恢复请求，worker 取得执行权时提交 `running` 并清除恢复请求。即使进程在两次提交之间退出，空邮箱的显式 Resume 也能恢复。`last_exchange` 在每次模型调用后覆盖写入（请求失败时仍尽量保留已发出的请求体），仅供调试，不参与恢复。
+
+宿主可通过 `ApplyActiveContext` 在 agent 空闲（`waiting`、无未确认交付）时写入 summary 与 keep-from 游标，并清空 `ModelState`，避免适配器续接到已压缩掉的前缀。**压缩算法不在 Engine 内**：可选包 `compact/` 提供 `Compactor` 回调与 IGC 二阶段方案，由宿主注入并调用后再 `ApplyActiveContext`。
 
 - **邮箱追加** 由 Mailbox 原子分配序号。读取不移除事件。Checkpoint 提交时把会话消息和新消费位置一起保存，只有这次提交成功，已消费的事件才可从待处理队列清理。提交期间到达的新消息继续保留。
 - **模型调用前** 提交本次请求将使用的完整逻辑输入。存储失败时不请求模型，已经收到的事件还可从邮箱或最后提交的 checkpoint 取回。
@@ -195,7 +199,7 @@ Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、�
 - `remote_store_responses = false`（默认）：从本地历史组装请求，不发送 `previous_response_id`，且设置 `store: false`。请求 `reasoning.encrypted_content`，把加密 reasoning 记在 `ModelState` 里并在回放时按历史前缀插入；缺少加密内容则视为协议错误。
 - `remote_store_responses = true`：显式允许远端保存 response，设置 `store: true`；已有 Response ID 时，按稳定的历史序号只读取并发送未覆盖的消息，reasoning 由服务端续链携带。只在端点支持且数据策略允许时启用。旧 ID 失效时，当前不会静默重试；可改回 `false` 用本地历史重建。
 - `provider = "chat"` 使用 `chatcompletions` 适配器（OpenAI 兼容的 Chat Completions，含 DeepSeek）：始终本地回放历史，不使用 Responses 的 store / `previous_response_id`。工具通过 `tools` / `tool_calls` / `tool` 消息表达；异步工具在结果未到时回放 pending 收据。
-- 当前未实现压缩或历史归档。将来压缩应改变模型上下文的选取，不改写历史或交付 ID。
+- 压缩改变模型上下文的选取（`ContextSummary` / `ContextFrom`），不改写历史序号或交付 ID。方案见可选包 `compact/`（IGC 等），不内置于 Engine。
 
 模型流式传输可以用于收集响应。第一版的适配器在响应完整并通过协议校验后向 Engine 返回模型输出，由 Engine 提交后再派发工具。这使得混合了 `wait` 的无效响应不会提前触发对外动作。流中断作为模型调用错误处理。
 

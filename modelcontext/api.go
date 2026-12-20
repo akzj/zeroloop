@@ -4,6 +4,7 @@ package modelcontext
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"github.com/akzj/zeroloop/history"
 	"github.com/akzj/zeroloop/protocol"
@@ -38,6 +39,23 @@ type Input struct {
 	Agent      protocol.AgentRef
 	History    History
 	ModelState json.RawMessage
+	// ContextSummary, when set, is working memory that replaces history before
+	// ContextFrom. Adapters should prepend it and only replay from ContextFrom.
+	ContextSummary string
+	ContextFrom    history.Seq
+}
+
+// ReadActive returns history entries that belong in the model context: those
+// with Seq >= from when from > 0, otherwise the full committed prefix.
+func ReadActive(ctx context.Context, hist History, from history.Seq) ([]history.Entry, error) {
+	if hist == nil {
+		return nil, fmt.Errorf("missing model history")
+	}
+	after := history.Seq(0)
+	if from > 0 {
+		after = from - 1
+	}
+	return hist.ReadAfter(ctx, after)
 }
 
 // Exchange is the provider request/response pair for debugging. Adapters should

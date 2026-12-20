@@ -94,6 +94,8 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 		}
 	}
 	if remote && state.ResponseID != "" {
+		// ModelState is cleared on ApplyActiveContext, so compact always falls
+		// through to local replay with summary + ContextFrom.
 		entries, readErr := input.History.ReadAfter(ctx, state.Cursor)
 		if readErr != nil {
 			return modelcontext.Output{}, readErr
@@ -104,7 +106,7 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 		}
 		items, err = m.inputs(messages, &state)
 	} else {
-		items, err = m.replay(ctx, input.History, state.Reasoning)
+		items, err = m.replay(ctx, input.History, state.Reasoning, input.ContextSummary, input.ContextFrom)
 	}
 	if err != nil {
 		return modelcontext.Output{}, err

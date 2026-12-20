@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"sync"
+
+	"github.com/akzj/zeroloop/history"
 )
 
 type engine struct {
@@ -267,6 +269,51 @@ func (e *engine) Stop(ctx context.Context, ref AgentRef) error {
 
 func (e *engine) Resume(ctx context.Context, ref AgentRef) error {
 	return e.changeState(ctx, ref, true)
+}
+
+// ApplyActiveContext installs host-produced working memory and a keep-from
+// cursor. The agent must be idle (waiting, no outstanding deliveries). Empty
+// summary with fromSeq zero restores a full-history view.
+func (e *engine) ApplyActiveContext(ctx context.Context, ref AgentRef, summary string, fromSeq history.Seq) error {
+	if err := e.begin(); err != nil {
+		return err
+	}
+	defer e.work.Done()
+	a, err := e.lookup(ref)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	record, err := e.options.Store.Load(ctx, ref)
+	if err != nil {
+		return err
+	}
+	cp := record.Checkpoint
+	// Checkpoint state is authoritative; cancel may still be set briefly after
+	// accept parks the agent while the worker unwinds.
+	if cp.State != Waiting {
+		return fmt.Errorf("%w: agent must be waiting to apply context (state %q)", ErrInvalidState, cp.State)
+	}
+	if len(cp.Deliveries) != 0 {
+		return fmt.Errorf("%w: outstanding deliveries", ErrInvalidState)
+	}
+	if summary == "" && fromSeq == 0 {
+		// clear compact
+	} else if fromSeq == 0 || fromSeq > cp.HistoryThrough {
+		return fmt.Errorf("%w: context_from %d out of range (history_through %d)", ErrInvalid, fromSeq, cp.HistoryThrough)
+	} else if summary == "" {
+		return fmt.Errorf("%w: context summary is required when context_from is set", ErrInvalid)
+	}
+	next := cp
+	next.ContextSummary = summary
+	next.ContextFrom = fromSeq
+	next.ModelState = nil
+	_, err = e.options.Store.Commit(ctx, ref, record.Revision, next, nil)
+	return err
 }
 
 func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool) error {

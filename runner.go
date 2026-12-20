@@ -157,7 +157,13 @@ func (e *engine) prepare(ctx context.Context, ref AgentRef, a *agent) (ModelInpu
 	if _, err := e.options.Store.Commit(ctx, ref, record.Revision, next, messages); err != nil {
 		return ModelInput{}, err
 	}
-	return ModelInput{Agent: ref, History: modelcontext.Snapshot(e.options.Store, ref, next.HistoryThrough), ModelState: next.ModelState}, nil
+	return ModelInput{
+		Agent:          ref,
+		History:        modelcontext.Snapshot(e.options.Store, ref, next.HistoryThrough),
+		ModelState:     next.ModelState,
+		ContextSummary: next.ContextSummary,
+		ContextFrom:    next.ContextFrom,
+	}, nil
 }
 
 func (e *engine) accept(ctx context.Context, ref AgentRef, a *agent, output ModelOutput) (bool, error) {

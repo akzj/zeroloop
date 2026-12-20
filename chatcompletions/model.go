@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/akzj/zeroloop/history"
 	"github.com/akzj/zeroloop/modelcontext"
 	"github.com/akzj/zeroloop/protocol"
 	"github.com/openai/openai-go/v4"
@@ -54,7 +55,7 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 	if input.History == nil {
 		return modelcontext.Output{}, fmt.Errorf("missing model history")
 	}
-	messages, err := m.replay(ctx, input.History)
+	messages, err := m.replay(ctx, input.History, input.ContextSummary, input.ContextFrom)
 	if err != nil {
 		return modelcontext.Output{}, err
 	}
@@ -164,12 +165,15 @@ func (m *Model) decode(message openai.ChatCompletionMessage) (modelcontext.Outpu
 	return output, nil
 }
 
-func (m *Model) replay(ctx context.Context, hist modelcontext.History) ([]openai.ChatCompletionMessageParamUnion, error) {
-	entries, err := hist.ReadAfter(ctx, 0)
+func (m *Model) replay(ctx context.Context, hist modelcontext.History, summary string, from history.Seq) ([]openai.ChatCompletionMessageParamUnion, error) {
+	entries, err := modelcontext.ReadActive(ctx, hist, from)
 	if err != nil {
 		return nil, err
 	}
 	var messages []openai.ChatCompletionMessageParamUnion
+	if summary != "" {
+		messages = append(messages, openai.UserMessage("Working memory from prior context:\n"+summary))
+	}
 	receiptSent := make(map[string]bool)
 	waitCallID := ""
 	waitEvents := 0

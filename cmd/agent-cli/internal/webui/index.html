@@ -620,6 +620,7 @@
         { cmd: "/stop", desc: "Stop active agent" },
         { cmd: "/start", desc: "Resume / start agent" },
         { cmd: "/resume", desc: "Alias of /start" },
+        { cmd: "/compact", desc: "Two-phase IGC compress active context" },
         { cmd: "/snapshot", desc: "Refresh all panels" },
         { cmd: "/history", desc: "Reload committed history stream" },
         { cmd: "/help", desc: "Show command list" },
@@ -1117,7 +1118,9 @@
         if (e.key === "Enter" && !e.shiftKey) {
           if (e.repeat) return;
           e.preventDefault();
-          if (this.slashOpen && this.slashItems.length === 1) {
+          // Prefer the first slash match when the menu is open (including
+          // partial input like /c → /clear). Avoid sending incomplete names.
+          if (this.slashOpen && this.slashItems.length > 0) {
             this.pickCommand(this.slashItems[0]);
           } else {
             this.send();
@@ -1210,7 +1213,19 @@
 
       async runCommand(line) {
         const fields = line.trim().split(/\s+/);
-        const name = fields[0];
+        let name = fields[0];
+        // Resolve unique slash prefix so /comp → /compact after paste/Enter.
+        if (name && name.startsWith("/")) {
+          const hits = this.commands.filter((c) => {
+            const cmd = c.cmd.trim().split(/\s+/)[0];
+            return cmd === name || cmd.startsWith(name);
+          });
+          if (hits.length === 1) {
+            const resolved = hits[0].cmd.trim().split(/\s+/)[0];
+            fields[0] = resolved;
+            name = resolved;
+          }
+        }
         try {
           switch (name) {
             case "/help":
@@ -1234,6 +1249,13 @@
               return this.request("stop").then(() => {
                 this.reload();
                 this.toast("stop ok");
+              });
+            case "/compact":
+              return this.request("compact", {}, 120000).then((r) => {
+                const from = r && (r.context_from ?? r.ContextFrom);
+                const dump = r && (r.dump_dir || r.DumpDir || "");
+                this.toast("compact ok from=" + from + (dump ? " " + dump : ""));
+                return this.reload();
               });
             case "/start":
             case "/resume": {

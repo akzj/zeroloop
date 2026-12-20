@@ -188,8 +188,13 @@ func handleLine(ctx context.Context, app *apphost.App, text string) error {
 
 func handleCommand(ctx context.Context, app *apphost.App, text string) error {
 	session := app.Session()
+	fields := strings.Fields(text)
+	cmd := text
+	if len(fields) > 0 {
+		cmd = fields[0]
+	}
 	switch {
-	case text == "/status":
+	case cmd == "/status":
 		status, err := app.Engine.Status(ctx, app.Active())
 		if err != nil {
 			return err
@@ -200,7 +205,7 @@ func handleCommand(ctx context.Context, app *apphost.App, text string) error {
 			fmt.Fprintln(app.Log, status.Failure)
 		}
 		return nil
-	case text == "/llms":
+	case cmd == "/llms":
 		for _, llm := range app.Settings.Summaries() {
 			key := "missing"
 			if llm.KeyPresent {
@@ -214,7 +219,7 @@ func handleCommand(ctx context.Context, app *apphost.App, text string) error {
 				llm.ID, mark, llm.Provider, llm.Model, llm.BaseURL, llm.APIKeyEnv, key)
 		}
 		return nil
-	case text == "/agents":
+	case cmd == "/agents":
 		for _, row := range app.AgentsView() {
 			mark := ""
 			if row["active"] == true {
@@ -223,20 +228,20 @@ func handleCommand(ctx context.Context, app *apphost.App, text string) error {
 			fmt.Fprintf(app.Log, "%s%s\tllm=%s\n", row["id"], mark, row["llm_id"])
 		}
 		return nil
-	case strings.HasPrefix(text, "/new-agent"):
+	case cmd == "/new-agent":
 		return newAgentCommand(ctx, app, text)
-	case strings.HasPrefix(text, "/use"):
+	case cmd == "/use":
 		return useAgentCommand(ctx, app, text)
-	case text == "/jobs":
+	case cmd == "/jobs":
 		for _, job := range app.Host.ListJobs() {
 			fmt.Fprintf(app.Log, "%s\t%s\t%s\tstdout=%d stderr=%d\n", job.JobID, job.Status, job.Name, job.StdoutLen, job.StderrLen)
 		}
 		return nil
-	case strings.HasPrefix(text, "/job"):
+	case cmd == "/job":
 		return printJob(session, text)
-	case text == "/stop":
+	case cmd == "/stop":
 		return app.Engine.Stop(ctx, app.Active())
-	case text == "/resume" || text == "/start":
+	case cmd == "/resume" || cmd == "/start":
 		if err := app.Engine.Resume(ctx, app.Active()); err != nil {
 			return err
 		}
@@ -245,7 +250,15 @@ func handleCommand(ctx context.Context, app *apphost.App, text string) error {
 			fmt.Fprintln(app.Log, "agent is stopped; use /start or /resume to continue")
 		}
 		return err
-	case text == "/help":
+	case cmd == "/compact":
+		result, err := app.Compact(ctx, app.Active())
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(app.Log, "compacted: context_from=%d dropped=%d dump=%s\n",
+			result.ContextFrom, result.Details.DroppedCount, result.DumpDir)
+		return nil
+	case cmd == "/help":
 		fmt.Fprintln(app.Log, strings.TrimSpace(`
 /llms
 /agents
@@ -254,6 +267,7 @@ func handleCommand(ctx context.Context, app *apphost.App, text string) error {
 /status
 /jobs
 /job <job_id> [stdout_offset] [stdout_size]
+/compact
 /stop
 /start
 /resume

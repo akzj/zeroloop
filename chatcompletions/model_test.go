@@ -110,6 +110,36 @@ func TestChatReplaysHistoryWithoutRemoteState(t *testing.T) {
 	}
 }
 
+func TestChatReplaysFromContextSummary(t *testing.T) {
+	log := &testHistory{messages: []zeroloop.Message{
+		{Kind: zeroloop.UserMessage, Payload: json.RawMessage(`"old"`)},
+		{Kind: zeroloop.UserMessage, Payload: json.RawMessage(`"kept"`)},
+	}}
+	client := stubClient(func(params openai.ChatCompletionNewParams) (*openai.ChatCompletion, error) {
+		raw, _ := json.Marshal(params.Messages)
+		body := string(raw)
+		if !strings.Contains(body, "Working memory") || !strings.Contains(body, "kept") || strings.Contains(body, `"old"`) {
+			t.Fatalf("messages=%s", body)
+		}
+		return &openai.ChatCompletion{Choices: []openai.ChatCompletionChoice{{
+			Message: openai.ChatCompletionMessage{Content: "ok"},
+		}}}, nil
+	})
+	model, err := chatcompletions.New(client, chatcompletions.Options{
+		Model: "deepseek-chat", WaitToolName: "wait", ContinuationInstruction: "continue",
+		Tools: []chatcompletions.Tool{{Name: "wait"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = model.Generate(t.Context(), zeroloop.ModelInput{
+		History: log, ContextSummary: "prior notes", ContextFrom: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestChatDecodesToolCallAndWait(t *testing.T) {
 	client := stubClient(func(openai.ChatCompletionNewParams) (*openai.ChatCompletion, error) {
 		raw := `{"usage":{"prompt_tokens":1200,"completion_tokens":20,"total_tokens":1220,"prompt_cache_hit_tokens":512},"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"w1","type":"function","function":{"name":"wait","arguments":"{}"}}]}}]}`

@@ -5,6 +5,7 @@ import (
 	"context"
 
 	"github.com/akzj/zeroloop/checkpoint"
+	"github.com/akzj/zeroloop/history"
 	"github.com/akzj/zeroloop/mailbox"
 	"github.com/akzj/zeroloop/modelcontext"
 	"github.com/akzj/zeroloop/protocol"
@@ -65,6 +66,11 @@ type Engine interface {
 	Status(context.Context, AgentRef) (Status, error)
 	Stop(context.Context, AgentRef) error
 	Resume(context.Context, AgentRef) error
+	// ApplyActiveContext replaces the model-facing context prefix with summary
+	// and keeps history from fromSeq onward. Compaction schemes live outside
+	// the engine; hosts call this after their Compactor returns. Clears
+	// ModelState so adapters do not continue into the compacted-away prefix.
+	ApplyActiveContext(ctx context.Context, ref AgentRef, summary string, fromSeq history.Seq) error
 	Close(context.Context) error
 }
 

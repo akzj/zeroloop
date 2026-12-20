@@ -256,6 +256,12 @@ func (s *Server) handle(ctx context.Context, action string, payload json.RawMess
 		return s.App.SessionView(), nil
 	case "stop":
 		return nil, s.App.Engine.Stop(ctx, s.App.Active())
+	case "compact":
+		result, err := s.App.Compact(ctx, s.App.Active())
+		if err != nil {
+			return nil, err
+		}
+		return result, nil
 	case "start", "resume":
 		ref := s.App.Active()
 		if err := s.App.Engine.Resume(ctx, ref); err != nil {

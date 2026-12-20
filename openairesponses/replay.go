@@ -14,13 +14,17 @@ import (
 // replay rebuilds locally retained conversation items and encrypted reasoning.
 // Emit a receipt for an async call if the next recorded item isn't its result.
 // The eventual result is then represented by an event, not a second tool output.
-func (m *Model) replay(ctx context.Context, hist modelcontext.History, reasoning []reasoningChunk) (responses.ResponseInputParam, error) {
-	entries, err := hist.ReadAfter(ctx, 0)
+func (m *Model) replay(ctx context.Context, hist modelcontext.History, reasoning []reasoningChunk, summary string, from history.Seq) (responses.ResponseInputParam, error) {
+	entries, err := modelcontext.ReadActive(ctx, hist, from)
 	if err != nil {
 		return nil, err
 	}
 	state := continuation{ReceiptSent: make(map[string]bool)}
 	var items responses.ResponseInputParam
+	if summary != "" {
+		items = append(items, responses.ResponseInputItemParamOfMessage(
+			"Working memory from prior context:\n"+summary, responses.EasyInputMessageRoleUser))
+	}
 	waitEvents := 0
 	latestOutput := false
 	appendReasoning := func(after history.Seq) error {

@@ -24,11 +24,11 @@ type Input struct {
 	PreviousSummary string
 	Entries         []history.Entry
 	Completer       Completer
-	// KeepRecentTurns keeps at least this many user/recv_from turns verbatim.
-	// Zero defaults to 2.
+	// KeepRecentTurns optionally protects this many recent user/recv_from turns.
+	// Zero leaves the choice to the model.
 	KeepRecentTurns int
-	// KeepRecentEntries opts into a bounded suffix instead of whole turns.
-	// A long tool-driven turn can then be compacted without waiting for user input.
+	// KeepRecentEntries optionally protects a recent suffix, taking precedence
+	// over KeepRecentTurns. Zero leaves the choice to the model.
 	KeepRecentEntries int
 	// IntentMaxTokens / CompactMaxTokens bound phase outputs. Zero uses defaults.
 	IntentMaxTokens  int
@@ -45,10 +45,11 @@ type Result struct {
 
 // Details carries scheme-specific debug metadata.
 type Details struct {
-	Mode         string   `json:"mode"`
-	Boundary     int      `json:"boundary"`
-	DroppedIDs   []string `json:"dropped_ids,omitempty"`
-	KeptFromSeq  uint64   `json:"kept_from_seq"`
-	BlockCount   int      `json:"block_count"`
-	DroppedCount int      `json:"dropped_count"`
+	Mode              string   `json:"mode"`
+	Boundary          int      `json:"boundary"`
+	RequestedKeepFrom string   `json:"requested_keep_from,omitempty"`
+	DroppedIDs        []string `json:"dropped_ids,omitempty"`
+	KeptFromSeq       uint64   `json:"kept_from_seq"`
+	BlockCount        int      `json:"block_count"`
+	DroppedCount      int      `json:"dropped_count"`
 }

@@ -76,6 +76,7 @@ chat:
 						if !succeeds {
 							return nil, errors.New("compactor unavailable")
 						}
+						raw = `{"choices":[{"message":{"content":"{\"keep_from\":\"none\",\"intent\":\"summarize the ongoing turn\"}"}}]}`
 					} else {
 						raw = `{"choices":[{"message":{"content":"saved working memory"}}]}`
 					}
@@ -150,8 +151,9 @@ chat:
 				t.Fatalf("calls=%d, checkpoint=%+v", calls, cp.Checkpoint)
 			}
 			if succeeds {
-				if phases != 2 || completed != "compact.done" || cp.Checkpoint.ContextFrom != 2 ||
-					!strings.Contains(resumed, "saved working memory") || strings.Contains(resumed, "full original user text") {
+				if phases != 2 || completed != "compact.done" || cp.Checkpoint.ContextFrom != 3 ||
+					!strings.Contains(resumed, "saved working memory") || strings.Contains(resumed, "full original user text") ||
+					strings.Contains(resumed, "continue the task") {
 					t.Fatalf("phases=%d completed=%q context_from=%d replay=%s", phases, completed, cp.Checkpoint.ContextFrom, resumed)
 				}
 			} else if phases != 1 || completed != "compact.failed" || cp.Checkpoint.ContextFrom != 0 ||

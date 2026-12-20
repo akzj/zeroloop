@@ -2,7 +2,6 @@ package apphost
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -55,19 +54,19 @@ func (a *App) Compact(ctx context.Context, ref zeroloop.AgentRef) (out CompactRe
 		Agent: ref, History: modelcontext.Snapshot(a.Store, ref, cp.HistoryThrough),
 		ContextFrom: cp.ContextFrom, ContextSummary: cp.ContextSummary,
 	}
-	return a.compactContext(ctx, input, 0, func(summary string, from history.Seq) error {
+	return a.compactContext(ctx, input, func(summary string, from history.Seq) error {
 		return a.Engine.ApplyActiveContext(ctx, ref, summary, from)
 	})
 }
 
-func (a *App) compactContext(ctx context.Context, input zeroloop.ModelInput, keepEntries int, apply func(string, history.Seq) error) (CompactResult, error) {
+func (a *App) compactContext(ctx context.Context, input zeroloop.ModelInput, apply func(string, history.Seq) error) (CompactResult, error) {
 	ref := input.Agent
 	entries, err := modelcontext.ReadActive(ctx, input.History, input.ContextFrom)
 	if err != nil {
 		return CompactResult{}, err
 	}
 	if len(entries) == 0 {
-		return CompactResult{}, fmt.Errorf("active context is empty")
+		return CompactResult{}, fmt.Errorf("%w: no raw entries in active context", compact.ErrNothingToCompact)
 	}
 
 	completer, err := a.newCompleter(a.agentLLMID(ref))
@@ -89,11 +88,9 @@ func (a *App) compactContext(ctx context.Context, input zeroloop.ModelInput, kee
 	}
 
 	result, err := compact.NewIGC().Compact(ctx, compact.Input{
-		PreviousSummary:   input.ContextSummary,
-		Entries:           entries,
-		Completer:         completer,
-		KeepRecentTurns:   2,
-		KeepRecentEntries: keepEntries,
+		PreviousSummary: input.ContextSummary,
+		Entries:         entries,
+		Completer:       completer,
 	})
 	if err == nil {
 		err = apply(result.Summary, result.ContextFrom)
@@ -104,9 +101,6 @@ func (a *App) compactContext(ctx context.Context, input zeroloop.ModelInput, kee
 			if dumpErr := compact.DumpRun(dumpDir, before, afterFail, result.Intent); dumpErr != nil {
 				fmt.Fprintf(a.Log, "compact: dump: %v\n", dumpErr)
 			}
-		}
-		if errors.Is(err, compact.ErrNothingToCompact) {
-			return CompactResult{}, fmt.Errorf("%w (active context already short; keep-recent leaves nothing to drop)", err)
 		}
 		return CompactResult{}, err
 	}

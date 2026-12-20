@@ -44,7 +44,7 @@ func (a *App) autoCompact(ctx context.Context, input zeroloop.ModelInput, usage 
 
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	out, err := a.compactContext(ctx, input, 16, apply)
+	out, err := a.compactContext(ctx, input, apply)
 	a.endCompact(input.Agent, true, out, err)
 	if err != nil && !errors.Is(err, compact.ErrNothingToCompact) && !errors.Is(err, context.Canceled) {
 		fmt.Fprintf(a.Log, "auto compact %s: %v\n", input.Agent.AgentID, err)

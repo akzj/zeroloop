@@ -67,9 +67,9 @@ type Engine interface {
 	Stop(context.Context, AgentRef) error
 	Resume(context.Context, AgentRef) error
 	// ApplyActiveContext replaces the model-facing context prefix with summary
-	// and keeps history from fromSeq onward. Compaction schemes live outside
-	// the engine; hosts call this after their Compactor returns. Clears
-	// ModelState so adapters do not continue into the compacted-away prefix.
+	// and keeps history from fromSeq onward. One past the current history tail
+	// keeps only the summary until new entries arrive. Clears ModelState so
+	// adapters do not continue into the compacted-away prefix.
 	ApplyActiveContext(ctx context.Context, ref AgentRef, summary string, fromSeq history.Seq) error
 	Close(context.Context) error
 }

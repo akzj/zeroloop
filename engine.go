@@ -293,8 +293,9 @@ func (e *engine) Resume(ctx context.Context, ref AgentRef) error {
 }
 
 // ApplyActiveContext installs host-produced working memory and a keep-from
-// cursor. The agent must be idle (waiting, no outstanding deliveries). Empty
-// summary with fromSeq zero restores a full-history view.
+// cursor. The agent must be idle (waiting, no outstanding deliveries).
+// The sequence immediately after the history tail keeps only working memory.
+// Empty summary with fromSeq zero restores a full-history view.
 func (e *engine) ApplyActiveContext(ctx context.Context, ref AgentRef, summary string, fromSeq history.Seq) error {
 	if err := e.begin(); err != nil {
 		return err
@@ -330,7 +331,7 @@ func (e *engine) applyActiveContext(ctx context.Context, ref AgentRef, record Ag
 	cp := record.Checkpoint
 	if summary == "" && fromSeq == 0 {
 		// clear compact
-	} else if fromSeq == 0 || fromSeq > cp.HistoryThrough {
+	} else if fromSeq == 0 || cp.HistoryThrough == 0 || fromSeq-1 > cp.HistoryThrough {
 		return fmt.Errorf("%w: context_from %d out of range (history_through %d)", ErrInvalid, fromSeq, cp.HistoryThrough)
 	} else if summary == "" {
 		return fmt.Errorf("%w: context summary is required when context_from is set", ErrInvalid)

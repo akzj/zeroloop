@@ -95,7 +95,7 @@ func (m *Model) replay(ctx context.Context, hist modelcontext.History, reasoning
 	}
 	hadWait := state.WaitCallID != ""
 	ackWait()
-	if len(items) == 0 || (latestOutput && !hadWait && entries[len(entries)-1].Kind == protocol.AssistantMessage) {
+	if len(entries) == 0 || (latestOutput && !hadWait && entries[len(entries)-1].Kind == protocol.AssistantMessage) {
 		items = append(items, responses.ResponseInputItemParamOfMessage(m.options.ContinuationInstruction, responses.EasyInputMessageRoleDeveloper))
 	}
 	return items, nil

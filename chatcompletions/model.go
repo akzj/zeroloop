@@ -257,7 +257,7 @@ func (m *Model) replay(ctx context.Context, hist modelcontext.History, summary s
 	}
 	hadWait := waitCallID != ""
 	ackWait()
-	if len(messages) == 0 || (latestOutput && !hadWait && entries[len(entries)-1].Kind == protocol.AssistantMessage) {
+	if len(entries) == 0 || (latestOutput && !hadWait && entries[len(entries)-1].Kind == protocol.AssistantMessage) {
 		// Put recovery guidance after the draft without inventing a user turn.
 		messages = append(messages, openai.DeveloperMessage(m.options.ContinuationInstruction))
 	}

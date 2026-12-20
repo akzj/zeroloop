@@ -62,5 +62,9 @@ func (c *chatCompleter) Complete(ctx context.Context, system, user string, maxTo
 	if completion == nil || len(completion.Choices) == 0 {
 		return "", fmt.Errorf("compact: empty completion")
 	}
-	return completion.Choices[0].Message.Content, nil
+	choice := completion.Choices[0]
+	if choice.FinishReason == "length" {
+		return "", fmt.Errorf("%w: completion exceeded its output budget", compact.ErrIncomplete)
+	}
+	return choice.Message.Content, nil
 }

@@ -231,6 +231,38 @@ func TestLocalReplayRejectsReasoningWithoutEncryptedContent(t *testing.T) {
 	}
 }
 
+func TestResponsesReplaysSummaryWithoutRawHistory(t *testing.T) {
+	for _, remote := range []bool{false, true} {
+		log := &testHistory{messages: []zeroloop.Message{
+			{Kind: zeroloop.UserMessage, Payload: json.RawMessage(`"original text"`)},
+		}}
+		client := stubClient(func(params responses.ResponseNewParams) (*responses.Response, error) {
+			raw, err := json.Marshal(params.Input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := string(raw)
+			if params.PreviousResponseID.Valid() || !strings.Contains(body, "summarized task") ||
+				!strings.Contains(body, "resume from memory") || strings.Contains(body, "original text") {
+				t.Fatalf("remote=%t: wrong summary-only replay: %s", remote, body)
+			}
+			return unmarshalOutput(t, `{"id":"r1","status":"completed","output":[]}`)
+		})
+		model, err := openairesponses.New(client, openairesponses.Options{
+			Model: "test", WaitToolName: "wait", ContinuationInstruction: "resume from memory",
+			Tools: []openairesponses.Tool{{Name: "wait"}}, RemoteStoreResponses: remote,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := model.Generate(t.Context(), zeroloop.ModelInput{
+			History: log, ContextSummary: "summarized task", ContextFrom: 2,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func unmarshalOutput(t *testing.T, raw string) (*responses.Response, error) {
 	t.Helper()
 	var response responses.Response

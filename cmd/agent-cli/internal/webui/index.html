@@ -111,8 +111,9 @@
       <div class="flex gap-2 items-end">
         <textarea x-model="input" rows="1" placeholder="Message the agent…  ( / for commands)"
           class="flex-1 resize-none bg-[#0c0f15] text-[#e8eaef] border border-[#2a3140] rounded-lg px-3 py-2 focus:outline-none focus:border-[#6ea8fe]"
-          @input="syncSlash()" @keydown="onKeydown($event)"></textarea>
-        <button @click="send()" :disabled="busy || !input.trim()"
+          @input="syncSlash()" @keydown="onKeydown($event)"
+          @compositionstart="composing = true" @compositionend="composing = false"></textarea>
+        <button @click="send()" :disabled="sending || conn !== 'connected' || !input.trim()"
           class="h-[42px] px-4 rounded-lg bg-[#6ea8fe] text-[#0b1020] font-semibold disabled:opacity-40">
           Send</button>
       </div>
@@ -291,7 +292,10 @@
     connect() {
       this.ws = new WebSocket(this.url);
       this.ws.onopen = () => {
-        while (this.sendQueue.length) this.ws.send(this.sendQueue.shift());
+        while (this.sendQueue.length) {
+          const { reqId, packet } = this.sendQueue.shift();
+          if (this.pendingRequests.has(reqId)) this.ws.send(packet);
+        }
       };
       this.ws.onmessage = (ev) => {
         let msg;
@@ -330,7 +334,7 @@
         this.pendingRequests.set(reqId, { resolve, reject, timer });
         const packet = JSON.stringify({ reqId, action, payload });
         if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(packet);
-        else this.sendQueue.push(packet);
+        else this.sendQueue.push({ reqId, packet });
       });
     }
     close() {
@@ -465,7 +469,8 @@
 
       // 输入 / 斜杠
       input: "",
-      busy: false,
+      sending: false,
+      composing: false,
       slashOpen: false,
       slashItems: [],
       slashRaw: "",
@@ -546,9 +551,11 @@
         this.bus.ws.onclose = () => {
           this.conn = "disconnected";
           for (const v of this.bus.pendingRequests.values()) {
+            clearTimeout(v.timer);
             try { v.reject(new Error("ws closed")); } catch {}
           }
           this.bus.pendingRequests.clear();
+          this.bus.sendQueue.length = 0;
           try { this.bus.notifySubject.complete(); } catch {}
           setTimeout(() => this.openBus(), 1500);
         };
@@ -699,7 +706,6 @@
         }
         if (ev === "run.done") {
           if (p && p.agent && p.agent !== this.agent) return;
-          this.busy = false;
           if (p && p.status) this.applyStatus({ status: p.status });
           if (p && p.error) this.pushMsg("err", "run error: " + p.error);
           this.request("jobs").then((j) => { if (Array.isArray(j)) this.jobs = j; }).catch(() => {});
@@ -736,7 +742,11 @@
       },
 
       onKeydown(e) {
+        // Let the IME consume Enter. Some browsers report 229 even if
+        // compositionend has already fired and isComposing is false.
+        if (this.composing || e.isComposing || e.keyCode === 229) return;
         if (e.key === "Enter" && !e.shiftKey) {
+          if (e.repeat) return;
           e.preventDefault();
           if (this.slashOpen && this.slashItems.length === 1) {
             this.pickCommand(this.slashItems[0]);
@@ -754,7 +764,7 @@
 
       async send() {
         const text = this.input.trim();
-        if (!text || this.busy) return;
+        if (!text || this.sending || this.conn !== "connected") return;
         if (text.startsWith("/")) {
           await this.runCommand(text);
           this.input = "";
@@ -764,12 +774,17 @@
         this.lastUserText = text;
         this.lastUserAt = Date.now();
         this.pushMsg("user", text);
-        this.busy = true;
+        const optimisticKey = "n" + this.seq;
+        // Lock only while waiting for the send acknowledgement, not run.done.
+        this.sending = true;
         try {
           await this.request("send", { text });
         } catch (e) {
-          this.busy = false;
+          this.msgs = this.msgs.filter((m) => m.key !== optimisticKey);
+          if (!this.input) this.input = text;
           this.toast(String(e.message || e), true);
+        } finally {
+          this.sending = false;
         }
       },
 
@@ -798,15 +813,12 @@
             case "/snapshot": return this.reload();
             case "/stop":
               return this.request("stop").then(() => {
-                this.busy = false;
                 this.reload();
                 this.toast("stop ok");
               });
             case "/start":
             case "/resume": {
-              this.busy = true;
               return this.request("start").then(() => this.toast("start ok")).catch((e) => {
-                this.busy = false;
                 this.toast(String(e.message || e), true);
               });
             }

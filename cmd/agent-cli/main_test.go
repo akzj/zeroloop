@@ -29,13 +29,13 @@ func TestCLIExecutesBashAndResumesWaitingConversation(t *testing.T) {
 	if err := os.Mkdir(configDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	config := `[responses]
-remote_store_responses = true
-model = "fixture-model"
-base_url = "https://fixture.example.test/v1"
-api_key_env = "FIXTURE_KEY"
+	config := `responses:
+  remote_store_responses: true
+  model: fixture-model
+  base_url: https://fixture.example.test/v1
+  api_key_env: FIXTURE_KEY
 `
-	if err := os.WriteFile(filepath.Join(configDir, "config.toml"), []byte(config), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(config), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var calls atomic.Int32

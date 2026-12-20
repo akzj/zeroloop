@@ -242,28 +242,37 @@ go run ./cmd/agent-cli -dir /path/to/workspace
 go run ./cmd/agent-cli -dir /path/to/workspace -prompt '运行 pwd 并报告结果'
 ```
 
-zeroloop 的配置文件位于 `$XDG_CONFIG_HOME/zeroloop/config.toml`。未设置 `XDG_CONFIG_HOME` 时使用 `~/.config/zeroloop/config.toml`。也可以用 `-config` 指定文件。`-model` 可以覆盖文件中的模型，凭据从对应段的 `api_key_env` 读取。
+zeroloop 的配置文件位于 `$XDG_CONFIG_HOME/zeroloop/config.yaml`。未设置 `XDG_CONFIG_HOME` 时使用 `~/.config/zeroloop/config.yaml`。也可以用 `-config` 指定文件。`-model` 覆盖默认 LLM 的模型名，凭据只通过 `api_key_env` 指向的环境变量读取（不会写入或打印密钥）。
 
-```toml
-provider = "responses" # 或 "chat"
+推荐用命名 LLM 配置区分 GPT / DeepSeek 等：
 
-[responses]
-model = "gpt-6-astra"
-base_url = "https://api.openai.com/v1"
-api_key_env = "OPENAI_API_KEY"
-background_receipts = false
-remote_store_responses = false # true 时允许远端 store 与 previous_response_id 续接
-
-# DeepSeek 或其他 OpenAI 兼容 Chat Completions：
-# provider = "chat"
-# [chat]
-# model = "deepseek-chat"
-# base_url = "https://api.deepseek.com"
-# api_key_env = "DEEPSEEK_API_KEY"
+```yaml
+default_llm: gpt
+llms:
+  - id: gpt
+    provider: responses
+    model: gpt-6-astra
+    base_url: https://api.openai.com/v1
+    api_key_env: OPENAI_API_KEY
+    remote_store_responses: false
+  - id: deepseek
+    provider: chat
+    model: deepseek-chat
+    base_url: https://api.deepseek.com
+    api_key_env: DEEPSEEK_API_KEY
 ```
+
+仍兼容旧写法：`provider` + `responses` / `chat`；未配置 `llms` 时分别暴露为 id `responses` 与 `chat`。
 
 部分 Responses 网关会把异步 Bash 调用返回为普通工具调用。配置 `background_receipts = true` 时，CLI 会在需要时先发送任务接收回执，再把实际结果作为关联事件送回模型。原生异步调用继续使用原始 call ID 回传。Chat 适配器对声明为 async 的工具在结果未到时同样回放 pending 收据。
 
-交互模式一行一条消息。每条消息处理到 agent 进入等待且后台 job 已结束，再读取下一条。`:status` 查看状态，`:jobs` / `:job` 查看任务，`:stop` 停止，`:start` / `:resume` 恢复，`:quit` 退出。Ctrl+C 结束 CLI，取消等待中的模型请求和 Bash 命令。使用同一 `-state` 文件重启可继续会话。
+交互模式一行一条消息。每条消息处理到当前 agent 进入等待且后台 job 已结束，再读取下一条。提示符为 `<agent_id>`。常用命令：
+
+- `:llms` 列出 LLM 配置（id / provider / model / base_url / api_key_env / key=set|missing，不含密钥）
+- `:new-agent <agent_id> [llm_id]` 创建 agent、绑定 LLM，并切换过去
+- `:agents` / `:use <agent_id>` 查看或切换 agent
+- `:status`、`:jobs` / `:job`、`:stop`、`:start` / `:resume`、`:quit`
+
+agent 与 LLM 绑定保存在工作目录 `.zeroloop/session.json`。Ctrl+C 结束 CLI，取消等待中的模型请求和 Bash 命令。使用同一 `-state` 文件重启可继续会话。
 
 Bash 以当前用户权限运行，`-dir` 设置工作目录。命令默认限时 30 秒，stdout、stderr 分别截取到 64 KiB。启动前默认额外随机等待最多 3 秒（`-bash-start-delay`）以便短暂观察 `pending`。CLI 只把常用运行环境变量传给 Bash，API key 不会作为环境变量继承。

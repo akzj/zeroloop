@@ -24,7 +24,6 @@ import (
 	"github.com/akzj/zeroloop/jsonstore"
 	"github.com/akzj/zeroloop/openairesponses"
 	"github.com/akzj/zeroloop/wakequeue"
-	"github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/option"
 )
 
@@ -43,7 +42,8 @@ you see job_finished or read_job status stopped with a successful exit.`
 
 const continuation = "Continue the current agent run. If you have no remaining action before a new event, call wait last."
 
-var ref = zeroloop.AgentRef{WorkspaceID: "local", AgentID: "bash"}
+const defaultAgentID = "bash"
+const defaultWorkspace = "local"
 
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -71,8 +71,8 @@ func run(ctx context.Context, args []string, input io.Reader, out, log io.Writer
 	flags.SetOutput(log)
 	dir := flags.String("dir", ".", "working directory for Bash")
 	state := flags.String("state", "", "JSON state file (default: <dir>/.zeroloop/agent.json)")
-	configPath := flags.String("config", "", "zeroloop config file (default: ~/.config/zeroloop/config.toml)")
-	modelName := flags.String("model", "", "override the configured model")
+	configPath := flags.String("config", "", "zeroloop config file (default: ~/.config/zeroloop/config.yaml)")
+	modelName := flags.String("model", "", "override the default LLM model name")
 	prompt := flags.String("prompt", "", "send one message and exit when the agent is waiting")
 	timeout := flags.Duration("bash-timeout", 30*time.Second, "maximum duration per Bash command")
 	startDelay := flags.Duration("bash-start-delay", 3*time.Second, "max random delay before a bash job leaves pending (uniform in [0, delay])")
@@ -86,32 +86,22 @@ func run(ctx context.Context, args []string, input io.Reader, out, log io.Writer
 	if err != nil {
 		return err
 	}
-	if settings.Provider == "" {
-		settings.Provider = cliconfig.ProviderResponses
-	}
-	endpoint := settings.ActiveEndpoint()
-	if *modelName == "" {
-		*modelName = endpoint.Model
-		if *modelName == "" {
-			*modelName = defaultModel(settings.Provider)
-		}
-	}
-
-	executor, err := bashrunner.New(*dir, *timeout, 64*1024)
-	if err != nil {
-		return err
-	}
 	if *state == "" {
 		*state = filepath.Join(*dir, ".zeroloop", "agent.json")
 	}
 	if err := os.MkdirAll(filepath.Dir(*state), 0700); err != nil {
 		return err
 	}
-	store, err := jsonstore.Open(*state)
+
+	router, defaultLLMID, err := buildRouter(settings, *modelName, clients)
 	if err != nil {
 		return err
 	}
-	model, err := newModel(settings, *modelName, clients)
+	executor, err := bashrunner.New(*dir, *timeout, 64*1024)
+	if err != nil {
+		return err
+	}
+	store, err := jsonstore.Open(*state)
 	if err != nil {
 		return err
 	}
@@ -124,7 +114,7 @@ func run(ctx context.Context, args []string, input io.Reader, out, log io.Writer
 		return err
 	}
 	engine, err := zeroloop.New(ctx, zeroloop.Options{
-		Workers: 1, Model: model, Handler: host, Store: store, Mailbox: store, Wakeups: wakequeue.New(),
+		Workers: 1, Model: router, Handler: host, Store: store, Mailbox: store, Wakeups: wakequeue.New(),
 	})
 	if err != nil {
 		return err
@@ -148,14 +138,41 @@ func run(ctx context.Context, args []string, input io.Reader, out, log io.Writer
 		}
 	}()
 
-	if err := engine.CreateWorkspace(ctx, ref.WorkspaceID); err != nil && !errors.Is(err, zeroloop.ErrExists) {
+	metaPath := sessionMetaPath(*state)
+	meta, err := loadSessionMeta(metaPath)
+	if err != nil {
 		return err
 	}
-	if err := engine.CreateAgent(ctx, ref); err != nil && !errors.Is(err, zeroloop.ErrExists) {
+	shell := &cliShell{
+		Engine: engine, Host: host, Settings: settings, Router: router,
+		Meta: meta, MetaPath: metaPath, DefaultLLMID: defaultLLMID, Log: log,
+		Workspace: defaultWorkspace, Clients: clients, ModelOverride: *modelName,
+	}
+	if _, ok := shell.Meta.Agents[defaultAgentID]; !ok {
+		if err := shell.ensureAgent(ctx, defaultAgentID, defaultLLMID); err != nil {
+			return err
+		}
+	}
+	for agentID, agentMeta := range shell.Meta.Agents {
+		if err := shell.ensureAgent(ctx, agentID, agentMeta.LLMID); err != nil {
+			return fmt.Errorf("restore agent %q: %w", agentID, err)
+		}
+	}
+	if shell.Meta.ActiveAgent == "" {
+		shell.Meta.ActiveAgent = defaultAgentID
+	}
+	if err := shell.switchAgent(ctx, shell.Meta.ActiveAgent); err != nil {
+		if err := shell.switchAgent(ctx, defaultAgentID); err != nil {
+			return err
+		}
+	}
+	if err := shell.saveMeta(); err != nil {
 		return err
 	}
-	session := agentcli.Session{Engine: engine, Jobs: host, Agent: ref, Log: log}
+
+	session := agentcli.Session{Engine: engine, Jobs: host, Agent: shell.Agent, Log: log}
 	if *prompt != "" {
+		session.Agent = shell.Agent
 		if err := session.Send(ctx, rand.Text(), *prompt); err != nil {
 			return err
 		}
@@ -165,7 +182,90 @@ func run(ctx context.Context, args []string, input io.Reader, out, log io.Writer
 		}
 		return err
 	}
-	return terminalSession(ctx, input, session, terminal)
+	return terminalSession(ctx, input, shell, terminal)
+}
+
+type cliShell struct {
+	Engine        zeroloop.Engine
+	Host          *agentcli.Host
+	Settings      cliconfig.Config
+	Router        *modelRouter
+	Meta          sessionMeta
+	MetaPath      string
+	DefaultLLMID  string
+	Log           io.Writer
+	Workspace     zeroloop.WorkspaceID
+	Agent         zeroloop.AgentRef
+	Clients       clientFactories
+	ModelOverride string
+}
+
+func (s *cliShell) saveMeta() error {
+	return saveSessionMeta(s.MetaPath, s.Meta)
+}
+
+func (s *cliShell) ensureAgent(ctx context.Context, agentID, llmID string) error {
+	if err := validateAgentID(agentID); err != nil {
+		return err
+	}
+	llm, err := s.Settings.LLM(llmID)
+	if err != nil {
+		return err
+	}
+	if err := s.ensureLLM(llm); err != nil {
+		return err
+	}
+	if err := s.Router.BindAgent(zeroloop.AgentID(agentID), llmID); err != nil {
+		return err
+	}
+	if err := s.Engine.CreateWorkspace(ctx, s.Workspace); err != nil && !errors.Is(err, zeroloop.ErrExists) {
+		return err
+	}
+	ref := zeroloop.AgentRef{WorkspaceID: s.Workspace, AgentID: zeroloop.AgentID(agentID)}
+	if err := s.Engine.CreateAgent(ctx, ref); err != nil && !errors.Is(err, zeroloop.ErrExists) {
+		return err
+	}
+	if s.Meta.Agents == nil {
+		s.Meta.Agents = map[string]sessionAgentMeta{}
+	}
+	s.Meta.Agents[agentID] = sessionAgentMeta{LLMID: llmID}
+	return nil
+}
+
+func (s *cliShell) ensureLLM(llm cliconfig.LLM) error {
+	s.Router.mu.RLock()
+	_, ok := s.Router.byLLMID[llm.ID]
+	s.Router.mu.RUnlock()
+	if ok {
+		return nil
+	}
+	override := ""
+	if llm.ID == s.DefaultLLMID {
+		override = s.ModelOverride
+	}
+	model, err := newModelFromLLM(llm, override, s.Clients)
+	if err != nil {
+		return fmt.Errorf("llm %q: %w", llm.ID, err)
+	}
+	s.Router.RegisterLLM(llm.ID, model)
+	return nil
+}
+
+func (s *cliShell) switchAgent(ctx context.Context, agentID string) error {
+	meta, ok := s.Meta.Agents[agentID]
+	if !ok {
+		return fmt.Errorf("unknown agent %q", agentID)
+	}
+	if err := s.Router.BindAgent(zeroloop.AgentID(agentID), meta.LLMID); err != nil {
+		return err
+	}
+	ref := zeroloop.AgentRef{WorkspaceID: s.Workspace, AgentID: zeroloop.AgentID(agentID)}
+	if _, err := s.Engine.Status(ctx, ref); err != nil {
+		return err
+	}
+	s.Agent = ref
+	s.Meta.ActiveAgent = agentID
+	return nil
 }
 
 func recoverInterrupted(ctx context.Context, store zeroloop.Store, mailbox zeroloop.Mailbox, host agentcli.Recovery) error {
@@ -174,24 +274,18 @@ func recoverInterrupted(ctx context.Context, store zeroloop.Store, mailbox zerol
 		return err
 	}
 	for _, existing := range refs {
-		if existing != ref {
-			return fmt.Errorf("state file contains an agent other than %s/%s", ref.WorkspaceID, ref.AgentID)
+		record, err := store.Load(ctx, existing)
+		if err != nil {
+			return err
 		}
-	}
-	if len(refs) == 0 {
-		return nil
-	}
-	record, err := store.Load(ctx, ref)
-	if err != nil {
-		return err
-	}
-	pending, err := mailbox.ReadAfter(ctx, ref, record.Checkpoint.ConsumedThrough)
-	if err != nil {
-		return err
-	}
-	for _, event := range host.Recover(ref, record, pending) {
-		if _, err := mailbox.Append(ctx, ref, event); err != nil {
-			return fmt.Errorf("record interrupted Bash call: %w", err)
+		pending, err := mailbox.ReadAfter(ctx, existing, record.Checkpoint.ConsumedThrough)
+		if err != nil {
+			return err
+		}
+		for _, event := range host.Recover(existing, record, pending) {
+			if _, err := mailbox.Append(ctx, existing, event); err != nil {
+				return fmt.Errorf("record interrupted Bash call: %w", err)
+			}
 		}
 	}
 	return nil
@@ -224,75 +318,6 @@ func loadConfig(path string) (cliconfig.Config, error) {
 	return config, err
 }
 
-func newModel(settings cliconfig.Config, modelName string, clients clientFactories) (zeroloop.Model, error) {
-	bashTool := map[string]any{
-		"type": "object", "additionalProperties": false,
-		"required": []string{"name", "command"},
-		"properties": map[string]any{
-			"name":    map[string]any{"type": "string", "description": "Short label for the job (what it is doing)."},
-			"command": map[string]any{"type": "string", "description": "Bash command to run."},
-		},
-	}
-	listJobsTool := map[string]any{
-		"type": "object", "additionalProperties": false, "properties": map[string]any{}, "required": []string{},
-	}
-	// Strict tool schemas require every property key to appear in required.
-	readJobTool := map[string]any{
-		"type": "object", "additionalProperties": false,
-		"required": []string{"job_id", "stdout_offset", "stdout_size", "stderr_offset", "stderr_size"},
-		"properties": map[string]any{
-			"job_id":        map[string]any{"type": "string"},
-			"stdout_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Byte offset into stdout; use 0 for the start."},
-			"stdout_size":   map[string]any{"type": "integer", "minimum": 0, "description": "Max stdout bytes to return; 0 means through the end."},
-			"stderr_offset": map[string]any{"type": "integer", "minimum": 0, "description": "Byte offset into stderr; use 0 for the start."},
-			"stderr_size":   map[string]any{"type": "integer", "minimum": 0, "description": "Max stderr bytes to return; 0 means through the end."},
-		},
-	}
-	waitParams := map[string]any{
-		"type": "object", "additionalProperties": false, "properties": map[string]any{},
-		"required": []string{},
-	}
-	switch settings.Provider {
-	case cliconfig.ProviderChat:
-		if clients.Chat == nil {
-			return nil, fmt.Errorf("chat provider is not configured")
-		}
-		client, err := clients.Chat(settings.Chat)
-		if err != nil {
-			return nil, err
-		}
-		return chatcompletions.New(client, chatcompletions.Options{
-			Model: modelName, Instructions: instructions, ContinuationInstruction: continuation,
-			WaitToolName: "wait", BackgroundReceipts: settings.Chat.BackgroundReceipts,
-			Tools: []chatcompletions.Tool{
-				{Name: agentcli.BashTool, Description: "Start a named Bash job; returns job_id immediately.", Async: true, Parameters: bashTool},
-				{Name: agentcli.ListJobsTool, Description: "List jobs with job_id, name, and status.", Parameters: listJobsTool},
-				{Name: agentcli.ReadJobTool, Description: "Read one job's status and a stdout/stderr window. Always pass stdout/stderr offset and size (0 size means through the end).", Parameters: readJobTool},
-				{Name: "wait", Description: "Yield until the next external event. Call last in the response.", Parameters: waitParams},
-			},
-		})
-	default:
-		if clients.Responses == nil {
-			return nil, fmt.Errorf("responses provider is not configured")
-		}
-		client, err := clients.Responses(settings.Responses)
-		if err != nil {
-			return nil, err
-		}
-		return openairesponses.New(client, openairesponses.Options{
-			RemoteStoreResponses: settings.Responses.RemoteStoreResponses,
-			Model:                modelName, Instructions: instructions, ContinuationInstruction: continuation,
-			WaitToolName: "wait", BackgroundReceipts: settings.Responses.BackgroundReceipts,
-			Tools: []openairesponses.Tool{
-				{Name: agentcli.BashTool, Description: "Start a named Bash job; returns job_id immediately.", Async: true, Parameters: bashTool},
-				{Name: agentcli.ListJobsTool, Description: "List jobs with job_id, name, and status.", Parameters: listJobsTool},
-				{Name: agentcli.ReadJobTool, Description: "Read one job's status and a stdout/stderr window. Always pass stdout/stderr offset and size (0 size means through the end).", Parameters: readJobTool},
-				{Name: "wait", Description: "Yield until the next external event. Call last in the response.", Parameters: waitParams},
-			},
-		})
-	}
-}
-
 func openaiOptions(endpoint cliconfig.Endpoint, label string) ([]option.RequestOption, error) {
 	var options []option.RequestOption
 	if endpoint.BaseURL != "" {
@@ -306,24 +331,6 @@ func openaiOptions(endpoint cliconfig.Endpoint, label string) ([]option.RequestO
 		options = append(options, option.WithAPIKey(key))
 	}
 	return options, nil
-}
-
-func newResponsesClient(settings cliconfig.Responses) (openairesponses.Client, error) {
-	options, err := openaiOptions(settings.Endpoint, "Responses")
-	if err != nil {
-		return nil, err
-	}
-	client := openai.NewClient(options...)
-	return &client.Responses, nil
-}
-
-func newChatClient(settings cliconfig.Chat) (chatcompletions.Client, error) {
-	options, err := openaiOptions(settings.Endpoint, "chat")
-	if err != nil {
-		return nil, err
-	}
-	client := openai.NewClient(options...)
-	return &client.Chat.Completions, nil
 }
 
 func defaultModel(provider string) string {
@@ -367,19 +374,20 @@ func readLines(ctx context.Context, input io.Reader) <-chan line {
 	return lines
 }
 
-func terminalSession(ctx context.Context, input io.Reader, session agentcli.Session, terminal bool) error {
+func terminalSession(ctx context.Context, input io.Reader, shell *cliShell, terminal bool) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	lines := readLines(ctx, input)
 	for {
 		if terminal {
-			fmt.Fprint(session.Log, "agent> ")
+			fmt.Fprintf(shell.Log, "%s> ", shell.Agent.AgentID)
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case item, ok := <-lines:
 			if !ok {
+				session := agentcli.Session{Engine: shell.Engine, Jobs: shell.Host, Agent: shell.Agent, Log: shell.Log}
 				_, err := session.Await(ctx)
 				return err
 			}
@@ -393,39 +401,68 @@ func terminalSession(ctx context.Context, input io.Reader, session agentcli.Sess
 			if text == ":quit" {
 				return nil
 			}
-			if err := handleLine(ctx, session, text); err != nil {
+			if err := handleLine(ctx, shell, text); err != nil {
 				if !terminal {
 					return err
 				}
-				fmt.Fprintln(session.Log, err)
+				fmt.Fprintln(shell.Log, err)
 			}
 		}
 	}
 }
 
-func handleLine(ctx context.Context, session agentcli.Session, text string) error {
+func handleLine(ctx context.Context, shell *cliShell, text string) error {
+	session := agentcli.Session{Engine: shell.Engine, Jobs: shell.Host, Agent: shell.Agent, Log: shell.Log}
 	switch {
 	case text == ":status":
-		status, err := session.Engine.Status(ctx, session.Agent)
+		status, err := shell.Engine.Status(ctx, shell.Agent)
 		if err != nil {
 			return err
 		}
-		fmt.Fprintf(session.Log, "%s (pending: %d)\n", status.State, status.Pending)
+		llm := shell.Meta.Agents[string(shell.Agent.AgentID)].LLMID
+		fmt.Fprintf(shell.Log, "agent=%s llm=%s %s (pending: %d)\n", shell.Agent.AgentID, llm, status.State, status.Pending)
 		if status.Failure != "" {
-			fmt.Fprintln(session.Log, status.Failure)
+			fmt.Fprintln(shell.Log, status.Failure)
 		}
 		return nil
+	case text == ":llms":
+		for _, llm := range shell.Settings.Summaries() {
+			key := "missing"
+			if llm.KeyPresent {
+				key = "set"
+			}
+			mark := ""
+			if llm.Default {
+				mark = "*"
+			}
+			fmt.Fprintf(shell.Log, "%s%s\t%s\t%s\t%s\t%s\t%s\n",
+				llm.ID, mark, llm.Provider, llm.Model, llm.BaseURL, llm.APIKeyEnv, key)
+		}
+		return nil
+	case text == ":agents":
+		for id, meta := range shell.Meta.Agents {
+			mark := ""
+			if id == shell.Meta.ActiveAgent {
+				mark = "*"
+			}
+			fmt.Fprintf(shell.Log, "%s%s\tllm=%s\n", id, mark, meta.LLMID)
+		}
+		return nil
+	case strings.HasPrefix(text, ":new-agent"):
+		return newAgentCommand(ctx, shell, text)
+	case strings.HasPrefix(text, ":use"):
+		return useAgentCommand(ctx, shell, text)
 	case text == ":jobs":
-		for _, job := range session.Jobs.ListJobs() {
-			fmt.Fprintf(session.Log, "%s\t%s\t%s\tstdout=%d stderr=%d\n", job.JobID, job.Status, job.Name, job.StdoutLen, job.StderrLen)
+		for _, job := range shell.Host.ListJobs() {
+			fmt.Fprintf(shell.Log, "%s\t%s\t%s\tstdout=%d stderr=%d\n", job.JobID, job.Status, job.Name, job.StdoutLen, job.StderrLen)
 		}
 		return nil
 	case strings.HasPrefix(text, ":job"):
 		return printJob(session, text)
 	case text == ":stop":
-		return session.Engine.Stop(ctx, session.Agent)
+		return shell.Engine.Stop(ctx, shell.Agent)
 	case text == ":resume" || text == ":start":
-		if err := session.Engine.Resume(ctx, session.Agent); err != nil {
+		if err := shell.Engine.Resume(ctx, shell.Agent); err != nil {
 			return err
 		}
 	default:
@@ -435,9 +472,50 @@ func handleLine(ctx context.Context, session agentcli.Session, text string) erro
 	}
 	status, err := session.Await(ctx)
 	if err == nil && status.State == zeroloop.Stopped {
-		fmt.Fprintln(session.Log, "agent is stopped; use :start or :resume to continue")
+		fmt.Fprintln(shell.Log, "agent is stopped; use :start or :resume to continue")
 	}
 	return err
+}
+
+func newAgentCommand(ctx context.Context, shell *cliShell, text string) error {
+	fields := strings.Fields(text)
+	if len(fields) < 2 || len(fields) > 3 {
+		return fmt.Errorf("usage: :new-agent <agent_id> [llm_id]")
+	}
+	agentID := fields[1]
+	llmID := shell.DefaultLLMID
+	if len(fields) == 3 {
+		llmID = fields[2]
+	}
+	if _, exists := shell.Meta.Agents[agentID]; exists {
+		return fmt.Errorf("agent %q already exists", agentID)
+	}
+	if err := shell.ensureAgent(ctx, agentID, llmID); err != nil {
+		return err
+	}
+	if err := shell.switchAgent(ctx, agentID); err != nil {
+		return err
+	}
+	if err := shell.saveMeta(); err != nil {
+		return err
+	}
+	fmt.Fprintf(shell.Log, "created agent %s with llm %s\n", agentID, llmID)
+	return nil
+}
+
+func useAgentCommand(ctx context.Context, shell *cliShell, text string) error {
+	fields := strings.Fields(text)
+	if len(fields) != 2 {
+		return fmt.Errorf("usage: :use <agent_id>")
+	}
+	if err := shell.switchAgent(ctx, fields[1]); err != nil {
+		return err
+	}
+	if err := shell.saveMeta(); err != nil {
+		return err
+	}
+	fmt.Fprintf(shell.Log, "switched to agent %s (llm %s)\n", shell.Agent.AgentID, shell.Meta.Agents[fields[1]].LLMID)
+	return nil
 }
 
 func printJob(session agentcli.Session, text string) error {

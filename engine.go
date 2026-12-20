@@ -321,10 +321,46 @@ func (e *engine) Close(ctx context.Context) error {
 	e.mu.Unlock()
 	select {
 	case <-e.done:
-		return nil
+		// Workers have released ownership. Persist a clean checkpoint before the
+		// process exits so a planned restart does not look like a mid-run crash:
+		// Running with no leftover deliveries becomes Waiting; Running that still
+		// has deliveries stays Running so reopen can replay them.
+		return e.persistShutdownCheckpoint(ctx)
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// persistShutdownCheckpoint writes durable agent state after workers stop.
+func (e *engine) persistShutdownCheckpoint(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	refs, err := e.options.Store.ListAgents(ctx)
+	if err != nil {
+		return err
+	}
+	var first error
+	for _, ref := range refs {
+		if err := e.parkIfCleanRunning(ctx, ref); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+func (e *engine) parkIfCleanRunning(ctx context.Context, ref AgentRef) error {
+	record, err := e.options.Store.Load(ctx, ref)
+	if err != nil {
+		return err
+	}
+	if record.Checkpoint.State != Running || len(record.Checkpoint.Deliveries) != 0 {
+		return nil
+	}
+	next := record.Checkpoint
+	next.State = Waiting
+	_, err = e.options.Store.Commit(ctx, ref, record.Revision, next, nil)
+	return err
 }
 
 func (e *engine) begin() error {

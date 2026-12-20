@@ -2,34 +2,43 @@ package webui
 
 import "encoding/json"
 
-// Envelope is the WebSocket wire format. The transport is message-driven;
-// the browser correlates req/res by id.
-type Envelope struct {
-	ID     string          `json:"id,omitempty"`
-	Type   string          `json:"type"` // req | res | event
-	Method string          `json:"method,omitempty"`
-	Params json.RawMessage `json:"params,omitempty"`
-	OK     *bool           `json:"ok,omitempty"`
-	Result any             `json:"result,omitempty"`
-	Error  string          `json:"error,omitempty"`
-	Name   string          `json:"name,omitempty"`
-	Payload any            `json:"payload,omitempty"`
+// Request is a client → server packet on the WebSocket.
+// {"reqId":"r-xxx","action":"listItems","payload":{...}}
+type Request struct {
+	ReqID   string          `json:"reqId"`
+	Action  string          `json:"action"`
+	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
-func resOK(id string, result any) Envelope {
-	ok := true
-	return Envelope{ID: id, Type: "res", OK: &ok, Result: result}
+// Response is a server → client answer correlated by reqId.
+// {"reqId":"r-xxx","ok":true,"data":{...},"error":null}
+type Response struct {
+	ReqID string `json:"reqId"`
+	OK    bool   `json:"ok"`
+	Data  any    `json:"data,omitempty"`
+	Error string `json:"error,omitempty"`
 }
 
-func resErr(id string, err error) Envelope {
-	ok := false
+// Notify is a server → client push without reqId.
+// {"type":"notify","event":"itemUpdated","payload":{...}}
+type Notify struct {
+	Type    string `json:"type"`
+	Event   string `json:"event"`
+	Payload any    `json:"payload,omitempty"`
+}
+
+func resOK(reqID string, data any) Response {
+	return Response{ReqID: reqID, OK: true, Data: data}
+}
+
+func resErr(reqID string, err error) Response {
 	msg := "error"
 	if err != nil {
 		msg = err.Error()
 	}
-	return Envelope{ID: id, Type: "res", OK: &ok, Error: msg}
+	return Response{ReqID: reqID, OK: false, Error: msg}
 }
 
-func eventMsg(name string, payload any) Envelope {
-	return Envelope{Type: "event", Name: name, Payload: payload}
+func notifyMsg(event string, payload any) Notify {
+	return Notify{Type: "notify", Event: event, Payload: payload}
 }

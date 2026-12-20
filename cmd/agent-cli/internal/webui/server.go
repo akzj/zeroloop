@@ -93,7 +93,7 @@ func (s *Server) fanout(ctx context.Context) {
 			if !ok {
 				return
 			}
-			s.broadcast(eventMsg(ev.Name, ev.Payload))
+			s.broadcast(notifyMsg(ev.Name, ev.Payload))
 		}
 	}
 }
@@ -126,7 +126,7 @@ func (s *Server) watchIndex(ctx context.Context) {
 				lastMod = st2.ModTime()
 				lastSize = st2.Size()
 			}
-			s.broadcast(eventMsg("ui.reload", map[string]any{
+			s.broadcast(notifyMsg("ui.reload", map[string]any{
 				"path": s.IndexPath,
 				"at":   time.Now().UTC().Format(time.RFC3339Nano),
 			}))
@@ -169,7 +169,7 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 
 	ctx := r.Context()
 	if snap, err := s.App.Snapshot(ctx); err == nil {
-		_ = writeJSON(ctx, conn, eventMsg("snapshot", snap))
+		_ = writeJSON(ctx, conn, notifyMsg("snapshot", snap))
 	}
 
 	for {
@@ -177,22 +177,22 @@ func (s *Server) serveWS(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
-		var env Envelope
-		if err := json.Unmarshal(data, &env); err != nil || env.Type != "req" {
-			_ = writeJSON(ctx, conn, resErr(env.ID, fmt.Errorf("invalid request envelope")))
+		var req Request
+		if err := json.Unmarshal(data, &req); err != nil || req.ReqID == "" || req.Action == "" {
+			_ = writeJSON(ctx, conn, resErr(req.ReqID, fmt.Errorf("invalid request packet")))
 			continue
 		}
-		result, err := s.handle(ctx, env)
+		result, err := s.handle(ctx, req.Action, req.Payload)
 		if err != nil {
-			_ = writeJSON(ctx, conn, resErr(env.ID, err))
+			_ = writeJSON(ctx, conn, resErr(req.ReqID, err))
 			continue
 		}
-		_ = writeJSON(ctx, conn, resOK(env.ID, result))
+		_ = writeJSON(ctx, conn, resOK(req.ReqID, result))
 	}
 }
 
-func (s *Server) handle(ctx context.Context, env Envelope) (any, error) {
-	switch env.Method {
+func (s *Server) handle(ctx context.Context, action string, payload json.RawMessage) (any, error) {
+	switch action {
 	case "snapshot":
 		return s.App.Snapshot(ctx)
 	case "history":
@@ -216,7 +216,7 @@ func (s *Server) handle(ctx context.Context, env Envelope) (any, error) {
 		return s.App.Host.ListJobs(), nil
 	case "job":
 		var req agentcli.JobReadRequest
-		if err := decodeParams(env.Params, &req); err != nil || req.JobID == "" {
+		if err := decodeParams(payload, &req); err != nil || req.JobID == "" {
 			return nil, fmt.Errorf("job requires job_id")
 		}
 		return s.App.Host.ReadJob(req)
@@ -225,7 +225,7 @@ func (s *Server) handle(ctx context.Context, env Envelope) (any, error) {
 			AgentID string `json:"agent_id"`
 			LLMID   string `json:"llm_id"`
 		}
-		if err := decodeParams(env.Params, &p); err != nil || p.AgentID == "" {
+		if err := decodeParams(payload, &p); err != nil || p.AgentID == "" {
 			return nil, fmt.Errorf("new_agent requires agent_id")
 		}
 		if err := s.App.NewAgent(ctx, p.AgentID, p.LLMID); err != nil {
@@ -236,7 +236,7 @@ func (s *Server) handle(ctx context.Context, env Envelope) (any, error) {
 		var p struct {
 			AgentID string `json:"agent_id"`
 		}
-		if err := decodeParams(env.Params, &p); err != nil || p.AgentID == "" {
+		if err := decodeParams(payload, &p); err != nil || p.AgentID == "" {
 			return nil, fmt.Errorf("use requires agent_id")
 		}
 		if err := s.App.SwitchAgent(ctx, p.AgentID); err != nil {
@@ -258,7 +258,7 @@ func (s *Server) handle(ctx context.Context, env Envelope) (any, error) {
 		var p struct {
 			Text string `json:"text"`
 		}
-		if err := decodeParams(env.Params, &p); err != nil || p.Text == "" {
+		if err := decodeParams(payload, &p); err != nil || p.Text == "" {
 			return nil, fmt.Errorf("send requires text")
 		}
 		if err := s.App.Send(ctx, p.Text); err != nil {
@@ -267,7 +267,7 @@ func (s *Server) handle(ctx context.Context, env Envelope) (any, error) {
 		go s.runIdle(context.WithoutCancel(ctx))
 		return map[string]any{"accepted": true}, nil
 	default:
-		return nil, fmt.Errorf("unknown method %q", env.Method)
+		return nil, fmt.Errorf("unknown action %q", action)
 	}
 }
 
@@ -275,16 +275,16 @@ func (s *Server) runIdle(ctx context.Context) {
 	_, _ = s.App.RunToIdle(ctx)
 }
 
-func (s *Server) broadcast(env Envelope) {
+func (s *Server) broadcast(n Notify) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for conn := range s.clients {
-		_ = writeJSON(context.Background(), conn, env)
+		_ = writeJSON(context.Background(), conn, n)
 	}
 }
 
-func writeJSON(ctx context.Context, conn *websocket.Conn, env Envelope) error {
-	data, err := json.Marshal(env)
+func writeJSON(ctx context.Context, conn *websocket.Conn, v any) error {
+	data, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
@@ -293,7 +293,7 @@ func writeJSON(ctx context.Context, conn *websocket.Conn, env Envelope) error {
 
 func decodeParams(raw json.RawMessage, dst any) error {
 	if len(raw) == 0 {
-		return fmt.Errorf("missing params")
+		return fmt.Errorf("missing payload")
 	}
 	return json.Unmarshal(raw, dst)
 }

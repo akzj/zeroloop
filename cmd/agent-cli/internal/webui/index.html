@@ -1,463 +1,347 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
 <title>zeroloop</title>
-<style>
-  :root {
-    --bg: #0f1117;
-    --panel: #161a22;
-    --line: #2a3140;
-    --text: #e8eaef;
-    --muted: #8b93a7;
-    --accent: #6ea8fe;
-    --ok: #3dd68c;
-    --warn: #f0b429;
-    --err: #ff6b6b;
-    --user: #243044;
-    --bot: #1a1f2b;
-    --mono: "IBM Plex Mono", "SF Mono", ui-monospace, monospace;
-    --sans: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
-  }
-  * { box-sizing: border-box; }
-  html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 var(--sans); }
-  body { display: grid; grid-template-rows: auto 1fr; min-height: 100%; }
-  header {
-    display: flex; align-items: center; gap: .85rem; padding: .7rem 1rem;
-    border-bottom: 1px solid var(--line);
-    background: linear-gradient(180deg, #171c28, var(--bg));
-  }
-  header h1 { margin: 0; font: 600 1.05rem/1 var(--sans); letter-spacing: .02em; }
-  .pill {
-    display: inline-flex; align-items: center; gap: .35rem;
-    font: .75rem/1 var(--mono); color: var(--muted);
-    background: #12161f; border: 1px solid var(--line); border-radius: 999px;
-    padding: .35rem .65rem;
-  }
-  .pill b { color: var(--text); font-weight: 600; }
-  .pill .dot { width: .45rem; height: .45rem; border-radius: 50%; background: var(--muted); }
-  .pill .dot.waiting { background: var(--ok); }
-  .pill .dot.running, .pill .dot.busy { background: var(--warn); }
-  .pill .dot.stopped, .pill .dot.failed { background: var(--err); }
-  #conn { margin-left: auto; font: .75rem var(--mono); }
-  #conn.ok { color: var(--ok); }
-  #conn.bad { color: var(--err); }
-  .layout {
-    display: grid; grid-template-columns: minmax(0, 1fr) 300px;
-    min-height: 0; height: 100%;
-  }
-  @media (max-width: 900px) {
-    .layout { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
-    .side { max-height: 38vh; border-left: 0; border-top: 1px solid var(--line); }
-  }
-  .chat {
-    display: grid; grid-template-rows: 1fr auto; min-height: 0; min-width: 0;
-  }
-  #messages {
-    overflow: auto; padding: 1rem 1.1rem 1.25rem;
-    display: flex; flex-direction: column; gap: .75rem;
-  }
-  .msg {
-    max-width: min(720px, 92%);
-    padding: .7rem .9rem;
-    border-radius: 12px;
-    white-space: pre-wrap; word-break: break-word;
-  }
-  .msg.user {
-    align-self: flex-end;
-    background: var(--user);
-    border: 1px solid #31425c;
-  }
-  .msg.assistant {
-    align-self: flex-start;
-    background: var(--bot);
-    border: 1px solid var(--line);
-  }
-  .msg .who {
-    font: .68rem/1 var(--mono); color: var(--muted);
-    margin-bottom: .35rem; text-transform: uppercase; letter-spacing: .06em;
-  }
-  .msg .body { font-size: .95rem; line-height: 1.5; }
-  .msg.tool-line, .msg.sys, .msg.err {
-    align-self: center; max-width: 92%;
-    background: transparent; border: 0; padding: .15rem 0;
-    font: .75rem/1.4 var(--mono); color: var(--muted);
-  }
-  .msg.tool-line { color: #c9b27a; }
-  .msg.err { color: var(--err); }
-  .empty-chat {
-    margin: auto; text-align: center; color: var(--muted); padding: 2rem 1rem;
-  }
-  .empty-chat strong { display: block; color: var(--text); font-size: 1rem; margin-bottom: .35rem; }
-  .composer {
-    position: relative;
-    border-top: 1px solid var(--line);
-    background: #12161f;
-    padding: .85rem 1rem 1rem;
-  }
-  .composer-row { display: flex; gap: .55rem; align-items: flex-end; }
-  .composer textarea {
-    flex: 1; min-width: 0; min-height: 44px; max-height: 160px; resize: none;
-    background: #0c0f15; color: var(--text); border: 1px solid var(--line);
-    border-radius: 10px; padding: .7rem .85rem; font: 14px/1.4 var(--sans);
-  }
-  .composer textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
-  .composer button.send {
-    background: var(--accent); color: #0b1020; border: 0; border-radius: 10px;
-    padding: .7rem 1.05rem; font-weight: 650; cursor: pointer; height: 44px;
-  }
-  .composer button.send:disabled { opacity: .45; cursor: default; }
-  .hint { color: var(--muted); font-size: .72rem; margin-top: .45rem; }
-  #slash {
-    display: none;
-    position: absolute; left: 1rem; right: 1rem; bottom: calc(100% - .2rem);
-    max-height: min(42vh, 320px); overflow: auto;
-    background: #0e1118; border: 1px solid var(--line); border-radius: 10px 10px 0 0;
-    box-shadow: 0 -12px 32px rgba(0,0,0,.4); z-index: 5;
-  }
-  #slash.open { display: block; }
-  #slash .hd {
-    padding: .45rem .75rem; font-size: .68rem; letter-spacing: .08em; text-transform: uppercase;
-    color: var(--muted); border-bottom: 1px solid var(--line);
-  }
-  #slash .item {
-    display: grid; grid-template-columns: 9.5rem 1fr; gap: .75rem; align-items: baseline;
-    width: 100%; text-align: left; background: transparent; color: var(--text);
-    border: 0; border-bottom: 1px solid #1a1e28; padding: .55rem .75rem; cursor: pointer;
-    font: 13px/1.35 var(--sans);
-  }
-  #slash .item:hover, #slash .item.active { background: #1a2438; }
-  #slash .item .cmd { font-family: var(--mono); color: var(--accent); font-weight: 600; }
-  #slash .item .desc { color: var(--muted); font-size: .8rem; }
-  #slash .empty { padding: .75rem; color: var(--muted); font-size: .85rem; }
-  .side {
-    border-left: 1px solid var(--line); background: var(--panel);
-    overflow: auto; padding: .85rem .9rem 1.2rem;
-    display: flex; flex-direction: column; min-height: 0;
-  }
-  .side h2 {
-    margin: 0 0 .55rem; font-size: .68rem; text-transform: uppercase;
-    letter-spacing: .08em; color: var(--muted);
-  }
-  .side section { margin-bottom: 1.15rem; }
-  .side section.jobs-sec { display: flex; flex-direction: column; min-height: 0; flex: 1; }
-  .list { display: flex; flex-direction: column; gap: .35rem; }
-  .list.scroll {
-    max-height: 220px; overflow: auto; padding-right: .15rem;
-    border: 1px solid transparent;
-  }
-  .list.scroll.jobs {
-    max-height: min(42vh, 360px); min-height: 120px;
-  }
-  .card {
-    background: #12161f; border: 1px solid var(--line); border-radius: 8px;
-    padding: .55rem .65rem; font-size: .82rem;
-  }
-  .card button {
-    all: unset; cursor: pointer; display: block; width: 100%;
-  }
-  .card button:hover .title { color: var(--accent); }
-  .card .title { font-family: var(--mono); font-weight: 600; }
-  .card .sub { color: var(--muted); font-size: .75rem; margin-top: .2rem; word-break: break-all; }
-  .card.active { border-color: #3d5f99; background: #182033; }
-  .card .mark { color: var(--accent); margin-left: .25rem; }
-  .status-line { font-family: var(--mono); font-size: .78rem; color: var(--text); }
-  .status-line span { color: var(--muted); }
-  .toast {
-    font: .75rem/1.35 var(--mono); color: var(--muted);
-    padding: .4rem .5rem; border-left: 2px solid var(--accent);
-    margin-bottom: .5rem; white-space: pre-wrap; word-break: break-word;
-  }
-  .toast.err { border-color: var(--err); color: #ffb4b4; }
-  .side-hd { display: flex; align-items: center; justify-content: space-between; gap: .5rem; margin-bottom: .55rem; }
-  .side-hd h2 { margin: 0; }
-  .side-hd button {
-    background: #243044; color: var(--text); border: 1px solid var(--line);
-    border-radius: 6px; padding: .25rem .55rem; font-size: .72rem; cursor: pointer;
-  }
-  .side-hd button:hover { border-color: var(--accent); color: var(--accent); }
-  .modal-backdrop {
-    display: none; position: fixed; inset: 0; z-index: 40;
-    background: rgba(6, 8, 14, .62); align-items: center; justify-content: center;
-    padding: 1rem;
-  }
-  .modal-backdrop.open { display: flex; }
-  .modal {
-    width: min(420px, 100%); background: #141821; border: 1px solid var(--line);
-    border-radius: 12px; box-shadow: 0 18px 48px rgba(0,0,0,.45); padding: 1rem 1.05rem 1.05rem;
-  }
-  .modal h3 { margin: 0 0 .85rem; font-size: 1rem; }
-  .modal label {
-    display: block; font-size: .72rem; letter-spacing: .06em; text-transform: uppercase;
-    color: var(--muted); margin: 0 0 .35rem;
-  }
-  .modal .field { margin-bottom: .85rem; }
-  .modal input, .modal select {
-    width: 100%; background: #0c0f15; color: var(--text); border: 1px solid var(--line);
-    border-radius: 8px; padding: .6rem .7rem; font: 14px var(--sans);
-  }
-  .modal input:focus, .modal select:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
-  .modal .actions { display: flex; justify-content: flex-end; gap: .5rem; margin-top: 1rem; }
-  .modal .actions button {
-    border: 0; border-radius: 8px; padding: .55rem .9rem; font-weight: 600; cursor: pointer;
-  }
-  .modal .actions .cancel { background: #243044; color: var(--text); }
-  .modal .actions .ok { background: var(--accent); color: #0b1020; }
-  .modal .actions .ok:disabled { opacity: .45; cursor: default; }
-  .modal .err { color: var(--err); font-size: .8rem; min-height: 1.1em; margin-top: .25rem; }
-  .modal.wide { width: min(720px, 100%); max-height: min(86vh, 900px); display: flex; flex-direction: column; }
-  .modal.wide .detail-meta {
-    font: .78rem/1.45 var(--mono); color: var(--muted); margin-bottom: .65rem;
-    white-space: pre-wrap; word-break: break-word;
-  }
-  .modal.wide .detail-body {
-    flex: 1; min-height: 0; overflow: auto;
-    background: #0c0f15; border: 1px solid var(--line); border-radius: 8px;
-    padding: .7rem .8rem; font: .78rem/1.45 var(--mono); white-space: pre-wrap; word-break: break-word;
-  }
-  .modal.wide .detail-body h4 {
-    margin: .85rem 0 .35rem; font-size: .68rem; letter-spacing: .08em;
-    text-transform: uppercase; color: var(--accent);
-  }
-  .modal.wide .detail-body h4:first-child { margin-top: 0; }
 
-  .msg .body :first-child { margin-top: 0; }
-  .msg .body :last-child { margin-bottom: 0; }
-  .msg .body p { margin: .25rem 0; }
-  .msg .body h1, .msg .body h2, .msg .body h3,
-  .msg .body h4, .msg .body h5, .msg .body h6 {
-    margin: .6rem 0 .25rem; font-size: 1.05em; line-height: 1.3;
-  }
-  .msg .body pre {
-    background: #0c0f15; border: 1px solid var(--line); border-radius: 8px;
+<!-- 依赖引入清单（全部 CDN，无构建环境） -->
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://unpkg.com/rxjs@7/dist/bundles/rxjs.umd.min.js"></script>
+<!-- htmx 可选：普通 HTTP 局部刷新（本页 WS 实时业务不走它） -->
+<script src="https://unpkg.com/htmx.org@2.0.3"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
+
+<style>
+  /* ---------- Markdown 渲染（聊天气泡内） ---------- */
+  .md :first-child { margin-top: 0; }
+  .md :last-child { margin-bottom: 0; }
+  .md p { margin: .25rem 0; }
+  .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: .6rem 0 .25rem; font-size: 1.05em; line-height: 1.3; }
+  .md pre {
+    background: #0c0f15; border: 1px solid #232a38; border-radius: 8px;
     padding: .6rem .7rem; overflow-x: auto; margin: .45rem 0;
-    font: .8rem/1.5 var(--mono);
+    font: .8rem/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
   }
-  .msg .body code {
-    font: .82rem/1.4 var(--mono); background: #0c0f15; color: #c9d4e8;
-    border: 1px solid #232a38; border-radius: 5px; padding: .05rem .3rem;
+  .md code {
+    font: .82rem/1.4 ui-monospace, SFMono-Regular, Menlo, monospace;
+    background: #0c0f15; color: #c9d4e8; border: 1px solid #232a38;
+    border-radius: 5px; padding: .05rem .3rem;
   }
-  .msg .body pre code { background: transparent; border: 0; padding: 0; }
-  .msg .body a { color: var(--accent); }
-  .msg .body ul, .msg .body ol { margin: .25rem 0; padding-left: 1.4rem; }
-  .msg .body blockquote {
-    margin: .35rem 0; padding: .1rem .7rem;
-    border-left: 3px solid var(--accent); color: var(--muted);
-  }
-  .msg .body hr { border: 0; border-top: 1px solid var(--line); margin: .5rem 0; }
+  .md pre code { background: transparent; border: 0; padding: 0; }
+  .md a { color: #6ea8fe; }
+  .md ul, .md ol { margin: .25rem 0; padding-left: 1.4rem; }
+  .md blockquote { margin: .35rem 0; padding: .1rem .7rem; border-left: 3px solid #6ea8fe; color: #8b93a7; }
+  .md hr { border: 0; border-top: 1px solid #2a3140; margin: .5rem 0; }
+
+  /* ---------- 细调 ---------- */
+  html, body { height: 100%; }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { background: #2a3140; border-radius: 4px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  .msg-tool { font-family: ui-monospace, monospace; font-size: .75rem; color: #c9b27a; }
+  .msg-sys  { font-family: ui-monospace, monospace; font-size: .75rem; color: #8b93a7; }
+  .msg-err  { font-family: ui-monospace, monospace; font-size: .75rem; color: #ff6b6b; }
 </style>
 </head>
-<body>
-<header>
-  <h1>zeroloop</h1>
-  <div class="pill" id="sessionPill"><b id="agentLabel">—</b> · <span id="llmLabel">—</span></div>
-  <div class="pill" id="statePill"><span class="dot" id="stateDot"></span><b id="stateLabel">—</b></div>
-  <div id="conn" class="bad">disconnected</div>
+
+<body class="bg-[#0f1117] text-[#e8eaef] text-sm h-screen flex flex-col" x-data="app">
+
+<!-- ================= Header ================= -->
+<header class="flex items-center gap-3 px-4 py-3 border-b border-[#2a3140] bg-gradient-to-b from-[#171c28] to-[#0f1117]">
+  <h1 class="font-semibold tracking-wide text-base">zeroloop</h1>
+  <span class="px-2.5 py-1 rounded-full border border-[#2a3140] bg-[#12161f] text-xs text-[#8b93a7] font-mono">
+    <b class="text-[#e8eaef]" x-text="agent">—</b> · <span x-text="llm">—</span>
+  </span>
+  <span class="px-2.5 py-1 rounded-full border border-[#2a3140] bg-[#12161f] text-xs text-[#8b93a7] font-mono inline-flex items-center gap-1.5">
+    <span class="w-2 h-2 rounded-full" :class="stateDotClass"
+          x-bind:style="{ background: stateColor }"></span>
+    <b x-text="state">—</b>
+  </span>
+  <div class="ml-auto text-xs font-mono" :class="conn === 'connected' ? 'text-[#3dd68c]' : 'text-[#ff6b6b]'"
+       x-text="'● ' + conn">disconnected</div>
 </header>
-<div class="layout">
-  <section class="chat">
-    <div id="messages" aria-label="chat">
-      <div class="empty-chat" id="emptyHint">
-        <strong>Chat with the active agent</strong>
-        Type a message below. Use <code>/</code> for commands — results stay in the side panel.
-      </div>
+
+<!-- ================= Main ================= -->
+<div class="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[1fr_300px]">
+
+  <!-- Chat -->
+  <section class="flex flex-col min-h-0 min-w-0">
+    <div id="messages" class="flex-1 min-h-0 overflow-y-auto px-4 py-4 space-y-3" x-ref="messages">
+      <template x-if="!msgs.length">
+        <div class="h-full flex flex-col items-center justify-center text-center text-[#8b93a7] px-6">
+          <strong class="text-[#e8eaef] text-base block mb-1">Chat with the active agent</strong>
+          <div class="text-xs">Type a message below. Commands start with <code class="text-[#6ea8fe]">/</code>.</div>
+        </div>
+      </template>
+      <template x-for="m in msgs" :key="m.key">
+        <div
+          :class="m.role === 'user' ? 'ml-auto bg-[#243044] border border-[#31425c]'
+                 : m.role === 'assistant' ? 'mr-auto bg-[#1a1f2b] border border-[#2a3140]'
+                 : m.role === 'tool-line' ? 'msg-tool mx-auto'
+                 : m.role === 'err' ? 'msg-err mx-auto'
+                 : 'msg-sys mx-auto'"
+          class="max-w-[92%] md:max-w-[720px] rounded-xl px-3.5 py-2.5 break-words">
+          <template x-if="m.role === 'user' || m.role === 'assistant'">
+            <div>
+              <div class="text-[10px] uppercase tracking-widest text-[#8b93a7] mb-1"
+                   x-text="m.role === 'user' ? 'you' : 'agent'"></div>
+              <div class="md leading-relaxed" x-html="md(m.text)"></div>
+            </div>
+          </template>
+          <template x-if="m.role !== 'user' && m.role !== 'assistant'">
+            <div x-text="m.text"></div>
+          </template>
+        </div>
+      </template>
     </div>
-    <div class="composer">
-      <div id="slash" role="listbox" aria-label="slash commands"></div>
-      <div class="composer-row">
-        <textarea id="prompt" rows="1" placeholder="Message the agent…  (/ for commands)" autocomplete="off" spellcheck="true"></textarea>
-        <button class="send" id="send" type="button">Send</button>
+
+    <!-- Composer -->
+    <div class="border-t border-[#2a3140] bg-[#12161f] px-4 pt-3 pb-4">
+      <template x-if="slashOpen">
+        <div class="mb-2 flex flex-wrap gap-1.5">
+          <template x-for="c in slashItems" :key="c.cmd">
+            <button type="button"
+              class="px-2.5 py-1 rounded-md text-xs bg-[#1a2438] border border-[#2a3140] text-[#6ea8fe] hover:border-[#6ea8fe]"
+              x-text="c.cmd + ' — ' + c.desc"
+              @click="pickCommand(c)"></button>
+          </template>
+        </div>
+      </template>
+      <div class="flex gap-2 items-end">
+        <textarea x-model="input" rows="1" placeholder="Message the agent…  ( / for commands)"
+          class="flex-1 resize-none bg-[#0c0f15] text-[#e8eaef] border border-[#2a3140] rounded-lg px-3 py-2 focus:outline-none focus:border-[#6ea8fe]"
+          @input="syncSlash()" @keydown="onKeydown($event)"></textarea>
+        <button @click="send()" :disabled="busy || !input.trim()"
+          class="h-[42px] px-4 rounded-lg bg-[#6ea8fe] text-[#0b1020] font-semibold disabled:opacity-40">
+          Send</button>
       </div>
-      <div class="hint">Enter send · Shift+Enter newline · / commands update the right panel</div>
+      <div class="mt-2 text-[11px] text-[#8b93a7]">
+        Enter send · Shift+Enter newline · <code class="text-[#6ea8fe]">/</code> commands update the right panel
+      </div>
     </div>
   </section>
-  <aside class="side">
+
+  <!-- Side -->
+  <aside class="border-l border-[#2a3140] bg-[#161a22] overflow-y-auto p-3 space-y-5 lg:h-full">
+    <!-- Status -->
     <section>
-      <h2>Status</h2>
-      <div class="card status-line" id="statusBox"><span>waiting for snapshot…</span></div>
-      <div id="cmdToast"></div>
-    </section>
-    <section>
-      <div class="side-hd">
-        <h2>Agents</h2>
-        <button type="button" id="btnNewAgent">+ new</button>
+      <h2 class="text-[10px] uppercase tracking-widest text-[#8b93a7] mb-2">Status</h2>
+      <div class="rounded-lg bg-[#12161f] border border-[#2a3140] p-3 font-mono text-xs space-y-1">
+        <div>agent <b x-text="agent"></b> · llm <b x-text="llm"></b></div>
+        <div>state <b x-text="state"></b> · pending <b x-text="pendingN"></b></div>
+        <div class="text-[#ff6b6b] break-all" x-show="failure" x-text="failure"></div>
       </div>
-      <div class="list scroll" id="agentsBox"></div>
+      <!-- Toasts -->
+      <div class="mt-2 space-y-1.5">
+        <template x-for="(t, i) in toasts" :key="i">
+          <div class="text-xs font-mono px-2 py-1 border-l-2 rounded-r text-[#8b93a7] break-all whitespace-pre-wrap"
+               :class="t.err ? 'border-[#ff6b6b] text-[#ffb4b4]' : 'border-[#6ea8fe]'"
+               x-text="t.text"></div>
+        </template>
+      </div>
     </section>
+
+    <!-- Agents -->
     <section>
-      <h2>LLMs</h2>
-      <div class="list scroll" id="llmsBox"></div>
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="text-[10px] uppercase tracking-widest text-[#8b93a7]">Agents</h2>
+        <button @click="openNewAgent()" class="text-[11px] px-2 py-0.5 rounded border border-[#2a3140] text-[#e8eaef] hover:border-[#6ea8fe] hover:text-[#6ea8fe]">+ new</button>
+      </div>
+      <div class="space-y-1.5 max-h-56 overflow-y-auto">
+        <template x-for="a in agents" :key="a.id">
+          <button @click="useAgent(a)" type="button"
+            class="w-full text-left rounded-lg bg-[#12161f] border p-2.5 text-xs"
+            :class="a.active ? 'border-[#3d5f99] bg-[#182033]' : 'border-[#2a3140] hover:border-[#6ea8fe]'">
+            <div class="font-mono font-semibold text-[#e8eaef]">
+              <span x-text="a.id"></span><span class="text-[#6ea8fe]" x-show="a.active"> *</span>
+            </div>
+            <div class="text-[#8b93a7] mt-0.5" x-text="'llm=' + a.llm_id"></div>
+          </button>
+        </template>
+        <div class="text-xs text-[#8b93a7]" x-show="!agents.length">no agents</div>
+      </div>
     </section>
-    <section class="jobs-sec">
-      <h2>Jobs</h2>
-      <div class="list scroll jobs" id="jobsBox"></div>
+
+    <!-- LLMs -->
+    <section>
+      <h2 class="text-[10px] uppercase tracking-widest text-[#8b93a7] mb-2">LLMs</h2>
+      <div class="space-y-1.5 max-h-44 overflow-y-auto">
+        <template x-for="l in llms" :key="l.ID || l.id">
+          <div class="rounded-lg bg-[#12161f] border border-[#2a3140] p-2.5 text-xs"
+               :class="(l.Default || l.default) ? 'border-[#3d5f99] bg-[#182033]' : ''">
+            <div class="font-mono font-semibold text-[#e8eaef]">
+              <span x-text="l.ID || l.id"></span>
+              <span class="text-[#6ea8fe]" x-show="l.Default || l.default"> *</span>
+            </div>
+            <div class="text-[#8b93a7] mt-0.5 break-all"
+                 x-text="(l.Provider || l.provider) + ' · ' + (l.Model || l.model) + ' · ' + (l.KeyPresent || l.key_present ? 'key=set' : 'key=missing')"></div>
+          </div>
+        </template>
+        <div class="text-xs text-[#8b93a7]" x-show="!llms.length">no llms</div>
+      </div>
+    </section>
+
+    <!-- Jobs -->
+    <section>
+      <div class="flex items-center justify-between mb-2">
+        <h2 class="text-[10px] uppercase tracking-widest text-[#8b93a7]">Jobs</h2>
+        <button @click="load('jobs')" class="text-[11px] px-2 py-0.5 rounded border border-[#2a3140] hover:border-[#6ea8fe] hover:text-[#6ea8fe]">refresh</button>
+      </div>
+      <div class="space-y-1.5 lg:max-h-[36vh] lg:overflow-y-auto">
+        <template x-for="j in jobs" :key="j.job_id || j.JobID">
+          <button @click="openJob(j)" type="button"
+            class="w-full text-left rounded-lg bg-[#12161f] border border-[#2a3140] hover:border-[#6ea8fe] p-2.5 text-xs">
+            <div class="font-mono font-semibold text-[#e8eaef]" x-text="j.job_id || j.JobID || 'job'"></div>
+            <div class="text-[#8b93a7] mt-0.5 break-all"
+                 x-text="(j.status || j.Status) + ' · ' + (j.name || j.Name) + ' · out=' + (j.stdout_len ?? j.StdoutLen ?? 0)"></div>
+          </button>
+        </template>
+        <div class="text-xs text-[#8b93a7]" x-show="!jobs.length">no jobs</div>
+      </div>
     </section>
   </aside>
 </div>
-<div class="modal-backdrop" id="detailBackdrop" aria-hidden="true">
-  <div class="modal wide" role="dialog" aria-modal="true" aria-labelledby="detailTitle">
-    <h3 id="detailTitle">Job</h3>
-    <div class="detail-meta" id="detailMeta"></div>
-    <div class="detail-body" id="detailBody"></div>
-    <div class="actions">
-      <button type="button" class="cancel" id="detailClose">Close</button>
+
+<!-- ================= Modal: New Agent ================= -->
+<div class="fixed inset-0 z-40 bg-black/60 flex items-center justify-center p-4" x-show="modal === 'new-agent'" x-cloak @click.self="modal = null">
+  <div class="w-full max-w-md rounded-xl bg-[#141821] border border-[#2a3140] p-5 shadow-2xl">
+    <h3 class="text-base font-semibold mb-4">New agent</h3>
+    <label class="block text-[11px] uppercase tracking-widest text-[#8b93a7] mb-1">Agent id</label>
+    <input x-model="newAgentId" placeholder="e.g. explorer"
+      class="w-full bg-[#0c0f15] border border-[#2a3140] rounded-lg px-3 py-2 mb-4 focus:outline-none focus:border-[#6ea8fe]"
+      @keydown.enter="createAgent()"/>
+    <label class="block text-[11px] uppercase tracking-widest text-[#8b93a7] mb-1">LLM</label>
+    <select x-model="newAgentLLM"
+      class="w-full bg-[#0c0f15] border border-[#2a3140] rounded-lg px-3 py-2 mb-4 focus:outline-none focus:border-[#6ea8fe]">
+      <template x-for="l in llms" :key="l.ID || l.id">
+        <option :value="l.ID || l.id"
+                x-text="(l.ID || l.id) + (l.Model || l.model ? ' · ' + (l.Model || l.model) : '') + ((l.Default || l.default) ? ' *' : '')"></option>
+      </template>
+    </select>
+    <div class="text-xs text-[#ff6b6b] min-h-[1em] mb-2" x-text="modalErr"></div>
+    <div class="flex justify-end gap-2">
+      <button @click="modal = null" class="px-4 py-2 rounded-lg bg-[#243044] font-semibold">Cancel</button>
+      <button @click="createAgent()" class="px-4 py-2 rounded-lg bg-[#6ea8fe] text-[#0b1020] font-semibold">Create</button>
     </div>
   </div>
 </div>
-<div class="modal-backdrop" id="modalBackdrop" aria-hidden="true">
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
-    <h3 id="modalTitle">New agent</h3>
-    <div class="field" id="fieldAgentId">
-      <label for="modalAgentId">Agent id</label>
-      <input id="modalAgentId" placeholder="e.g. explorer" autocomplete="off" spellcheck="false"/>
-    </div>
-    <div class="field" id="fieldAgentSelect" hidden>
-      <label for="modalAgentSelect">Agent</label>
-      <select id="modalAgentSelect"></select>
-    </div>
-    <div class="field" id="fieldLLM">
-      <label for="modalLLM">LLM</label>
-      <select id="modalLLM"></select>
-    </div>
-    <div class="err" id="modalErr"></div>
-    <div class="actions">
-      <button type="button" class="cancel" id="modalCancel">Cancel</button>
-      <button type="button" class="ok" id="modalOk">Create</button>
+
+<!-- ================= Modal: Switch Agent ================= -->
+<div class="fixed inset-0 z-40 bg-black/60 flex items-center justify-center p-4" x-show="modal === 'use'" x-cloak @click.self="modal = null">
+  <div class="w-full max-w-md rounded-xl bg-[#141821] border border-[#2a3140] p-5 shadow-2xl">
+    <h3 class="text-base font-semibold mb-4">Switch agent</h3>
+    <select x-model="useAgentId"
+      class="w-full bg-[#0c0f15] border border-[#2a3140] rounded-lg px-3 py-2 mb-4 focus:outline-none focus:border-[#6ea8fe]">
+      <template x-for="a in agents" :key="a.id">
+        <option :value="a.id" x-text="a.id + ' · llm=' + a.llm_id + (a.active ? ' *' : '')"></option>
+      </template>
+    </select>
+    <div class="text-xs text-[#ff6b6b] min-h-[1em] mb-2" x-text="modalErr"></div>
+    <div class="flex justify-end gap-2">
+      <button @click="modal = null" class="px-4 py-2 rounded-lg bg-[#243044] font-semibold">Cancel</button>
+      <button @click="switchAgent()" class="px-4 py-2 rounded-lg bg-[#6ea8fe] text-[#0b1020] font-semibold">Switch</button>
     </div>
   </div>
 </div>
+
+<!-- ================= Modal: Job Detail ================= -->
+<div class="fixed inset-0 z-40 bg-black/60 flex items-center justify-center p-4" x-show="jobDetail" x-cloak @click.self="jobDetail = null">
+  <div class="w-full max-w-3xl max-h-[86vh] flex flex-col rounded-xl bg-[#141821] border border-[#2a3140] p-5 shadow-2xl">
+    <h3 class="text-base font-semibold mb-3" x-text="jobDetail ? (jobDetail.job_id || jobDetail.JobID || 'job') : ''"></h3>
+    <div class="text-xs font-mono text-[#8b93a7] whitespace-pre-wrap break-all mb-3"
+         x-text="jobMeta"></div>
+    <div class="flex-1 min-h-0 overflow-y-auto bg-[#0c0f15] border border-[#2a3140] rounded-lg p-3 font-mono text-xs whitespace-pre-wrap break-all">
+      <template x-if="jobDetail">
+        <div>
+          <h4 class="text-[10px] uppercase tracking-widest text-[#6ea8fe] mb-1">stdout</h4>
+          <div x-text="jobDetail.stdout || jobDetail.Stdout || '(empty)'"></div>
+          <h4 class="text-[10px] uppercase tracking-widest text-[#6ea8fe] mt-3 mb-1" x-show="jobDetail.stderr || jobDetail.Stderr || (jobDetail.stderr_len ?? jobDetail.StderrLen ?? 0) > 0">stderr</h4>
+          <div x-show="jobDetail.stderr || jobDetail.Stderr || (jobDetail.stderr_len ?? jobDetail.StderrLen ?? 0) > 0"
+               x-text="jobDetail.stderr || jobDetail.Stderr || '(empty)'"></div>
+        </div>
+      </template>
+    </div>
+    <div class="flex justify-end mt-3">
+      <button @click="jobDetail = null" class="px-4 py-2 rounded-lg bg-[#243044] font-semibold">Close</button>
+    </div>
+  </div>
+</div>
+
+<!-- ================= App Script ================= -->
 <script>
 (() => {
-  const messages = document.getElementById("messages");
-  const emptyHint = document.getElementById("emptyHint");
-  const connEl = document.getElementById("conn");
-  const promptEl = document.getElementById("prompt");
-  const sendBtn = document.getElementById("send");
-  const slashEl = document.getElementById("slash");
-  const agentLabel = document.getElementById("agentLabel");
-  const llmLabel = document.getElementById("llmLabel");
-  const stateLabel = document.getElementById("stateLabel");
-  const stateDot = document.getElementById("stateDot");
-  const statusBox = document.getElementById("statusBox");
-  const agentsBox = document.getElementById("agentsBox");
-  const llmsBox = document.getElementById("llmsBox");
-  const jobsBox = document.getElementById("jobsBox");
-  const cmdToast = document.getElementById("cmdToast");
-  const btnNewAgent = document.getElementById("btnNewAgent");
-  const modalBackdrop = document.getElementById("modalBackdrop");
-  const modalTitle = document.getElementById("modalTitle");
-  const modalAgentId = document.getElementById("modalAgentId");
-  const modalAgentSelect = document.getElementById("modalAgentSelect");
-  const modalLLM = document.getElementById("modalLLM");
-  const modalErr = document.getElementById("modalErr");
-  const modalOk = document.getElementById("modalOk");
-  const modalCancel = document.getElementById("modalCancel");
-  const fieldAgentId = document.getElementById("fieldAgentId");
-  const fieldAgentSelect = document.getElementById("fieldAgentSelect");
-  const fieldLLM = document.getElementById("fieldLLM");
-  const detailBackdrop = document.getElementById("detailBackdrop");
-  const detailTitle = document.getElementById("detailTitle");
-  const detailMeta = document.getElementById("detailMeta");
-  const detailBody = document.getElementById("detailBody");
-  const detailClose = document.getElementById("detailClose");
+  "use strict";
+  // ---------- WebSocket 通信核心封装（统一协议） ----------
+  // request:  {"reqId":"r-xxx","action":"listItems","payload":{...}}
+  // response: {"reqId":"r-xxx","ok":true,"data":{...},"error":null}
+  // notify:   {"type":"notify","event":"itemUpdated","payload":{...}}
+  const { Subject } = (typeof rxjs !== "undefined") ? rxjs : { Subject: null };
 
-  const COMMANDS = [
-    { cmd: "/status", desc: "Refresh agent status" },
-    { cmd: "/llms", desc: "Refresh LLM list" },
-    { cmd: "/agents", desc: "Refresh agents" },
-    { cmd: "/jobs", desc: "Refresh jobs" },
-    { cmd: "/job", desc: "Inspect job: /job <id> [off] [size]", fill: "/job " },
-    { cmd: "/new-agent", desc: "Create agent (dialog)", dialog: "new-agent" },
-    { cmd: "/use", desc: "Switch agent (dialog / click list)", dialog: "use" },
-    { cmd: "/stop", desc: "Stop active agent" },
-    { cmd: "/start", desc: "Resume / start agent" },
-    { cmd: "/resume", desc: "Alias of /start" },
-    { cmd: "/snapshot", desc: "Refresh all panels" },
-    { cmd: "/history", desc: "Reload committed chat history" },
-    { cmd: "/help", desc: "Show command list" },
-    { cmd: "/clear", desc: "Clear on-screen chat (not disk)" },
-  ];
-
-  let ws, seq = 0;
-  const pending = new Map();
-  let slashOpen = false, slashItems = [], slashIndex = 0;
-  let lastUserText = "";
-  let lastUserAt = 0;
-  let busy = false;
-  let loadedAgent = null;
-  let lastHistorySeq = 0;
-  let cachedLLMs = [];
-  let cachedAgents = [];
-  let modalMode = "";
-
-  function pretty(v) {
-    try { return JSON.stringify(v, null, 2); } catch { return String(v); }
-  }
-
-  function hideEmpty() {
-    if (emptyHint) emptyHint.style.display = "none";
-  }
-
-  function scrollChat() {
-    messages.scrollTop = messages.scrollHeight;
-  }
-
-  function appendMsg(role, text, meta) {
-    hideEmpty();
-    const el = document.createElement("div");
-    el.className = "msg " + role;
-    if (meta && meta.seq) el.dataset.seq = String(meta.seq);
-    if (role === "user" || role === "assistant") {
-      const who = document.createElement("div");
-      who.className = "who";
-      who.textContent = role === "user" ? "you" : "agent";
-      const body = document.createElement("div");
-      body.className = "body";
-      body.innerHTML = renderMarkdown(text) || "";
-      el.appendChild(who);
-      el.appendChild(body);
-    } else {
-      el.textContent = text;
+  class WsBus {
+    constructor(url) {
+      this.url = url;
+      this.ws = null;
+      this.pendingRequests = new Map();
+      this.sendQueue = [];
+      this.notifySubject = new Subject();
+      this.notify$ = this.notifySubject.asObservable();
+      this.connect();
     }
-    messages.appendChild(el);
-    scrollChat();
-    return el;
-  }
-
-  function clearChat() {
-    messages.innerHTML = "";
-    messages.appendChild(emptyHint);
-    emptyHint.style.display = "";
-    lastHistorySeq = 0;
-  }
-
-  function renderHistory(items, opts) {
-    const force = opts && opts.force;
-    const list = Array.isArray(items) ? items : [];
-    if (force) clearChat();
-    if (!list.length) {
-      if (force) emptyHint.style.display = "";
-      return;
+    connect() {
+      this.ws = new WebSocket(this.url);
+      this.ws.onopen = () => {
+        while (this.sendQueue.length) this.ws.send(this.sendQueue.shift());
+      };
+      this.ws.onmessage = (ev) => {
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch { return; }
+        if (msg.type === "notify") {
+          this.notifySubject.next(msg);
+          return;
+        }
+        if (msg.reqId) {
+          const entry = this.pendingRequests.get(msg.reqId);
+          if (!entry) return;
+          clearTimeout(entry.timer);
+          this.pendingRequests.delete(msg.reqId);
+          msg.ok ? entry.resolve(msg.data) : entry.reject(new Error(msg.error || "request failed"));
+        }
+      };
+      this.ws.onclose = () => {
+        for (const v of this.pendingRequests.values()) v.reject(new Error("ws closed"));
+        this.pendingRequests.clear();
+        this.notifySubject.error(new Error("ws closed"));
+        setTimeout(() => this.connect(), 1500);
+      };
+      this.ws.onerror = () => {};
     }
-    let added = 0;
-    list.forEach((item) => {
-      const seq = Number(item.seq || 0);
-      if (!force && seq && seq <= lastHistorySeq) return;
-      const role = item.role === "user" || item.role === "assistant" ? item.role
-        : item.role === "tool" ? "tool-line" : "sys";
-      appendMsg(role, item.text || "", { seq });
-      if (seq > lastHistorySeq) lastHistorySeq = seq;
-      added++;
-    });
-    if (added) hideEmpty();
+    request(action, payload = {}, timeoutMs = 10000) {
+      return new Promise((resolve, reject) => {
+        if (typeof Subject !== "function" && !this.notifySubject) {
+          reject(new Error("rxjs not loaded"));
+          return;
+        }
+        const reqId = "r-" + Date.now() + "-" + Math.random().toString(36).slice(2);
+        const timer = setTimeout(() => {
+          this.pendingRequests.delete(reqId);
+          reject(new Error("timeout"));
+        }, timeoutMs);
+        this.pendingRequests.set(reqId, { resolve, reject, timer });
+        const packet = JSON.stringify({ reqId, action, payload });
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) this.ws.send(packet);
+        else this.sendQueue.push(packet);
+      });
+    }
+    close() {
+      if (this.ws) this.ws.close();
+    }
   }
 
-
+  // ---------- Markdown 渲染（先转义再渲染，安全） ----------
   function mdEscape(s) {
     return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
-
   function mdInline(s) {
     const codeSpans = [];
     s = mdEscape(s);
@@ -475,15 +359,10 @@
     s = s.replace(/\u0000(\d+)\u0000/g, (m, idx) => "<code>" + codeSpans[Number(idx)] + "</code>");
     return s;
   }
-
   function isBlockStart(line) {
     return /^(#{1,6}\s|```|>\s?|[-*+]\s|\d+[.)]\s)/.test(line) ||
       /^\s*(---+|\*\*\*+)\s*$/.test(line);
   }
-
-  // Minimal safe Markdown for chat bubbles: fenced code, headers, quotes,
-  // lists, hr, paragraphs, inline code/bold/italic/links. HTML is escaped
-  // first so rendered output can never inject markup.
   function renderMarkdown(src) {
     const lines = String(src).replace(/\r\n?/g, "\n").split("\n");
     let html = "";
@@ -555,682 +434,435 @@
     return html;
   }
 
-  function toast(text, isErr) {
-    const el = document.createElement("div");
-    el.className = "toast" + (isErr ? " err" : "");
-    el.textContent = text;
-    cmdToast.prepend(el);
-    while (cmdToast.children.length > 4) cmdToast.removeChild(cmdToast.lastChild);
-  }
+  // ---------- Alpine 应用 ----------
+  document.addEventListener("alpine:init", () => {
+    Alpine.data("app", () => ({
+      // 连接
+      conn: "disconnected",
+      bus: null,
+      sub: null,
 
-  function setSession(session) {
-    if (!session) return;
-    agentLabel.textContent = session.active_agent || "—";
-    llmLabel.textContent = session.llm_id || "—";
-  }
+      // 会话 / 状态
+      agent: "—",
+      llm: "—",
+      state: "—",
+      stateColor: "#8b93a7",
+      pendingN: 0,
+      failure: "",
 
-  function setStatus(st) {
-    if (!st) return;
-    const state = st.state || (st.State) || (typeof st === "object" && st.status && st.status.State) || "—";
-    const pendingN = st.pending ?? st.Pending ?? (st.status && st.status.Pending) ?? 0;
-    const failure = st.failure || st.Failure || (st.status && st.status.Failure) || "";
-    const agent = st.agent || agentLabel.textContent;
-    const llm = st.llm || llmLabel.textContent;
-    stateLabel.textContent = String(state);
-    stateDot.className = "dot " + String(state).toLowerCase();
-    let html = `<div>agent <b>${esc(agent)}</b> · llm <b>${esc(llm)}</b></div>`;
-    html += `<div style="margin-top:.25rem">state <b>${esc(state)}</b> · pending <b>${esc(pendingN)}</b></div>`;
-    if (failure) html += `<div style="margin-top:.25rem;color:var(--err)">${esc(failure)}</div>`;
-    statusBox.innerHTML = html;
-  }
+      // 列表
+      agents: [],
+      llms: [],
+      jobs: [],
 
-  function esc(v) {
-    return String(v)
-      .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;");
-  }
+      // 聊天
+      msgs: [],
+      seq: 0,
+      lastUserText: "",
+      lastUserAt: 0,
+      loadedAgent: null,
 
-  function renderAgents(list) {
-    cachedAgents = Array.isArray(list) ? list : [];
-    agentsBox.innerHTML = "";
-    cachedAgents.forEach((a) => {
-      const card = document.createElement("div");
-      card.className = "card" + (a.active ? " active" : "");
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.innerHTML = `<div class="title">${esc(a.id)}${a.active ? '<span class="mark">*</span>' : ""}</div>
-        <div class="sub">llm=${esc(a.llm_id)}</div>`;
-      btn.addEventListener("click", () => {
-        if (a.active) return;
-        runSlashLine("/use " + a.id).catch((e) => toast(String(e), true));
-      });
-      card.appendChild(btn);
-      agentsBox.appendChild(card);
-    });
-    if (!cachedAgents.length) agentsBox.innerHTML = `<div class="card sub">no agents</div>`;
-  }
+      // 输入 / 斜杠
+      input: "",
+      busy: false,
+      slashOpen: false,
+      slashItems: [],
+      slashRaw: "",
 
-  function renderLLMs(list) {
-    cachedLLMs = Array.isArray(list) ? list : [];
-    llmsBox.innerHTML = "";
-    cachedLLMs.forEach((llm) => {
-      const card = document.createElement("div");
-      card.className = "card" + (llm.default || llm.Default ? " active" : "");
-      const id = llm.id || llm.ID;
-      const provider = llm.provider || llm.Provider;
-      const model = llm.model || llm.Model;
-      const key = (llm.key_present || llm.KeyPresent) ? "key=set" : "key=missing";
-      card.innerHTML = `<div class="title">${esc(id)}${(llm.default || llm.Default) ? '<span class="mark">*</span>' : ""}</div>
-        <div class="sub">${esc(provider)} · ${esc(model)} · ${esc(key)}</div>`;
-      llmsBox.appendChild(card);
-    });
-    if (!cachedLLMs.length) llmsBox.innerHTML = `<div class="card sub">no llms</div>`;
-  }
+      // 弹窗
+      modal: null,
+      modalErr: "",
+      newAgentId: "",
+      newAgentLLM: "",
+      useAgentId: "",
+      jobDetail: null,
 
-  function fillLLMSelect(selected) {
-    const preferred = selected || llmLabel.textContent || "";
-    modalLLM.innerHTML = "";
-    if (!cachedLLMs.length) {
-      const opt = document.createElement("option");
-      opt.value = "";
-      opt.textContent = "(no llms loaded — /llms first)";
-      modalLLM.appendChild(opt);
-      return;
-    }
-    cachedLLMs.forEach((llm) => {
-      const id = llm.id || llm.ID;
-      const model = llm.model || llm.Model || "";
-      const isDefault = llm.default || llm.Default;
-      const opt = document.createElement("option");
-      opt.value = id;
-      opt.textContent = id + (model ? " · " + model : "") + (isDefault ? " *" : "");
-      if (id === preferred || (!preferred && isDefault)) opt.selected = true;
-      modalLLM.appendChild(opt);
-    });
-  }
+      // 提示
+      toasts: [],
+      _toastSeq: 0,
 
-  function fillAgentSelect() {
-    modalAgentSelect.innerHTML = "";
-    const others = cachedAgents.filter((a) => !a.active);
-    const source = others.length ? others : cachedAgents;
-    source.forEach((a) => {
-      const opt = document.createElement("option");
-      opt.value = a.id;
-      opt.textContent = a.id + " · llm=" + a.llm_id + (a.active ? " *" : "");
-      modalAgentSelect.appendChild(opt);
-    });
-    if (!source.length) {
-      const opt = document.createElement("option");
-      opt.value = "";
-      opt.textContent = "(no agents)";
-      modalAgentSelect.appendChild(opt);
-    }
-  }
+      commands: [
+        { cmd: "/status", desc: "Refresh agent status" },
+        { cmd: "/llms", desc: "Refresh LLM list" },
+        { cmd: "/agents", desc: "Refresh agents" },
+        { cmd: "/jobs", desc: "Refresh jobs" },
+        { cmd: "/job ", desc: "Inspect job: /job <id> [off] [size]" },
+        { cmd: "/new-agent", desc: "Create agent (dialog)" },
+        { cmd: "/use ", desc: "Switch agent: /use <id>" },
+        { cmd: "/stop", desc: "Stop active agent" },
+        { cmd: "/start", desc: "Resume / start agent" },
+        { cmd: "/resume", desc: "Alias of /start" },
+        { cmd: "/snapshot", desc: "Refresh all panels" },
+        { cmd: "/history", desc: "Reload committed chat history" },
+        { cmd: "/help", desc: "Show command list" },
+        { cmd: "/clear", desc: "Clear on-screen chat (not disk)" },
+      ],
 
-  function openDialog(mode) {
-    modalMode = mode;
-    modalErr.textContent = "";
-    closeSlash();
-    if (mode === "new-agent") {
-      modalTitle.textContent = "New agent";
-      modalOk.textContent = "Create";
-      fieldAgentId.hidden = false;
-      fieldAgentSelect.hidden = true;
-      fieldLLM.hidden = false;
-      modalAgentId.value = "";
-      fillLLMSelect(llmLabel.textContent);
-      modalBackdrop.classList.add("open");
-      modalBackdrop.setAttribute("aria-hidden", "false");
-      setTimeout(() => modalAgentId.focus(), 0);
-      return;
-    }
-    if (mode === "use") {
-      modalTitle.textContent = "Switch agent";
-      modalOk.textContent = "Switch";
-      fieldAgentId.hidden = true;
-      fieldAgentSelect.hidden = false;
-      fieldLLM.hidden = true;
-      fillAgentSelect();
-      modalBackdrop.classList.add("open");
-      modalBackdrop.setAttribute("aria-hidden", "false");
-      setTimeout(() => modalAgentSelect.focus(), 0);
-    }
-  }
+      get stateDotClass() {
+        return this.state.toLowerCase() === "running" || this.state.toLowerCase() === "busy"
+          ? "bg-[#f0b429]" : this.state.toLowerCase() === "stopped" || this.state.toLowerCase() === "failed"
+          ? "bg-[#ff6b6b]" : "bg-[#3dd68c]";
+      },
+      get stateColor2() { return this.stateDotClass; },
 
-  function closeDialog() {
-    modalBackdrop.classList.remove("open");
-    modalBackdrop.setAttribute("aria-hidden", "true");
-    modalMode = "";
-    modalErr.textContent = "";
-  }
+      get jobMeta() {
+        if (!this.jobDetail) return "";
+        const j = this.jobDetail;
+        let s = "name=" + (j.name || j.Name || "") + "\nstatus=" + (j.status || j.Status || "");
+        const exit = j.exit_code ?? j.ExitCode;
+        if (exit !== undefined && exit !== null) s += "\nexit_code=" + exit;
+        if (j.error || j.Error) s += "\nerror=" + (j.error || j.Error);
+        s += "\nstdout=" + (j.stdout_len ?? j.StdoutLen ?? 0) + "B  stderr=" + (j.stderr_len ?? j.StderrLen ?? 0) + "B";
+        return s;
+      },
 
-  async function submitDialog() {
-    modalErr.textContent = "";
-    modalOk.disabled = true;
-    try {
-      if (modalMode === "new-agent") {
-        const agentID = modalAgentId.value.trim();
-        const llmID = modalLLM.value;
-        if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(agentID)) {
-          throw new Error("agent id: letter then letters/digits/_/- (max 64)");
+      // ---------------- 连接 ----------------
+      init() {
+        const proto = location.protocol === "https:" ? "wss" : "ws";
+        this.bus = new WsBus(proto + "://" + location.host + "/ws");
+        this.bus.notify$.subscribe((m) => this.onNotify(m));
+        this.sub = this.bus.notify$.subscribe({ error: () => {} });
+        this.conn = "connecting";
+        this.bus.ws.onopen = () => {
+          this.conn = "connected";
+          // 维持 WsBus 里 flush 队列的 onopen，先调用原逻辑
+        };
+        this.bus.ws.onclose = (ev) => {
+          this.conn = "disconnected";
+          this.bus.pendingRequests.clear();
+          this.bus.notifySubject.error(new Error("ws closed"));
+          // 手动重连（覆盖 WsBus 默认的自身重连，避免双连接）
+          this.bus.ws = null;
+          setTimeout(() => { this.bus = new WsBus(proto + "://" + location.host + "/ws"); this.bus.ws._alpine = true; this.setupSub(); }, 1500);
+        };
+        this.setupSub();
+        this.reload();
+      },
+
+      setupSub() {
+        if (this.sub) this.sub.unsubscribe();
+        this.sub = this.bus.notify$.subscribe((m) => this.onNotify(m));
+      },
+
+      request(action, payload, timeoutMs) {
+        return this.bus.request(action, payload, timeoutMs);
+      },
+
+      toast(text, err) {
+        this.toasts.push({ text, err: !!err, key: ++this._toastSeq });
+        if (this.toasts.length > 6) this.toasts.shift();
+        setTimeout(() => {
+          const i = this.toasts.findIndex((t) => t.text === text);
+          if (i >= 0) this.toasts.splice(i, 1);
+        }, 5000);
+      },
+
+      // ---------------- 数据加载 ----------------
+      async reload() {
+        try {
+          const snap = await this.request("snapshot");
+          this.applySnapshot(snap, { force: true });
+        } catch (e) {
+          this.toast("snapshot: " + e.message, true);
         }
-        if (!llmID) throw new Error("select an LLM");
-        await runMethod("new_agent", { agent_id: agentID, llm_id: llmID });
-        closeDialog();
-        promptEl.value = "";
-        return;
-      }
-      if (modalMode === "use") {
-        const agentID = modalAgentSelect.value;
-        if (!agentID) throw new Error("select an agent");
-        await runMethod("use", { agent_id: agentID });
-        closeDialog();
-        promptEl.value = "";
-      }
-    } catch (e) {
-      modalErr.textContent = String(e.message || e);
-    } finally {
-      modalOk.disabled = false;
-    }
-  }
+      },
 
-  function renderJobs(list) {
-    jobsBox.innerHTML = "";
-    (list || []).forEach((j) => {
-      const card = document.createElement("div");
-      card.className = "card";
-      const btn = document.createElement("button");
-      btn.type = "button";
-      const id = j.job_id || j.JobID;
-      btn.innerHTML = `<div class="title">${esc(id)}</div>
-        <div class="sub">${esc(j.status || j.Status)} · ${esc(j.name || j.Name)} · out=${esc(j.stdout_len ?? j.StdoutLen ?? 0)}</div>`;
-      btn.addEventListener("click", () => {
-        openJobDetail(id).catch((e) => toast(String(e), true));
-      });
-      card.appendChild(btn);
-      jobsBox.appendChild(card);
-    });
-    if (!list || !list.length) jobsBox.innerHTML = `<div class="card sub">no jobs</div>`;
-  }
+      applySnapshot(snap, opts) {
+        if (!snap || typeof snap !== "object") return;
+        const agentChanged = snap.session && snap.session.active_agent && snap.session.active_agent !== this.loadedAgent;
+        if (snap.session) {
+          this.agent = snap.session.active_agent || this.agent;
+          this.llm = snap.session.llm_id || this.llm;
+        }
+        if (snap.status) this.applyStatus(snap.status, snap.session);
+        if (Array.isArray(snap.agents)) this.agents = snap.agents;
+        if (Array.isArray(snap.llms)) this.llms = snap.llms;
+        if (Array.isArray(snap.jobs)) this.jobs = snap.jobs;
+        if (opts && opts.force) {
+          if (Array.isArray(snap.history)) this.renderHistory(snap.history, true);
+          this.loadedAgent = snap.session ? snap.session.active_agent : null;
+        } else if (Array.isArray(snap.history)) {
+          this.renderHistory(snap.history, false);
+        }
+      },
 
-  function closeDetail() {
-    detailBackdrop.classList.remove("open");
-    detailBackdrop.setAttribute("aria-hidden", "true");
-    detailBody.textContent = "";
-    detailMeta.textContent = "";
-  }
+      applyStatus(st, session) {
+        if (!st) return;
+        const s = st.status || st;
+        const state = s.State || s.state || this.state;
+        this.state = String(state);
+        this.pendingN = s.Pending ?? s.pending ?? 0;
+        this.failure = s.Failure || s.failure || "";
+        if (session) {
+          this.agent = session.active_agent || this.agent;
+          this.llm = session.llm_id || this.llm;
+        }
+      },
 
-  function showJobDetail(snap) {
-    if (!snap) return;
-    const id = snap.job_id || snap.JobID || "job";
-    const name = snap.name || snap.Name || "";
-    const status = snap.status || snap.Status || "";
-    const exit = snap.exit_code ?? snap.ExitCode;
-    const err = snap.error || snap.Error || "";
-    detailTitle.textContent = id;
-    let meta = `name=${name}\nstatus=${status}`;
-    if (exit !== undefined && exit !== null) meta += `\nexit_code=${exit}`;
-    if (err) meta += `\nerror=${err}`;
-    meta += `\nstdout=${snap.stdout_len ?? snap.StdoutLen ?? 0}B  stderr=${snap.stderr_len ?? snap.StderrLen ?? 0}B`;
-    detailMeta.textContent = meta;
-
-    const stdout = snap.stdout ?? snap.Stdout ?? "";
-    const stderr = snap.stderr ?? snap.Stderr ?? "";
-    detailBody.innerHTML = "";
-    const outH = document.createElement("h4");
-    outH.textContent = "stdout";
-    const outP = document.createElement("div");
-    outP.textContent = stdout || "(empty)";
-    detailBody.appendChild(outH);
-    detailBody.appendChild(outP);
-    if (stderr || (snap.stderr_len ?? snap.StderrLen ?? 0) > 0) {
-      const errH = document.createElement("h4");
-      errH.textContent = "stderr";
-      const errP = document.createElement("div");
-      errP.textContent = stderr || "(empty)";
-      detailBody.appendChild(errH);
-      detailBody.appendChild(errP);
-    }
-    detailBackdrop.classList.add("open");
-    detailBackdrop.setAttribute("aria-hidden", "false");
-  }
-
-  async function openJobDetail(jobID) {
-    const snap = await request("job", {
-      job_id: jobID,
-      stdout_offset: 0, stdout_size: 0,
-      stderr_offset: 0, stderr_size: 0,
-    });
-    showJobDetail(snap);
-  }
-
-  function applySnapshot(snap, opts) {
-    if (!snap || typeof snap !== "object") return;
-    const agent = snap.session && snap.session.active_agent;
-    const agentChanged = agent && agent !== loadedAgent;
-    if (snap.session) setSession(snap.session);
-    if (snap.status) setStatus({
-      agent: snap.session && snap.session.active_agent,
-      llm: snap.session && snap.session.llm_id,
-      state: snap.status.State || snap.status.state,
-      pending: snap.status.Pending ?? snap.status.pending,
-      failure: snap.status.Failure || snap.status.failure,
-    });
-    if (snap.agents) renderAgents(snap.agents);
-    if (snap.llms) renderLLMs(snap.llms);
-    if (snap.jobs) renderJobs(snap.jobs);
-    if (snap.history) {
-      const force = (opts && opts.forceChat) || agentChanged || loadedAgent === null;
-      renderHistory(snap.history, { force });
-      if (agent) loadedAgent = agent;
-    } else if (agentChanged) {
-      loadedAgent = agent;
-      clearChat();
-    }
-  }
-
-  function onEvent(msg) {
-    const name = msg.name || "event";
-    const p = msg.payload;
-    if (name === "ui.reload") {
-      location.reload();
-      return;
-    }
-    if (name === "snapshot") {
-      applySnapshot(p);
-      return;
-    }
-    if (name === "session") {
-      setSession(p);
-      return;
-    }
-    if (name === "agents") {
-      renderAgents(p);
-      return;
-    }
-    if (name === "jobs") {
-      renderJobs(p);
-      return;
-    }
-    if (name === "status") {
-      setStatus(p);
-      return;
-    }
-    if (name === "user") {
-      const text = (p && p.text) || "";
-      if (text && text === lastUserText && Date.now() - lastUserAt < 2500) return;
-      appendMsg("user", text);
-      return;
-    }
-    if (name === "assistant") {
-      appendMsg("assistant", (p && p.text) || "");
-      return;
-    }
-    if (name === "tool") {
-      const kind = (p && p.type) || "tool";
-      const id = (p && p.id) || "";
-      const tool = (p && p.name) || "";
-      appendMsg("tool-line", `tool ${kind} ${tool} ${id}`.trim());
-      return;
-    }
-    if (name === "run.done") {
-      setBusy(false);
-      if (p && p.status) {
-        setStatus({
-          agent: p.agent,
-          state: p.status.State || p.status.state,
-          pending: p.status.Pending ?? p.status.pending,
-          failure: p.status.Failure || p.status.failure || p.error,
-          llm: llmLabel.textContent,
+      renderHistory(items, force) {
+        if (!Array.isArray(items)) return;
+        const last = force ? 0 : (this.msgs.length ? this.msgs[this.msgs.length - 1].seq : 0);
+        let added = 0;
+        items.forEach((it) => {
+          const s = Number(it.seq || 0);
+          if (s <= last) return;
+          const role = it.role === "user" || it.role === "assistant" ? it.role
+            : it.role === "tool" ? "tool-line" : "sys";
+          this.msgs.push({ key: "h" + s, role, text: it.text || "", seq: s });
+          added++;
         });
-      }
-      if (p && p.error) appendMsg("err", "run error: " + p.error);
-      request("jobs").then(renderJobs).catch(() => {});
-      return;
-    }
-  }
+        if (added) this.scrollBottom();
+      },
 
-  function setBusy(on) {
-    busy = on;
-    sendBtn.disabled = on;
-  }
+      scrollBottom() {
+        this.$nextTick(() => {
+          const el = this.$refs.messages;
+          if (el) el.scrollTop = el.scrollHeight;
+        });
+      },
 
-  function request(method, params) {
-    const id = "r" + (++seq);
-    const env = { id, type: "req", method };
-    if (params !== undefined) env.params = params;
-    return new Promise((resolve, reject) => {
-      if (!ws || ws.readyState !== WebSocket.OPEN) {
-        reject(new Error("not connected"));
-        return;
-      }
-      pending.set(id, { resolve, reject });
-      ws.send(JSON.stringify(env));
-    });
-  }
-
-  function connect() {
-    const proto = location.protocol === "https:" ? "wss" : "ws";
-    ws = new WebSocket(`${proto}://${location.host}/ws`);
-    ws.onopen = () => {
-      connEl.textContent = "connected";
-      connEl.className = "ok";
-      request("snapshot").then((snap) => applySnapshot(snap, { forceChat: true })).catch((e) => toast(String(e), true));
-    };
-    ws.onclose = () => {
-      connEl.textContent = "disconnected";
-      connEl.className = "bad";
-      for (const [, p] of pending) p.reject(new Error("closed"));
-      pending.clear();
-      setTimeout(connect, 1200);
-    };
-    ws.onerror = () => toast("websocket error", true);
-    ws.onmessage = (ev) => {
-      let msg;
-      try { msg = JSON.parse(ev.data); } catch {
-        toast("bad json", true);
-        return;
-      }
-      if (msg.type === "event") {
-        onEvent(msg);
-        return;
-      }
-      if (msg.type === "res" && msg.id) {
-        const p = pending.get(msg.id);
-        if (!p) return;
-        pending.delete(msg.id);
-        if (msg.ok) p.resolve(msg.result);
-        else p.reject(new Error(msg.error || "request failed"));
-      }
-    };
-  }
-
-  function closeSlash() {
-    slashOpen = false;
-    slashEl.classList.remove("open");
-    slashEl.innerHTML = "";
-    slashItems = [];
-    slashIndex = 0;
-  }
-
-  function filterCommands(query) {
-    const q = query.toLowerCase();
-    return COMMANDS.filter((c) =>
-      c.cmd.toLowerCase().startsWith(q) ||
-      c.cmd.slice(1).startsWith(q.replace(/^\//, ""))
-    );
-  }
-
-  function renderSlash(query) {
-    slashItems = filterCommands(query);
-    if (!slashItems.length) {
-      slashEl.innerHTML = `<div class="hd">commands</div><div class="empty">No match for ${esc(query)}</div>`;
-      slashEl.classList.add("open");
-      slashOpen = true;
-      slashIndex = 0;
-      return;
-    }
-    if (slashIndex >= slashItems.length) slashIndex = slashItems.length - 1;
-    slashEl.innerHTML = `<div class="hd">commands</div>` + slashItems.map((c, i) => {
-      const active = i === slashIndex ? " active" : "";
-      return `<button type="button" class="item${active}" data-i="${i}" role="option">
-        <span class="cmd">${esc(c.cmd)}</span><span class="desc">${esc(c.desc)}</span>
-      </button>`;
-    }).join("");
-    slashEl.classList.add("open");
-    slashOpen = true;
-    slashEl.querySelectorAll(".item").forEach((btn) => {
-      btn.addEventListener("mousedown", (e) => {
-        e.preventDefault();
-        pickSlash(Number(btn.getAttribute("data-i")));
-      });
-    });
-    const active = slashEl.querySelector(".item.active");
-    if (active) active.scrollIntoView({ block: "nearest" });
-  }
-
-  function syncSlashFromInput() {
-    const v = promptEl.value;
-    if (!v.startsWith("/")) {
-      closeSlash();
-      return;
-    }
-    if (v.indexOf(" ") !== -1) {
-      closeSlash();
-      return;
-    }
-    renderSlash(v);
-  }
-
-  async function applyResult(method, result) {
-    if (method === "snapshot") applySnapshot(result, { forceChat: true });
-    else if (method === "history") {
-      renderHistory(result, { force: true });
-      toast("history " + ((result && result.length) || 0) + " items");
-    }
-    else if (method === "jobs") renderJobs(result);
-    else if (method === "status") setStatus(result);
-    else if (method === "llms") renderLLMs(result);
-    else if (method === "agents") renderAgents(result);
-    else if (method === "session" || method === "new_agent" || method === "use") {
-      setSession(result);
-      loadedAgent = null; // force chat reload for the new agent
-      const snap = await request("snapshot").catch(() => null);
-      if (snap) applySnapshot(snap, { forceChat: true });
-      toast(method + " ok");
-    } else if (method === "job") {
-      showJobDetail(result);
-      toast("job " + ((result && (result.job_id || result.JobID)) || ""));
-    } else if (method === "stop" || method === "start" || method === "resume") {
-      toast(method + " ok");
-      const st = await request("status").catch(() => null);
-      if (st) setStatus(st);
-    }
-  }
-
-  async function runMethod(method, params) {
-    toast("/" + method.replace("_", "-"));
-    const result = await request(method, params);
-    await applyResult(method, result);
-    return result;
-  }
-
-  async function runSlashLine(text) {
-    const fields = text.trim().split(/\s+/);
-    const name = fields[0];
-    switch (name) {
-      case "/help":
-        toast(COMMANDS.map((c) => c.cmd).join("  "));
-        renderSlash("/");
-        return;
-      case "/clear":
-        clearChat();
-        return;
-      case "/history": return runMethod("history");
-      case "/status": return runMethod("status");
-      case "/llms": return runMethod("llms");
-      case "/agents": return runMethod("agents");
-      case "/jobs": return runMethod("jobs");
-      case "/snapshot": return runMethod("snapshot");
-      case "/stop": return runMethod("stop");
-      case "/start":
-      case "/resume": {
-        setBusy(true);
-        return runMethod(name.slice(1));
-      }
-      case "/use": {
-        if (fields.length === 1) {
-          openDialog("use");
+      // ---------------- notify ----------------
+      onNotify(m) {
+        const ev = m.event || "";
+        const p = m.payload;
+        if (ev === "ui.reload") { location.reload(); return; }
+        if (ev === "snapshot") { this.applySnapshot(p); return; }
+        if (ev === "session") {
+          if (p) { this.agent = p.active_agent || this.agent; this.llm = p.llm_id || this.llm; }
           return;
         }
-        if (fields.length !== 2) throw new Error("usage: /use <agent_id>");
-        return runMethod("use", { agent_id: fields[1] });
-      }
-      case "/new-agent": {
-        if (fields.length === 1) {
-          if (!cachedLLMs.length) {
-            const llms = await request("llms").catch(() => []);
-            renderLLMs(llms);
+        if (ev === "agents") { if (Array.isArray(p)) this.agents = p; return; }
+        if (ev === "llms") { if (Array.isArray(p)) this.llms = p; return; }
+        if (ev === "jobs") { if (Array.isArray(p)) this.jobs = p; return; }
+        if (ev === "status") { this.applyStatus(p); return; }
+        if (ev === "user") {
+          const text = (p && p.text) || "";
+          if (text && text === this.lastUserText && Date.now() - this.lastUserAt < 2500) return;
+          this.pushMsg("user", text);
+          return;
+        }
+        if (ev === "assistant") {
+          this.pushMsg("assistant", (p && p.text) || "");
+          return;
+        }
+        if (ev === "tool") {
+          const kind = (p && p.type) || "tool";
+          const id = (p && p.id) || "";
+          const tool = (p && p.name) || "";
+          this.pushMsg("tool-line", ("tool " + kind + " " + tool + " " + id).trim());
+          return;
+        }
+        if (ev === "run.done") {
+          this.busy = false;
+          if (p && p.status) this.applyStatus({ status: p.status });
+          if (p && p.error) this.pushMsg("err", "run error: " + p.error);
+          this.request("jobs").then((j) => { if (Array.isArray(j)) this.jobs = j; }).catch(() => {});
+          return;
+        }
+      },
+
+      pushMsg(role, text) {
+        this.msgs.push({ key: "n" + (++this.seq), role, text: text || "", seq: 0 });
+        this.scrollBottom();
+      },
+
+      md(text) {
+        return renderMarkdown(text || "");
+      },
+
+      // ---------------- 输入 / 斜杠 ----------------
+      syncSlash() {
+        const v = this.input.trim();
+        if (!v.startsWith("/") || v.indexOf(" ") !== -1) {
+          this.slashOpen = false;
+          return;
+        }
+        const q = v.toLowerCase();
+        this.slashItems = this.commands.filter((c) =>
+          c.cmd.toLowerCase().startsWith(q) || c.cmd.slice(1).startsWith(q.slice(1)));
+        this.slashOpen = this.slashItems.length > 0;
+      },
+
+      onKeydown(e) {
+        if (e.key === "Enter" && !e.shiftKey) {
+          e.preventDefault();
+          if (this.slashOpen && this.slashItems.length === 1) {
+            this.pickCommand(this.slashItems[0]);
+          } else {
+            this.send();
           }
-          openDialog("new-agent");
+        }
+      },
+
+      pickCommand(c) {
+        this.slashOpen = false;
+        this.input = c.cmd;
+        this.runCommand(c.cmd);
+      },
+
+      async send() {
+        const text = this.input.trim();
+        if (!text || this.busy) return;
+        if (text.startsWith("/")) {
+          await this.runCommand(text);
+          this.input = "";
           return;
         }
-        if (fields.length < 2 || fields.length > 3) throw new Error("usage: /new-agent <agent_id> [llm_id]");
-        const params = { agent_id: fields[1] };
-        if (fields[2]) params.llm_id = fields[2];
-        return runMethod("new_agent", params);
-      }
-      case "/job": {
-        if (fields.length < 2) throw new Error("usage: /job <job_id> [stdout_offset] [stdout_size]");
-        const params = { job_id: fields[1], stdout_offset: 0, stdout_size: 0, stderr_offset: 0, stderr_size: 0 };
-        if (fields[2]) params.stdout_offset = Number(fields[2]);
-        if (fields[3]) params.stdout_size = Number(fields[3]);
-        return runMethod("job", params);
-      }
-      default:
-        throw new Error(`unknown command ${name}`);
-    }
-  }
+        this.input = "";
+        this.lastUserText = text;
+        this.lastUserAt = Date.now();
+        this.pushMsg("user", text);
+        this.busy = true;
+        try {
+          await this.request("send", { text });
+        } catch (e) {
+          this.busy = false;
+          this.toast(String(e.message || e), true);
+        }
+      },
 
-  function pickSlash(i) {
-    const item = slashItems[i];
-    if (!item) return;
-    if (item.dialog) {
-      promptEl.value = "";
-      closeSlash();
-      if (item.dialog === "new-agent" && !cachedLLMs.length) {
-        request("llms").then((llms) => {
-          renderLLMs(llms);
-          openDialog("new-agent");
-        }).catch((e) => toast(String(e), true));
-        return;
-      }
-      openDialog(item.dialog);
-      return;
-    }
-    if (item.fill) {
-      promptEl.value = item.fill;
-      closeSlash();
-      promptEl.focus();
-      return;
-    }
-    promptEl.value = item.cmd;
-    closeSlash();
-    submit();
-  }
+      async runCommand(line) {
+        const fields = line.trim().split(/\s+/);
+        const name = fields[0];
+        try {
+          switch (name) {
+            case "/help":
+              this.toast(this.commands.map((c) => c.cmd).join("  "));
+              return;
+            case "/clear":
+              this.msgs = [];
+              return;
+            case "/history": {
+              const h = await this.request("history");
+              this.renderHistory(h, true);
+              this.toast("history " + ((h && h.length) || 0) + " items");
+              return;
+            }
+            case "/status": return this.request("status").then((s) => this.applyStatus(s));
+            case "/llms": return this.request("llms").then((l) => { if (Array.isArray(l)) this.llms = l; });
+            case "/agents": return this.request("agents").then((a) => { if (Array.isArray(a)) this.agents = a; });
+            case "/jobs": return this.request("jobs").then((j) => { if (Array.isArray(j)) this.jobs = j; });
+            case "/snapshot": return this.reload();
+            case "/stop":
+              return this.request("stop").then(() => {
+                this.busy = false;
+                this.reload();
+                this.toast("stop ok");
+              });
+            case "/start":
+            case "/resume": {
+              this.busy = true;
+              return this.request("start").then(() => this.toast("start ok")).catch((e) => {
+                this.busy = false;
+                this.toast(String(e.message || e), true);
+              });
+            }
+            case "/use": {
+              if (fields.length === 1) {
+                this.modal = "use";
+                this.useAgentId = this.agent;
+                return;
+              }
+              if (fields.length !== 2) throw new Error("usage: /use <agent_id>");
+              return this.request("use", { agent_id: fields[1] }).then((s) => {
+                this.toast("use ok");
+                if (s && s.active_agent) { this.agent = s.active_agent; this.llm = s.llm_id; }
+                this.reload();
+              });
+            }
+            case "/new-agent": {
+              if (fields.length > 2) throw new Error("usage: /new-agent <agent_id> [llm_id]");
+              if (fields.length === 1) { this.openNewAgent(); return; }
+              const params = { agent_id: fields[1] };
+              if (fields[2]) params.llm_id = fields[2];
+              return this.request("new_agent", params).then(() => {
+                this.toast("new-agent ok");
+                this.reload();
+              });
+            }
+            case "/job": {
+              if (fields.length < 2) throw new Error("usage: /job <job_id> [stdout_offset] [stdout_size]");
+              return this.openJobById(fields[1], fields[2], fields[3]);
+            }
+            default:
+              throw new Error("unknown command " + name);
+          }
+        } catch (e) {
+          this.toast(String(e.message || e), true);
+        }
+      },
 
-  function autoSize() {
-    promptEl.style.height = "auto";
-    promptEl.style.height = Math.min(160, Math.max(44, promptEl.scrollHeight)) + "px";
-  }
+      // ---------------- 侧栏交互 ----------------
+      async useAgent(a) {
+        if (a.active) return;
+        try {
+          await this.request("use", { agent_id: a.id });
+          this.toast("use ok");
+          await this.reload();
+        } catch (e) {
+          this.toast(String(e.message || e), true);
+        }
+      },
 
-  async function submit() {
-    const text = promptEl.value.trim();
-    if (!text || busy) return;
-    sendBtn.disabled = true;
-    try {
-      if (text.startsWith("/")) {
-        await runSlashLine(text);
-      } else {
-        lastUserText = text;
-        lastUserAt = Date.now();
-        appendMsg("user", text);
-        setBusy(true);
-        await request("send", { text });
-      }
-      promptEl.value = "";
-      autoSize();
-      closeSlash();
-    } catch (e) {
-      setBusy(false);
-      toast(String(e), true);
-      appendMsg("err", String(e));
-    } finally {
-      if (!busy) sendBtn.disabled = false;
-      promptEl.focus();
-    }
-  }
+      openNewAgent() {
+        this.modal = "new-agent";
+        this.modalErr = "";
+        this.newAgentId = "";
+        const def = this.llms.find((l) => l.Default || l.default);
+        this.newAgentLLM = def ? (def.ID || def.id) : (this.llms.length ? (this.llms[0].ID || this.llms[0].id) : "");
+      },
 
-  sendBtn.addEventListener("click", submit);
-  btnNewAgent.addEventListener("click", async () => {
-    if (!cachedLLMs.length) {
-      try { renderLLMs(await request("llms")); } catch (e) { toast(String(e), true); return; }
-    }
-    openDialog("new-agent");
-  });
-  modalCancel.addEventListener("click", closeDialog);
-  modalOk.addEventListener("click", submitDialog);
-  modalBackdrop.addEventListener("click", (e) => {
-    if (e.target === modalBackdrop) closeDialog();
-  });
-  detailClose.addEventListener("click", closeDetail);
-  detailBackdrop.addEventListener("click", (e) => {
-    if (e.target === detailBackdrop) closeDetail();
-  });
-  modalAgentId.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      submitDialog();
-    }
-  });
-  document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape") return;
-    if (detailBackdrop.classList.contains("open")) {
-      e.preventDefault();
-      closeDetail();
-      return;
-    }
-    if (modalBackdrop.classList.contains("open")) {
-      e.preventDefault();
-      closeDialog();
-    }
-  });
-  promptEl.addEventListener("input", () => {
-    autoSize();
-    syncSlashFromInput();
-  });
-  promptEl.addEventListener("keydown", (e) => {
-    if (modalBackdrop.classList.contains("open")) return;
-    if (slashOpen) {
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        slashIndex = (slashIndex + 1) % Math.max(slashItems.length, 1);
-        renderSlash(promptEl.value);
-        return;
-      }
-      if (e.key === "ArrowUp") {
-        e.preventDefault();
-        slashIndex = (slashIndex - 1 + Math.max(slashItems.length, 1)) % Math.max(slashItems.length, 1);
-        renderSlash(promptEl.value);
-        return;
-      }
-      if (e.key === "Tab") {
-        e.preventDefault();
-        const item = slashItems[slashIndex];
-        if (!item) return;
-        promptEl.value = item.fill || item.cmd;
-        if (item.fill) closeSlash();
-        else renderSlash(promptEl.value);
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        closeSlash();
-        return;
-      }
-      if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-        if (slashItems[slashIndex]) pickSlash(slashIndex);
-        return;
-      }
-    }
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      submit();
-    }
-  });
+      async createAgent() {
+        const id = this.newAgentId.trim();
+        this.modalErr = "";
+        if (!/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(id)) {
+          this.modalErr = "agent id: letter then letters/digits/_/- (max 64)";
+          return;
+        }
+        if (!this.newAgentLLM) { this.modalErr = "select an LLM"; return; }
+        try {
+          await this.request("new_agent", { agent_id: id, llm_id: this.newAgentLLM });
+          this.modal = null;
+          this.toast("new-agent ok");
+          await this.reload();
+        } catch (e) {
+          this.modalErr = String(e.message || e);
+        }
+      },
 
-  connect();
+      async switchAgent() {
+        if (!this.useAgentId) return;
+        this.modalErr = "";
+        try {
+          await this.request("use", { agent_id: this.useAgentId });
+          this.modal = null;
+          this.toast("use ok");
+          await this.reload();
+        } catch (e) {
+          this.modalErr = String(e.message || e);
+        }
+      },
+
+      async openJob(j) {
+        const id = j.job_id || j.JobID;
+        if (id) await this.openJobById(id);
+      },
+
+      async openJobById(id, off, size) {
+        try {
+          this.jobDetail = await this.request("job", {
+            job_id: id,
+            stdout_offset: off ? Number(off) : 0,
+            stdout_size: size ? Number(size) : 0,
+            stderr_offset: 0,
+            stderr_size: 0,
+          });
+        } catch (e) {
+          this.toast(String(e.message || e), true);
+        }
+      },
+    }));
+  });
 })();
 </script>
 </body>

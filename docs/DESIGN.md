@@ -110,7 +110,7 @@ type Wakeups interface {
 
 `New(ctx, options)` 在返回 Engine 前完成初始恢复并准备接收事件。创建 workspace 和 agent 使用明确的唯一性约束。新 agent 从 `waiting` 开始，第一条外部事件触发运行。状态查询返回状态、最近的运行错误和当前 checkpoint 版本。错误契约区分资源不存在、重复创建、状态不允许、身份或事件冲突、模型协议错误、存储错误和 Engine 已关闭。重复 `Stop` 返回成功，对已经离开 `stopped` 的 agent 调用 `Resume` 返回状态错误。
 
-公开调用的 context 控制该 API 调用的生命周期。一次 `Post` 成功后，消息及其后续运行拥有独立的生命周期。Engine 在关闭时停止受理新工作，取消并等待当前运行归还执行权，期间不把所有 agent 转为 `stopped`。`Stop` 与 `Resume` 表达 agent 生命周期控制。
+公开调用的 context 控制该 API 调用的生命周期。一次 `Post` 成功后，消息及其后续运行拥有独立的生命周期。Engine 在关闭时停止受理新工作，取消并等待当前运行归还执行权，期间不把所有 agent 转为 `stopped`。workers 归还后，对仍为 `running` 且没有未确认交付的 agent 再提交一次 checkpoint，把状态写成 `waiting`（有未确认交付的保持 `running`，便于重启重放）。`Stop` 与 `Resume` 表达 agent 生命周期控制。
 
 Engine 只依赖这些接口。Mailbox 保存事件正文，Wakeups 只传 AgentRef。首版 Wakeups 可以用进程内的就绪队列实现，重启时从 JSON 中的 pending 消息重建通知。JSON 后端对 Engine 暴露 Store 和 Mailbox，文件路径、序列化和写入协调由宿主组装时配置。
 

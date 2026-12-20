@@ -211,6 +211,42 @@ func TestPostNotifiesOnlyAfterWritingToJSON(t *testing.T) {
 	}
 }
 
+func TestCloseParksCleanRunningCheckpoint(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "data.json")
+	store := openStore(t, path)
+	block := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	options := optionsFor(store, func(ctx context.Context, _ modelInput) (zeroloop.ModelOutput, error) {
+		entered <- struct{}{}
+		select {
+		case <-block:
+			return wait(), nil
+		case <-ctx.Done():
+			return zeroloop.ModelOutput{}, ctx.Err()
+		}
+	})
+	engine, err := zeroloop.New(ctx, options)
+	must(t, err)
+	createAgent(t, engine, agent)
+	post(t, engine, agent, zeroloop.Event{ID: "first", Kind: zeroloop.UserMessage})
+	receive(t, entered)
+
+	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	must(t, engine.Close(closeCtx))
+	close(block)
+
+	record, err := openStore(t, path).Load(ctx, agent)
+	must(t, err)
+	if record.Checkpoint.State != zeroloop.Waiting {
+		t.Fatalf("shutdown checkpoint state = %q, want waiting", record.Checkpoint.State)
+	}
+	if len(record.Checkpoint.Deliveries) != 0 {
+		t.Fatalf("unexpected deliveries after clean shutdown: %+v", record.Checkpoint.Deliveries)
+	}
+}
+
 func TestStartupReplaysUnacknowledgedDeliveryWithOriginalID(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "data.json")

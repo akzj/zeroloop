@@ -165,13 +165,12 @@ func Open(ctx context.Context, opt Options) (*App, error) {
 }
 
 func (a *App) Close(ctx context.Context) error {
+	// Stop host jobs first so in-flight bash work can post job_finished /
+	// interrupted outcomes into the mailbox before the engine parks agents.
 	if a.cancelJobs != nil {
 		a.cancelJobs()
 	}
 	var err error
-	if a.Engine != nil {
-		err = errors.Join(err, a.Engine.Close(ctx))
-	}
 	if a.jobsDone != nil {
 		select {
 		case <-a.jobsDone:
@@ -179,6 +178,12 @@ func (a *App) Close(ctx context.Context) error {
 			err = errors.Join(err, ctx.Err())
 		case <-time.After(5 * time.Second):
 		}
+	}
+	if a.Engine != nil {
+		err = errors.Join(err, a.Engine.Close(ctx))
+	}
+	if saveErr := a.SaveMeta(); saveErr != nil {
+		err = errors.Join(err, saveErr)
 	}
 	return err
 }

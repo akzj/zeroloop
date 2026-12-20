@@ -221,6 +221,31 @@
     text-transform: uppercase; color: var(--accent);
   }
   .modal.wide .detail-body h4:first-child { margin-top: 0; }
+
+  .msg .body :first-child { margin-top: 0; }
+  .msg .body :last-child { margin-bottom: 0; }
+  .msg .body p { margin: .25rem 0; }
+  .msg .body h1, .msg .body h2, .msg .body h3,
+  .msg .body h4, .msg .body h5, .msg .body h6 {
+    margin: .6rem 0 .25rem; font-size: 1.05em; line-height: 1.3;
+  }
+  .msg .body pre {
+    background: #0c0f15; border: 1px solid var(--line); border-radius: 8px;
+    padding: .6rem .7rem; overflow-x: auto; margin: .45rem 0;
+    font: .8rem/1.5 var(--mono);
+  }
+  .msg .body code {
+    font: .82rem/1.4 var(--mono); background: #0c0f15; color: #c9d4e8;
+    border: 1px solid #232a38; border-radius: 5px; padding: .05rem .3rem;
+  }
+  .msg .body pre code { background: transparent; border: 0; padding: 0; }
+  .msg .body a { color: var(--accent); }
+  .msg .body ul, .msg .body ol { margin: .25rem 0; padding-left: 1.4rem; }
+  .msg .body blockquote {
+    margin: .35rem 0; padding: .1rem .7rem;
+    border-left: 3px solid var(--accent); color: var(--muted);
+  }
+  .msg .body hr { border: 0; border-top: 1px solid var(--line); margin: .5rem 0; }
 </style>
 </head>
 <body>
@@ -389,7 +414,7 @@
       who.textContent = role === "user" ? "you" : "agent";
       const body = document.createElement("div");
       body.className = "body";
-      body.textContent = text;
+      body.innerHTML = renderMarkdown(text) || "";
       el.appendChild(who);
       el.appendChild(body);
     } else {
@@ -426,6 +451,108 @@
       added++;
     });
     if (added) hideEmpty();
+  }
+
+
+  function mdEscape(s) {
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  }
+
+  function mdInline(s) {
+    const codeSpans = [];
+    s = mdEscape(s);
+    s = s.replace(/`([^`\n]+)`/g, (m, c) => {
+      codeSpans.push(c);
+      return "\u0000" + (codeSpans.length - 1) + "\u0000";
+    });
+    s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, t, u) => {
+      const href = u.replace(/"/g, "");
+      if (!/^(https?:|mailto:)/i.test(href)) return m;
+      return '<a href="' + href + '" target="_blank" rel="noopener noreferrer">' + t + "</a>";
+    });
+    s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+    s = s.replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
+    s = s.replace(/\u0000(\d+)\u0000/g, (m, idx) => "<code>" + codeSpans[Number(idx)] + "</code>");
+    return s;
+  }
+
+  function isBlockStart(line) {
+    return /^(#{1,6}\s|```|>\s?|[-*+]\s|\d+[.)]\s)/.test(line) ||
+      /^\s*(---+|\*\*\*+)\s*$/.test(line);
+  }
+
+  // Minimal safe Markdown for chat bubbles: fenced code, headers, quotes,
+  // lists, hr, paragraphs, inline code/bold/italic/links. HTML is escaped
+  // first so rendered output can never inject markup.
+  function renderMarkdown(src) {
+    const lines = String(src).replace(/\r\n?/g, "\n").split("\n");
+    let html = "";
+    let listType = null;
+    const flushList = () => {
+      if (listType) { html += "</" + listType + ">"; listType = null; }
+    };
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const fence = line.match(/^```([\w+-]*)\s*$/);
+      if (fence) {
+        flushList();
+        const lang = fence[1];
+        i++;
+        const buf = [];
+        while (i < lines.length && !/^```\s*$/.test(lines[i])) buf.push(lines[i++]);
+        if (i < lines.length) i++;
+        html += '<pre><code class="lang-' + lang + '">' + mdEscape(buf.join("\n")) + "</code></pre>";
+        continue;
+      }
+      const h = line.match(/^(#{1,6})\s+(.*)$/);
+      if (h) {
+        flushList();
+        const n = h[1].length;
+        html += "<h" + n + ">" + mdInline(h[2]) + "</h" + n + ">";
+        i++;
+        continue;
+      }
+      const bq = line.match(/^>\s?(.*)$/);
+      if (bq) {
+        flushList();
+        html += "<blockquote>" + mdInline(bq[1]) + "</blockquote>";
+        i++;
+        continue;
+      }
+      const ul = line.match(/^[-*+]\s+(.*)$/);
+      const ol = line.match(/^\d+[.)]\s+(.*)$/);
+      if (ul || ol) {
+        const type = ul ? "ul" : "ol";
+        const content = ul ? ul[1] : ol[1];
+        if (listType !== type) {
+          flushList();
+          listType = type;
+          html += "<" + type + ">";
+        }
+        html += "<li>" + mdInline(content) + "</li>";
+        i++;
+        continue;
+      }
+      if (/^\s*(---+|\*\*\*+)\s*$/.test(line)) {
+        flushList();
+        html += "<hr>";
+        i++;
+        continue;
+      }
+      if (!line.trim()) {
+        flushList();
+        i++;
+        continue;
+      }
+      flushList();
+      const buf = [line];
+      i++;
+      while (i < lines.length && lines[i].trim() && !isBlockStart(lines[i])) buf.push(lines[i++]);
+      html += "<p>" + buf.map(mdInline).join("<br>") + "</p>";
+    }
+    flushList();
+    return html;
   }
 
   function toast(text, isErr) {

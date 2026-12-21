@@ -16,17 +16,17 @@ import (
 
 	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerworker"
 	"github.com/akzj/zeroloop/jsonstore"
 	"github.com/akzj/zeroloop/wakequeue"
 )
-
-const maxTurns = 64
 
 var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
 
 type turn struct {
 	zeroloop.AgentRef
-	Text string
+	Text      string
+	FromAgent string
 }
 
 // Session is a long-lived in-process engine with memory history keyed by
@@ -37,8 +37,10 @@ type Session struct {
 	closeModel func()
 	st         *jsonstore.Store
 	eng        zeroloop.Engine
-	turns      atomic.Int32
+	turns      atomic.Uint64
 	owner      atomic.Value // centerpolicy.Subject for the active turn
+	centerTurn atomic.Value // string
+	delivered  atomic.Bool
 }
 
 // Open builds the model client and engine once for the Worker process lifetime.
@@ -46,11 +48,22 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	model, closeModel, err := directModel(c)
+	model, updateContext, closeModel, err := directModel(c)
 	if err != nil {
 		return nil, err
 	}
-	modelGuard := &guardedModel{Model: model}
+	modelGuard := &guardedModel{Model: model, budget: 4, allowed: make(map[string]bool)}
+	if c.Jobs != nil {
+		modelGuard.allowed[taskTool] = true
+	}
+	for _, tool := range agentToolDefinitions(c) {
+		modelGuard.allowed[tool.name] = true
+	}
+	var tools *toolClient
+	if c.ToolHTTP != nil {
+		tools = &toolClient{http: c.ToolHTTP, base: strings.TrimRight(c.ToolBaseURL, "/")}
+		modelGuard.budget = 12
+	}
 	st, err := openSessionStore(c.StateDir)
 	if err != nil {
 		closeModel()
@@ -58,6 +71,7 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 	}
 	s := &Session{cfg: c, modelGuard: modelGuard, closeModel: closeModel, st: st}
 	s.owner.Store(centerpolicy.Subject{})
+	s.centerTurn.Store("")
 	handler := taskTools{
 		jobs: c.Jobs,
 		post: func(ctx context.Context, ref zeroloop.AgentRef, ev zeroloop.Event) (zeroloop.EventSeq, error) {
@@ -67,8 +81,14 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 			v, _ := s.owner.Load().(centerpolicy.Subject)
 			return v
 		},
+		control:       tools,
+		turnID:        func() string { return s.centerTurn.Load().(string) },
+		markDelivered: func() { s.delivered.Store(true); modelGuard.hasText.Store(true) },
 	}
-	eng, err := zeroloop.New(ctx, zeroloop.Options{Model: modelGuard, Handler: handler, Store: st, Mailbox: st, Wakeups: wakequeue.New()})
+	eng, err := zeroloop.New(ctx, zeroloop.Options{
+		Model: modelGuard, Handler: handler, Store: st, Mailbox: st,
+		Wakeups: wakequeue.New(), UpdateContext: updateContext,
+	})
 	if err != nil {
 		closeModel()
 		return nil, errors.New("could not initialize inference engine")
@@ -89,18 +109,20 @@ func (s *Session) Turn(ctx context.Context, workspaceID, agentID, text string, o
 		strings.TrimSpace(text) == "" || len(text) > 8<<10 {
 		return "", errors.New("expected workspace_id, agent_id and non-empty text up to 8 KiB")
 	}
-	n := int(s.turns.Add(1))
-	if n > maxTurns {
-		return "", errors.New("local inference turn limit reached")
-	}
+	n := s.turns.Add(1)
 	s.owner.Store(owner)
+	s.centerTurn.Store(centerworker.TurnID(ctx))
+	s.delivered.Store(false)
 	s.modelGuard.calls.Store(0)
+	s.modelGuard.hasText.Store(false)
 	turnCtx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
 	defer cancel()
-	return reply(turnCtx, s.eng, s.st, turn{
-		AgentRef: zeroloop.AgentRef{WorkspaceID: zeroloop.WorkspaceID(workspaceID), AgentID: zeroloop.AgentID(agentID)},
-		Text:     text,
-	}, n)
+	text, err := reply(turnCtx, s.eng, s.st, turn{
+		AgentRef:  zeroloop.AgentRef{WorkspaceID: zeroloop.WorkspaceID(workspaceID), AgentID: zeroloop.AgentID(agentID)},
+		Text:      text,
+		FromAgent: centerworker.FromAgent(ctx),
+	}, n, &s.delivered)
+	return text, err
 }
 
 func openSessionStore(stateDir string) (*jsonstore.Store, error) {
@@ -138,7 +160,7 @@ func (s *Session) Close(ctx context.Context) error {
 	return first
 }
 
-func reply(ctx context.Context, eng zeroloop.Engine, st *jsonstore.Store, req turn, n int) (string, error) {
+func reply(ctx context.Context, eng zeroloop.Engine, st *jsonstore.Store, req turn, n uint64, delivered *atomic.Bool) (string, error) {
 	ref := req.AgentRef
 	if err := eng.CreateWorkspace(ctx, ref.WorkspaceID); err != nil && !errors.Is(err, zeroloop.ErrExists) {
 		return "", errors.New("could not create workspace")
@@ -151,7 +173,12 @@ func reply(ctx context.Context, eng zeroloop.Engine, st *jsonstore.Store, req tu
 		return "", errors.New("could not read agent checkpoint")
 	}
 	payload, _ := json.Marshal(req.Text)
-	if _, err := eng.Post(ctx, ref, zeroloop.Event{ID: fmt.Sprintf("%d-%d", time.Now().UnixNano(), n), Kind: zeroloop.UserMessage, Payload: payload}); err != nil {
+	kind := zeroloop.UserMessage
+	if req.FromAgent != "" {
+		payload, _ = json.Marshal(map[string]string{"type": "recv_from", "from": req.FromAgent, "text": req.Text})
+		kind = zeroloop.ExternalEvent
+	}
+	if _, err := eng.Post(ctx, ref, zeroloop.Event{ID: fmt.Sprintf("%d-%d", time.Now().UnixNano(), n), Kind: kind, Payload: payload}); err != nil {
 		return "", errors.New("could not post user message")
 	}
 	ticker := time.NewTicker(10 * time.Millisecond)
@@ -185,6 +212,9 @@ func reply(ctx context.Context, eng zeroloop.Engine, st *jsonstore.Store, req tu
 			}
 			if joined := strings.Join(text, "\n"); strings.TrimSpace(joined) != "" {
 				return joined, nil
+			}
+			if delivered.Load() {
+				return "", centerworker.ErrReplyDelivered
 			}
 			return "", errors.New("model returned no text")
 		}

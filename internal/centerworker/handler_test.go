@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"log"
 	"math/big"
@@ -83,7 +84,12 @@ func TestWorkerTurnReplacesEchoPath(t *testing.T) {
 
 	clientDone := make(chan error, 1)
 	go func() {
-		clientDone <- (&Client{HTTP: dial(cert), BaseURL: base, Turn: StubTurn}).Run(ctx)
+		clientDone <- (&Client{HTTP: dial(cert), BaseURL: base, Turn: func(ctx context.Context, ws, agent, text string, owner centerpolicy.Subject) (string, error) {
+			if text == "fails" {
+				return "", errors.New("fixture model failure")
+			}
+			return StubTurn(ctx, ws, agent, text, owner)
+		}}).Run(ctx)
 	}()
 
 	deadline := time.Now().Add(2 * time.Second)
@@ -98,6 +104,23 @@ func TestWorkerTurnReplacesEchoPath(t *testing.T) {
 	msgs, err := store.ListMessages(ctx, owner, "ws1", "agent", 100)
 	if err != nil || len(msgs) != 2 || msgs[1].Text != "worker: hello" || strings.HasPrefix(msgs[1].Text, "echo:") {
 		t.Fatalf("transcript: %+v %v", msgs, err)
+	}
+
+	for _, text := range []string{"fails", "again"} {
+		user, err := store.AppendMessage(ctx, owner, centerstore.ChatMessage{
+			WorkspaceID: "ws1", AgentID: "agent", Kind: centerstore.ChatUser, Text: text,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = hub.Reply(ctx, owner, user)
+		if (text == "fails" && !errors.Is(err, ErrTurnFailed)) || (text == "again" && err != nil) {
+			t.Fatalf("%q: unexpected turn result %v", text, err)
+		}
+	}
+	msgs, err = store.ListMessages(ctx, owner, "ws1", "agent", 100)
+	if err != nil || len(msgs) != 5 || msgs[4].Text != "worker: again" {
+		t.Fatalf("transcript after model failure: %+v %v", msgs, err)
 	}
 
 	if _, err := store.RevokeWorker(ctx, "worker-a"); err != nil {

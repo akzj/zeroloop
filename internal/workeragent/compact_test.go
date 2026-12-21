@@ -1,0 +1,91 @@
+package workeragent
+
+import (
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/akzj/zeroloop/internal/centerpolicy"
+)
+
+func TestResponsesSessionCompactsAtThreshold(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model     string
+			Store     *bool
+			Input     json.RawMessage
+			Reasoning struct{ Effort string }
+			Tools     []struct {
+				Strict     bool
+				Parameters struct{ Required json.RawMessage }
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			http.Error(w, "bad JSON", 400)
+			return
+		}
+		if r.URL.Path != "/v1/responses" || body.Model != "fixture" || body.Store == nil || *body.Store ||
+			body.Reasoning.Effort != "medium" {
+			t.Error("chat and compaction must use the configured Responses client")
+		}
+		n := requests.Add(1)
+		text, tokens := "answer", 9
+		switch n {
+		case 2:
+			tokens = 10
+		case 3:
+			text = `{"keep_from":"none","intent":"keep the relevant facts"}`
+		case 4:
+			text = "saved memory"
+		case 5:
+			input := string(body.Input)
+			if !strings.Contains(input, "saved memory") || !strings.Contains(input, "recent-turn") ||
+				strings.Contains(input, "old-turn") {
+				t.Error("the next turn must use the summary and only the recent history")
+			}
+		}
+		output := fmt.Sprintf(`{"type":"message","content":[{"type":"output_text","text":%q}]}`, text)
+		if n != 3 && n != 4 {
+			if len(body.Tools) != 1 || !body.Tools[0].Strict || string(body.Tools[0].Parameters.Required) != "[]" {
+				t.Error("strict wait tool must declare an empty required list")
+			}
+			output += fmt.Sprintf(`,{"type":"function_call","call_id":"call_%d","name":"wait","arguments":"{}"}`, n)
+		} else if len(body.Tools) != 0 {
+			t.Error("compaction must not expose tools")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"id":"r%d","status":"completed","output":[%s],"usage":{"total_tokens":%d}}`, n, output, tokens)
+	}))
+	defer srv.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	session, err := Open(ctx, Config{
+		Provider: "responses", BaseURL: srv.URL + "/v1", Model: "fixture", ReasoningEffort: "medium",
+		CAFile: ca, Timeout: 5 * time.Second, AutoCompactLimit: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close(ctx)
+	for _, text := range []string{"old-turn", "recent-turn", "next-turn"} {
+		if reply, err := session.Turn(ctx, "ws", "agent", text, centerpolicy.Subject{}); err != nil || reply != "answer" {
+			t.Fatalf("%s: reply=%q err=%v", text, reply, err)
+		}
+	}
+	if got := requests.Load(); got != 5 {
+		t.Fatalf("got %d Responses calls, want 3 turns and 2 compaction calls", got)
+	}
+}

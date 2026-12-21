@@ -80,7 +80,7 @@ func TestJobsSubmitSignedAndFinishWithoutChat(t *testing.T) {
 	sched := centerschedule.Scheduler{CenterID: "center-a", Store: s, Authority: s}
 
 	workerMux := http.NewServeMux()
-	mountWorkerJobs(workerMux, workerAuth, sched, s, s)
+	mountWorkerJobs(workerMux, workerAuth, sched, s)
 	workerSrv := httptest.NewUnstartedServer(workerMux)
 	workerSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	workerSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: workerRoots}
@@ -224,7 +224,7 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 	sched := centerschedule.Scheduler{CenterID: "center-a", Store: s, Authority: s}
 
 	workerMux := http.NewServeMux()
-	mountWorkerJobs(workerMux, workerAuth, sched, s, s)
+	mountWorkerJobs(workerMux, workerAuth, sched, s)
 	workerSrv := httptest.NewUnstartedServer(workerMux)
 	workerSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	workerSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: workerRoots}
@@ -333,7 +333,7 @@ func TestJobsRejectTamperedEnvelope(t *testing.T) {
 	}
 	sched := centerschedule.Scheduler{CenterID: "center-a", Store: s, Authority: s}
 	mux := http.NewServeMux()
-	mountWorkerJobs(mux, workerAuth, sched, s, s)
+	mountWorkerJobs(mux, workerAuth, sched, s)
 	srv := httptest.NewUnstartedServer(mux)
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: workerRoots}

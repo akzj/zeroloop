@@ -148,6 +148,9 @@ func Handler(s Store) http.Handler {
 			return envelopes.GetEnvelope(ctx, q.Key)
 		})
 	}
+	if submit, ok := s.(centerstore.SealedJobSubmitter); ok {
+		bindLarge(m, "submit-sealed-job", submit.SubmitSealedJob)
+	}
 	if sealed, ok := s.(centerstore.SealedObjects); ok {
 		// Sealed content / logs: Unix / trusted Center only; never on NetworkHandler.
 		bindLarge(m, "put-sealed", func(ctx context.Context, q sealedPut) (struct{}, error) {
@@ -164,7 +167,27 @@ func Handler(s Store) http.Handler {
 			return list.ListJobsForUser(ctx, q.User)
 		})
 	}
+	if jobs, ok := s.(centerstore.JobTools); ok {
+		bind(m, "jobs-for-agent", jobs.JobsForAgent)
+		bind(m, "executors-for-agent", jobs.ExecutorsForAgent)
+		bindLarge(m, "publish-job-output", jobs.PublishJobOutput)
+		bind(m, "read-agent-job", jobs.ReadAgentJob)
+		bind(m, "cancel-agent-job", func(ctx context.Context, q cancelAgentJob) (centerstore.Job, error) {
+			return jobs.CancelAgentJob(ctx, q.Scope, q.ID)
+		})
+	}
+	if peer, ok := s.(centerstore.PeerDelivery); ok {
+		bind(m, "claim-peer-message", func(ctx context.Context, _ struct{}) (centerstore.ChatMessage, error) {
+			return peer.ClaimPeerMessage(ctx)
+		})
+		bind(m, "finish-peer-message", peer.FinishPeerMessage)
+	}
 	return m
+}
+
+type cancelAgentJob struct {
+	Scope centerstore.JobScope
+	ID    string
 }
 
 type inviteCreate struct {

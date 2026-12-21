@@ -1,0 +1,58 @@
+package main
+
+import (
+	"errors"
+	"io"
+	"os"
+	"time"
+
+	"github.com/akzj/zeroloop/internal/workeragent"
+	"github.com/pelletier/go-toml/v2"
+)
+
+type codexConfig struct {
+	Model            string `toml:"model"`
+	Provider         string `toml:"model_provider"`
+	ReasoningEffort  string `toml:"model_reasoning_effort"`
+	ContextWindow    int64  `toml:"model_context_window"`
+	AutoCompactLimit int64  `toml:"model_auto_compact_token_limit"`
+	Providers        map[string]struct {
+		BaseURL string `toml:"base_url"`
+		EnvKey  string `toml:"env_key"`
+		WireAPI string `toml:"wire_api"`
+	} `toml:"model_providers"`
+}
+
+func readCodexConfig(path string) (workeragent.Config, error) {
+	const maxCodexConfig = 1 << 20
+	var cfg workeragent.Config
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxCodexConfig {
+		return cfg, errors.New("Codex config must be a readable regular TOML file up to 1 MiB")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return cfg, errors.New("could not open Codex model config")
+	}
+	defer f.Close()
+	var c codexConfig
+	raw, err := io.ReadAll(io.LimitReader(f, maxCodexConfig+1))
+	if err != nil || len(raw) > maxCodexConfig || toml.Unmarshal(raw, &c) != nil {
+		return cfg, errors.New("invalid Codex TOML config")
+	}
+	p, ok := c.Providers[c.Provider]
+	if !ok || c.Model == "" || p.BaseURL == "" || p.WireAPI != "responses" {
+		return cfg, errors.New("Codex config requires a model and a selected custom Responses provider with an explicit base_url")
+	}
+	if c.ContextWindow < 0 || c.AutoCompactLimit < 0 || (c.ContextWindow > 0 && c.AutoCompactLimit >= c.ContextWindow) {
+		return cfg, errors.New("Codex token settings must be nonnegative with the compaction limit below the context window")
+	}
+	limit := c.AutoCompactLimit
+	if limit == 0 && c.ContextWindow > 0 {
+		limit = c.ContextWindow - c.ContextWindow/10
+	}
+	return workeragent.Config{
+		Provider: p.WireAPI, BaseURL: p.BaseURL, Model: c.Model, APIKeyEnv: p.EnvKey,
+		ReasoningEffort: c.ReasoningEffort, AutoCompactLimit: limit, Timeout: time.Minute,
+	}, nil
+}

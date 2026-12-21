@@ -44,7 +44,12 @@ func TestCenterExecutorClientLaunchAndFinish(t *testing.T) {
 		t.Fatal(err)
 	}
 	scheduler := centerschedule.Scheduler{CenterID: "center-a", Store: s, Authority: s}
-	server := httptest.NewUnstartedServer(Handler{Identity: identity, Scheduler: scheduler, ReconcileInterval: 10 * time.Millisecond})
+	handler := Handler{Identity: identity, Scheduler: scheduler, ReconcileInterval: 10 * time.Millisecond}
+	handlerDone := make(chan struct{})
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(handlerDone)
+		handler.ServeHTTP(w, r)
+	}))
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)
 	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots}
 	server.StartTLS()
@@ -91,6 +96,11 @@ func TestCenterExecutorClientLaunchAndFinish(t *testing.T) {
 		if err == nil && job.State == centerstore.Finished && job.Result.ExitCode == 0 {
 			stop()
 			<-errCh
+			select {
+			case <-handlerDone:
+			case <-ctx.Done():
+				t.Fatal("handler did not release the Executor session")
+			}
 			return
 		}
 		if time.Now().After(deadline) {

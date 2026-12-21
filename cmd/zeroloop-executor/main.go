@@ -52,6 +52,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	sealDir := flags.String("seal-dir", "", "optional local mirror directory for sealed stdout")
 	sealMasterEnv := flags.String("seal-master-env", "", "env var holding seal master secret (>=32 bytes)")
 	sealRecipient := flags.String("seal-recipient", "", "32-byte recipient public key as hex")
+	shellImage := flags.String("shell-image", "", "optional local container image for isolated shell jobs")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -67,6 +68,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		base: *base, certFile: *certFile, keyFile: *keyFile, caFile: *caFile,
 		workerPubPath: *workerPub, configPath: *config, replayFile: *replayFile,
 		sealDir: *sealDir, sealMasterEnv: *sealMasterEnv, sealRecipientHex: *sealRecipient,
+		shellImage: *shellImage,
 	}
 	if err := connect(ctx, opts, log); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(log, err)
@@ -78,6 +80,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 type connectOpts struct {
 	base, certFile, keyFile, caFile, workerPubPath, configPath, replayFile string
 	sealDir, sealMasterEnv, sealRecipientHex                               string
+	shellImage                                                             string
 }
 
 func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
@@ -90,6 +93,14 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {
 		return err
+	}
+	leaf, err := x509.ParseCertificate(cert.Certificate[0])
+	if err != nil || len(leaf.URIs) != 1 || leaf.URIs[0].Scheme != "spiffe" {
+		return errors.New("Executor certificate requires a node URI")
+	}
+	executorID, ok := strings.CutPrefix(leaf.URIs[0].Path, "/executor/")
+	if !ok || executorID == "" || strings.Contains(executorID, "/") {
+		return errors.New("Executor certificate requires an Executor node ID")
 	}
 	pemBytes, err := os.ReadFile(caFile)
 	if err != nil {
@@ -131,6 +142,9 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 		BaseURL: origin,
 		Replay:  replay,
 		Verify: func(p centertask.Payload, sig []byte) error {
+			if p.TargetID != executorID {
+				return centertask.ErrInvalid
+			}
 			return centertask.Verify(pub, p, sig, time.Now(), nil)
 		},
 		Launch: func(ctx context.Context, offer centerexecutor.Offer) (centertask.Payload, []byte, error) {
@@ -143,23 +157,43 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 			if p.JobID != offer.JobID || p.Permission != offer.ContentRef || p.Purpose != offer.ContentRef {
 				return 0, "", centertask.ErrInvalid
 			}
-			taskName, err := openSealedTask(ctx, httpClient, httpsOrigin, offer, p, master, recipient)
+			input, err := openSealedTask(ctx, httpClient, httpsOrigin, offer, p, master, recipient)
 			if err != nil {
 				return 0, "", err
 			}
-			res := registry.Run(ctx, taskName)
-			if res.Error != "" {
-				return 1, "local-logs", errors.New(res.Error)
-			}
-			code := 1
-			if res.ExitCode != nil {
-				code = *res.ExitCode
-			}
-			logsRef, err := uploadSealedLogs(ctx, httpClient, httpsOrigin, opts, offer.JobID, res.Stdout, master, recipient)
+			control := jobControl{client: httpClient, origin: httpsOrigin, offer: offer, master: master, recipient: recipient}
+			result, err := trackJob(ctx, control, func(runCtx context.Context, out *jobOutput) executionResult {
+				if p.Version == "shell-v1" {
+					if opts.shellImage == "" || strings.HasPrefix(opts.shellImage, "-") || strings.TrimSpace(input) == "" || len(input) > 4096 {
+						return executionResult{code: 125, output: "isolated shell unavailable"}
+					}
+					return runSandbox(runCtx, opts.shellImage, offer.JobID, input, out)
+				}
+				if p.Version != "v1" {
+					return executionResult{code: 125, output: "unsupported execution version"}
+				}
+				res := registry.Run(runCtx, input)
+				if res.ExitCode == nil {
+					return executionResult{code: 1, output: res.Stdout + res.Stderr + res.Error}
+				}
+				return executionResult{code: *res.ExitCode, output: res.Stdout + res.Stderr}
+			})
 			if err != nil {
 				return 1, "", err
 			}
-			return code, logsRef, nil
+			if len(result.output) > centerstore.MaxJobOutput {
+				result.output = result.output[:centerstore.MaxJobOutput]
+			}
+			if result.output != "" {
+				if err := control.publish(ctx, result.output); err != nil {
+					return 1, "", err
+				}
+			}
+			logsRef, err := uploadSealedLogs(ctx, httpClient, httpsOrigin, opts, offer.JobID, result.output, master, recipient)
+			if err != nil {
+				return 1, "", err
+			}
+			return result.code, logsRef, nil
 		},
 	}
 	fmt.Fprintln(log, "zeroloop-executor connected")

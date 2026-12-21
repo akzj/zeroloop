@@ -11,22 +11,29 @@ export function Chat() {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
-  async function reload() {
-    const next = await listMessages(ws, agent)
-    setMessages(next)
-  }
-
   useEffect(() => {
     let cancelled = false
-    void reload()
-      .then(() => {
-        if (!cancelled) setError(null)
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'load failed')
-      })
+    let pending = false
+    async function refresh(initial: boolean) {
+      if (pending) return
+      pending = true
+      try {
+        const next = await listMessages(ws, agent)
+        if (!cancelled) {
+          setMessages(next)
+          if (initial) setError(null)
+        }
+      } catch (err: unknown) {
+        if (!cancelled && initial) setError(err instanceof Error ? err.message : 'load failed')
+      } finally {
+        pending = false
+      }
+    }
+    void refresh(true)
+    const interval = window.setInterval(() => void refresh(false), 2000)
     return () => {
       cancelled = true
+      window.clearInterval(interval)
     }
   }, [ws, agent])
 
@@ -63,7 +70,10 @@ export function Chat() {
         ) : (
           messages.map((m) => (
             <article key={m.id} className={m.kind === 'user' ? chatStyles.user : chatStyles.assistant}>
-              <header className={chatStyles.kind}>{m.kind}</header>
+              <header className={chatStyles.kind}>
+                {m.from_agent ? `Agent ${m.from_agent}` : m.kind}
+                {m.peer_state === 'failed' || m.peer_state === 'unknown' ? ` · ${m.peer_state}` : ''}
+              </header>
               <p className={chatStyles.text}>{m.text}</p>
             </article>
           ))

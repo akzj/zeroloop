@@ -13,6 +13,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centertask"
+	"github.com/akzj/zeroloop/internal/centerworker"
 )
 
 type envelopeStore interface {
@@ -26,15 +27,15 @@ type sealedStore interface {
 }
 
 type jobSubmitBody struct {
-	ID            string                 `json:"id"`
-	ExecutorID    string                 `json:"executor_id"`
-	ContentRef    string                 `json:"content_ref"`
-	Authorization centerpolicy.Request   `json:"authorization"`
-	Envelope      centertask.Envelope    `json:"envelope"`
-	Sealed        centersecret.Envelope  `json:"sealed"`
+	ID            string                `json:"id"`
+	ExecutorID    string                `json:"executor_id"`
+	ContentRef    string                `json:"content_ref"`
+	Authorization centerpolicy.Request  `json:"authorization"`
+	Envelope      centertask.Envelope   `json:"envelope"`
+	Sealed        centersecret.Envelope `json:"sealed"`
 }
 
-func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedule.Scheduler, envelopes envelopeStore, sealed sealedStore) http.Handler {
+func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedule.Scheduler, store centerstore.SealedJobSubmitter, hub *centerworker.Hub) http.Handler {
 	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 		out.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -59,29 +60,40 @@ func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedu
 		}
 		env := body.Envelope
 		sealedEnv := body.Sealed
+		operation := spec.Authorization.Operation
+		if operation == "shell" {
+			if hub == nil {
+				http.Error(out, "job denied", http.StatusForbidden)
+				return
+			}
+			scope, ok := hub.Scope(principal.Node().ID, r.Header.Get("X-Zeroloop-Turn"))
+			if !ok || !scope.Owns(centerstore.Job{Spec: spec}) {
+				http.Error(out, "job denied", http.StatusForbidden)
+				return
+			}
+		}
 		if spec.ID == "" || spec.ExecutorID == "" || spec.ContentRef == "" ||
 			len(sealedEnv.Ciphertext) == 0 || len(sealedEnv.Nonce) == 0 || len(sealedEnv.WrappedKey) == 0 ||
 			env.JobID != spec.ID || env.TargetID != spec.ExecutorID ||
 			env.ContentHash != centertask.HashContent(sealedEnv.Ciphertext) ||
 			env.Purpose != spec.ContentRef || env.Permission != spec.ContentRef ||
-			env.Version != "v1" || len(env.Signature) == 0 ||
+			!((env.Version == "v1" && operation == "task") || (env.Version == "shell-v1" && operation == "shell")) ||
+			len(env.Signature) == 0 ||
 			spec.Authorization.ExecutorID != spec.ExecutorID ||
-			spec.Authorization.Operation != "task" {
+			!spec.Authorization.Valid() {
 			http.Error(out, "job denied", http.StatusConflict)
 			return
 		}
-		// Persist ciphertext before the job becomes claimable so Center never
-		// advertises a content_ref without a sealed object.
-		if err := sealed.PutSealed(r.Context(), spec.ContentRef, sealedEnv); err != nil {
-			switch {
-			case errors.Is(err, centerstore.ErrConflict), errors.Is(err, centerstore.ErrInvalid):
-				http.Error(out, "job denied", http.StatusConflict)
-			default:
-				http.Error(out, "job unavailable", http.StatusServiceUnavailable)
-			}
+		if _, err := centerpolicy.Check(r.Context(), sched.Authority, spec.Authorization); err != nil {
+			http.Error(out, "job denied", http.StatusConflict)
 			return
 		}
-		job, err := sched.Submit(r.Context(), spec)
+		raw, err := centertask.MarshalEnvelope(env)
+		if err != nil {
+			http.Error(out, "invalid job", http.StatusBadRequest)
+			return
+		}
+		job, err := store.SubmitSealedJob(r.Context(), centerstore.SealedJobSubmission{Spec: spec, Envelope: raw, Content: sealedEnv})
 		if err != nil {
 			switch {
 			case errors.Is(err, centerpolicy.ErrDenied), errors.Is(err, centerstore.ErrInvalid),
@@ -92,15 +104,10 @@ func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedu
 			}
 			return
 		}
-		raw, err := centertask.MarshalEnvelope(env)
-		if err != nil {
-			http.Error(out, "job unavailable", http.StatusServiceUnavailable)
-			return
+		if sched.Notify != nil {
+			sched.Notify.Hint(centerschedule.Hint{ExecutorID: spec.ExecutorID})
 		}
-		if err := envelopes.PutEnvelope(r.Context(), job.Spec.ID, raw); err != nil {
-			http.Error(out, "job unavailable", http.StatusServiceUnavailable)
-			return
-		}
+
 		out.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(out).Encode(map[string]string{"id": job.Spec.ID, "state": string(job.State)})
 	})
@@ -278,8 +285,8 @@ func jobStatusHandler(identity *centeridentity.Authenticator, st centerstore.Dis
 	})
 }
 
-func mountWorkerJobs(m *http.ServeMux, identity *centeridentity.Authenticator, sched centerschedule.Scheduler, envelopes envelopeStore, sealed sealedStore) {
-	m.Handle("POST /v1/jobs", jobSubmitHandler(identity, sched, envelopes, sealed))
+func mountWorkerJobs(m *http.ServeMux, identity *centeridentity.Authenticator, sched centerschedule.Scheduler, store centerstore.SealedJobSubmitter) {
+	m.Handle("POST /v1/jobs", jobSubmitHandler(identity, sched, store, nil))
 	m.Handle("GET /v1/jobs/{id}", jobStatusHandler(identity, sched.Store))
 }
 

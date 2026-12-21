@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/akzj/zeroloop"
@@ -32,30 +33,40 @@ type JobClient struct {
 }
 
 func (c *JobClient) Submit(ctx context.Context, owner centerpolicy.Subject, workspaceID, agentID, executorID, task string) (string, error) {
+	return c.submit(ctx, owner, workspaceID, agentID, executorID, task, "task", "v1", "", "")
+}
+
+func (c *JobClient) submit(ctx context.Context, owner centerpolicy.Subject, workspaceID, agentID, executorID, input, operation, version, turnID, stableID string) (string, error) {
 	if c == nil || c.HTTP == nil || c.BaseURL == "" || len(c.SignKey) == 0 {
 		return "", errors.New("job client unavailable")
 	}
 	if len(c.SealMaster) < 32 {
 		return "", errors.New("seal master required")
 	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	if !idPattern.MatchString(workspaceID) || !idPattern.MatchString(agentID) ||
-		!idPattern.MatchString(executorID) || !idPattern.MatchString(task) {
+		!idPattern.MatchString(executorID) || (operation == "task" && !idPattern.MatchString(input)) ||
+		(operation == "shell" && (strings.TrimSpace(input) == "" || len(input) > 4096)) {
 		return "", errors.New("invalid task request")
 	}
 	jobID, err := newJobID()
 	if err != nil {
 		return "", err
 	}
+	if stableID != "" {
+		jobID = stableID
+	}
 	contentRef, err := newJobID()
 	if err != nil {
 		return "", err
 	}
-	sealed, err := centersecret.Seal(c.SealMaster, c.SealRecipient, []byte(task))
+	sealed, err := centersecret.Seal(c.SealMaster, c.SealRecipient, []byte(input))
 	if err != nil {
 		return "", err
 	}
 	payload := centertask.Payload{
-		Purpose: contentRef, Version: "v1",
+		Purpose: contentRef, Version: version,
 		ContentHash: centertask.HashContent(sealed.Ciphertext),
 		Permission:  contentRef, TargetID: executorID, JobID: jobID,
 		ExpiresAt: time.Now().Add(2 * time.Minute).UTC().Truncate(time.Second),
@@ -64,14 +75,14 @@ func (c *JobClient) Submit(ctx context.Context, owner centerpolicy.Subject, work
 	if err != nil {
 		return "", err
 	}
-	if contentRef == task {
+	if contentRef == input {
 		return "", errors.New("content_ref must not equal plaintext task")
 	}
 	body, err := json.Marshal(map[string]any{
 		"id": jobID, "executor_id": executorID, "content_ref": contentRef,
 		"authorization": centerpolicy.Request{
 			User: owner, WorkspaceID: workspaceID, AgentID: agentID,
-			ExecutorID: executorID, Operation: "task",
+			ExecutorID: executorID, Operation: operation,
 		},
 		"envelope": centertask.NewEnvelope(payload, sig),
 		"sealed":   sealed,
@@ -84,6 +95,7 @@ func (c *JobClient) Submit(ctx context.Context, owner centerpolicy.Subject, work
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Zeroloop-Turn", turnID)
 	res, err := c.HTTP.Do(req)
 	if err != nil {
 		return "", err
@@ -111,9 +123,12 @@ func newJobID() (string, error) {
 }
 
 type taskTools struct {
-	jobs  *JobClient
-	post  func(context.Context, zeroloop.AgentRef, zeroloop.Event) (zeroloop.EventSeq, error)
-	owner func() centerpolicy.Subject
+	jobs          *JobClient
+	post          func(context.Context, zeroloop.AgentRef, zeroloop.Event) (zeroloop.EventSeq, error)
+	owner         func() centerpolicy.Subject
+	control       *toolClient
+	turnID        func() string
+	markDelivered func()
 }
 
 func (t taskTools) Handle(ctx context.Context, ref zeroloop.AgentRef, out zeroloop.Delivery) error {
@@ -126,8 +141,11 @@ func (t taskTools) Handle(ctx context.Context, ref zeroloop.AgentRef, out zerolo
 		}
 		return nil
 	case zeroloop.ToolCall:
-		if out.Message.ToolName != taskTool || out.Message.CallID == "" {
+		if out.Message.CallID == "" {
 			return errors.New("unsupported tool")
+		}
+		if out.Message.ToolName != taskTool {
+			return t.handleTool(ctx, ref, out)
 		}
 		var args struct {
 			ExecutorID string `json:"executor_id"`
@@ -143,12 +161,17 @@ func (t taskTools) Handle(ctx context.Context, ref zeroloop.AgentRef, out zerolo
 		if err != nil {
 			return err
 		}
-		payload, _ := json.Marshal(map[string]string{"job_id": jobID})
-		_, err = t.post(ctx, ref, zeroloop.Event{
-			ID: out.ID + ":result", Kind: zeroloop.ToolResult, CallID: out.Message.CallID, Payload: payload,
-		})
-		return err
+		return t.result(ctx, ref, out, map[string]string{"job_id": jobID})
 	default:
 		return errors.New("only assistant text and registered task tools may be delivered")
 	}
+}
+
+func (t taskTools) result(ctx context.Context, ref zeroloop.AgentRef, d zeroloop.Delivery, value any) error {
+	payload, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	_, err = t.post(ctx, ref, zeroloop.Event{ID: d.ID + ":result", Kind: zeroloop.ToolResult, CallID: d.Message.CallID, Payload: payload})
+	return err
 }

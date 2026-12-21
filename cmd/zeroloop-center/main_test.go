@@ -132,7 +132,7 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	cfg := config{
 		CenterID: "local-center", StoreSocket: path,
 		Web: listenerConfig{a, cert, key}, Executor: listenerConfig{b, cert, key}, Enrollment: listenerConfig{e, cert, key},
-		Worker: listenerConfig{w, cert, key},
+		Worker:     listenerConfig{w, cert, key},
 		ExecutorCA: caPath, ExecutorDomain: "edge.fixture",
 		EnrollmentCA: caPath, EnrollmentCAKey: caKeyPath,
 		WebOrigin: "https://" + a, OIDCIssuer: idp.URL, OIDCClientID: "fixture", OIDCSecretEnv: "ZEROLOOP_TEST_OIDC_SECRET",
@@ -140,8 +140,19 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	t.Setenv(cfg.OIDCSecretEnv, "fixture-only")
 	bad := cfg
 	bad.Web.Address = "0.0.0.0:10099"
+	bad.WebOrigin = "https://" + bad.Web.Address
 	if err := validate(bad); err == nil {
 		t.Fatal("public bind accepted")
+	}
+	private := cfg
+	private.Web.Address = "10.0.0.20:10099"
+	private.WebOrigin = "https://" + private.Web.Address
+	if err := validate(private); err != nil {
+		t.Fatalf("private Web bind rejected: %v", err)
+	}
+	private.Worker.Address = "10.0.0.20:10100"
+	if err := validate(private); err == nil {
+		t.Fatal("non-loopback Worker bind accepted")
 	}
 	overlap := cfg
 	overlap.Enrollment.Address = overlap.Web.Address

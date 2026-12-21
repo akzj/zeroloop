@@ -25,6 +25,7 @@ const (
 	Accepted      JobState = "accepted"
 	ResultUnknown JobState = "result_unknown"
 	Finished      JobState = "finished"
+	Cancelled     JobState = "cancelled"
 )
 
 // JobSpec contains routing metadata and an opaque immutable content reference,
@@ -42,12 +43,14 @@ type Result struct {
 }
 
 type Job struct {
-	Spec       JobSpec   `json:"spec"`
-	State      JobState  `json:"state"`
-	DispatchID string    `json:"dispatch_id,omitempty"`
-	IssuedTo   Session   `json:"issued_to"`
-	Result     Result    `json:"result"`
-	Deadline   time.Time `json:"deadline,omitempty"`
+	Spec            JobSpec   `json:"spec"`
+	State           JobState  `json:"state"`
+	DispatchID      string    `json:"dispatch_id,omitempty"`
+	IssuedTo        Session   `json:"issued_to"`
+	Result          Result    `json:"result"`
+	Deadline        time.Time `json:"deadline,omitempty"`
+	CancelRequested bool      `json:"cancel_requested,omitempty"`
+	OutputBytes     int       `json:"output_bytes,omitempty"`
 }
 
 // Dispatch is the storage contract beneath authenticated, authorized routes.

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"sync"
@@ -27,8 +28,9 @@ const (
 )
 
 var (
-	ErrNoWorker   = errors.New("no worker attached")
-	ErrTurnFailed = errors.New("worker turn failed")
+	ErrNoWorker       = errors.New("no worker attached")
+	ErrTurnFailed     = errors.New("worker turn failed")
+	ErrReplyDelivered = errors.New("reply already delivered to the user")
 )
 
 type ChatStore interface {
@@ -46,10 +48,12 @@ type Hub struct {
 }
 
 type session struct {
-	id      string
-	cancel  context.CancelFunc
-	send    chan pendingTurn
-	closed  chan struct{}
+	id        string
+	cancel    context.CancelFunc
+	send      chan pendingTurn
+	closed    chan struct{}
+	turn      userTurn
+	delivered bool
 }
 
 type pendingTurn struct {
@@ -69,6 +73,8 @@ type userTurn struct {
 	AgentID     string               `json:"agent_id"`
 	Text        string               `json:"text"`
 	Owner       centerpolicy.Subject `json:"owner"`
+	FromAgent   string               `json:"from_agent,omitempty"`
+	PeerDepth   int                  `json:"peer_depth,omitempty"`
 }
 
 type assistantTurn struct {
@@ -163,7 +169,13 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			dec := json.NewDecoder(bytes.NewReader(data))
 			dec.DisallowUnknownFields()
 			if err := dec.Decode(&frame); err != nil || dec.Decode(new(any)) != io.EOF ||
-				frame.Type != "assistant_turn" || frame.TurnID == "" || frame.Text == "" {
+				frame.TurnID == "" {
+				done <- ErrTurnFailed
+				return
+			}
+			success := frame.Type == "assistant_turn" && frame.Text != ""
+			failed := (frame.Type == "turn_failed" || frame.Type == "turn_delivered") && frame.Text == ""
+			if !success && !failed {
 				done <- ErrTurnFailed
 				return
 			}
@@ -184,6 +196,10 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_ = err
 			return
 		case turn := <-sess.send:
+			h.mu.Lock()
+			sess.turn = turn.frame
+			sess.delivered = false
+			h.mu.Unlock()
 			if err := writeJSON(turn.frame); err != nil {
 				turn.result <- turnResult{err: err}
 				return
@@ -212,12 +228,49 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					turn.result <- turnResult{err: err}
 					return
 				}
+				if reply.Type == "turn_failed" {
+					turn.result <- turnResult{err: ErrTurnFailed}
+					continue
+				}
+				if reply.Type == "turn_delivered" {
+					h.mu.Lock()
+					delivered := sess.delivered && sess.turn.TurnID == reply.TurnID
+					h.mu.Unlock()
+					if !delivered {
+						turn.result <- turnResult{err: ErrTurnFailed}
+						continue
+					}
+				}
 				turn.result <- turnResult{text: reply.Text}
 			case <-timer.C:
 				turn.result <- turnResult{err: ErrTurnFailed}
 				return
 			}
 		}
+	}
+}
+
+// Scope resolves a side request against an active turn on the same Worker.
+func (h *Hub) Scope(workerID, turnID string) (centerstore.JobScope, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s := h.session
+	if s == nil || s.id != workerID || turnID == "" || s.turn.TurnID != turnID {
+		return centerstore.JobScope{}, false
+	}
+	return centerstore.JobScope{User: s.turn.Owner, WorkspaceID: s.turn.WorkspaceID, AgentID: s.turn.AgentID, TurnID: turnID, PeerDepth: s.turn.PeerDepth}, true
+}
+
+func (h *Hub) Ready() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.session != nil && h.session.turn.TurnID == ""
+}
+func (h *Hub) MarkDelivered(turnID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if s := h.session; s != nil && s.turn.TurnID == turnID {
+		s.delivered = true
 	}
 }
 
@@ -254,11 +307,18 @@ func (h *Hub) Reply(ctx context.Context, owner centerpolicy.Subject, user center
 	if err != nil {
 		return centerstore.ErrUnavailable
 	}
+	defer func() {
+		h.mu.Lock()
+		if sess.turn.TurnID == turnID {
+			sess.turn = userTurn{}
+		}
+		h.mu.Unlock()
+	}()
 	req := pendingTurn{
 		frame: userTurn{
 			Type: "user_turn", TurnID: turnID,
 			WorkspaceID: user.WorkspaceID, AgentID: user.AgentID,
-			Text: user.Text, Owner: owner,
+			Text: user.Text, Owner: owner, FromAgent: user.FromAgent, PeerDepth: user.PeerDepth,
 		},
 		result: make(chan turnResult, 1),
 	}
@@ -276,7 +336,10 @@ func (h *Hub) Reply(ctx context.Context, owner centerpolicy.Subject, user center
 		return ErrNoWorker
 	case out := <-req.result:
 		if out.err != nil {
-			return out.err
+			return fmt.Errorf("%w: %v", ErrTurnFailed, out.err)
+		}
+		if out.text == "" {
+			return nil
 		}
 		_, err := h.Store.AppendMessage(ctx, owner, centerstore.ChatMessage{
 			WorkspaceID: user.WorkspaceID,

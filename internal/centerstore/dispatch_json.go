@@ -25,7 +25,7 @@ func (s snapshot) validDispatch() bool {
 			return false
 		}
 		switch job.State {
-		case Pending:
+		case Pending, Cancelled:
 			if job.IssuedTo != (Session{}) || job.DispatchID != "" || !job.Deadline.IsZero() {
 				return false
 			}
@@ -264,7 +264,7 @@ func (j *JSON) reply(ctx context.Context, session Session, jobID, dispatchID str
 	if job.State == state && job.Result == result {
 		return job, nil
 	}
-	if job.State == Finished {
+	if job.State == Finished || job.State == Cancelled {
 		return Job{}, ErrConflict
 	}
 	// A delayed ACK alone does not resolve the uncertainty. It may still

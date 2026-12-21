@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"time"
@@ -15,6 +16,17 @@ import (
 // TurnHandler produces assistant text for one user turn. Center mode injects
 // a stub or the local Agent engine; the Worker never writes the Store.
 type TurnHandler func(ctx context.Context, workspaceID, agentID, text string, owner centerpolicy.Subject) (string, error)
+
+type turnContextKey struct{}
+
+func TurnID(ctx context.Context) string {
+	turn, _ := ctx.Value(turnContextKey{}).(userTurn)
+	return turn.TurnID
+}
+func FromAgent(ctx context.Context) string {
+	turn, _ := ctx.Value(turnContextKey{}).(userTurn)
+	return turn.FromAgent
+}
 
 // Client dials the Center Worker listener and serves user_turn frames.
 type Client struct {
@@ -54,12 +66,19 @@ func (c *Client) Run(ctx context.Context) error {
 		if err := dec.Decode(&turn); err != nil || dec.Decode(new(any)) != io.EOF || turn.Type != "user_turn" {
 			return ErrTurnFailed
 		}
-		text, err := c.Turn(ctx, turn.WorkspaceID, turn.AgentID, turn.Text, turn.Owner)
-		if err != nil || text == "" {
-			return ErrTurnFailed
+		turnCtx := context.WithValue(ctx, turnContextKey{}, turn)
+		text, err := c.Turn(turnCtx, turn.WorkspaceID, turn.AgentID, turn.Text, turn.Owner)
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
+		frameType := "assistant_turn"
+		if errors.Is(err, ErrReplyDelivered) {
+			frameType, text = "turn_delivered", ""
+		} else if err != nil || text == "" {
+			frameType, text = "turn_failed", ""
 		}
 		body, err := json.Marshal(assistantTurn{
-			Type: "assistant_turn", TurnID: turn.TurnID,
+			Type: frameType, TurnID: turn.TurnID,
 			WorkspaceID: turn.WorkspaceID, AgentID: turn.AgentID, Text: text,
 		})
 		if err != nil {

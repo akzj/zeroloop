@@ -59,7 +59,7 @@ type config struct {
 	OIDCIssuer      string         `json:"oidc_issuer"`
 	OIDCClientID    string         `json:"oidc_client_id"`
 	OIDCSecretEnv   string         `json:"oidc_client_secret_env"`
-	Admins []struct {
+	Admins          []struct {
 		Issuer string `json:"issuer"`
 		ID     string `json:"id"`
 	} `json:"admins"`
@@ -113,16 +113,29 @@ func readConfig(path string) (config, error) {
 }
 
 func validate(c config) error {
-	addrs := map[string]bool{}
-	for _, s := range []listenerConfig{c.Web, c.Executor, c.Enrollment, c.Worker} {
-		addr, err := netip.ParseAddrPort(s.Address)
-		if err != nil || !addr.Addr().IsLoopback() || addr.Port() == 0 || s.Certificate == "" || s.Key == "" {
-			return errors.New("dev Center requires four explicit numeric loopback TLS endpoints")
+	addrs := map[netip.AddrPort]bool{}
+	for _, listener := range []struct {
+		listenerConfig
+		allowPrivate bool
+	}{
+		{c.Web, true},
+		{c.Executor, false},
+		{c.Enrollment, false},
+		{c.Worker, false},
+	} {
+		endpoint, err := netip.ParseAddrPort(listener.Address)
+		if err != nil || endpoint.Port() == 0 || listener.Certificate == "" || listener.Key == "" {
+			return errors.New("dev Center requires four explicit numeric TLS endpoints with certificates")
 		}
-		if addrs[s.Address] {
+		addr := endpoint.Addr().Unmap()
+		if !addr.IsLoopback() && !(listener.allowPrivate && addr.IsPrivate()) {
+			return errors.New("dev Center Web requires a private or loopback IP; node and enrollment listeners require loopback")
+		}
+		key := netip.AddrPortFrom(addr, endpoint.Port())
+		if addrs[key] {
 			return errors.New("incomplete or overlapping Center configuration")
 		}
-		addrs[s.Address] = true
+		addrs[key] = true
 	}
 	u, err := url.Parse(c.WebOrigin)
 	if err != nil || u.Host != c.Web.Address || c.StoreSocket == "" || c.CenterID == "" ||
@@ -200,10 +213,13 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	}
 	workers := &centerworker.Hub{Identity: workerIdentity, Store: st, Timeout: 60 * time.Second}
 	workerRoutes := http.NewServeMux()
-	mountWorkerJobs(workerRoutes, workerIdentity, scheduler, st, st)
+	workerRoutes.Handle("POST /v1/jobs", jobSubmitHandler(workerIdentity, scheduler, st, workers))
+	workerRoutes.Handle("POST /v1/agent-tools/{action}", agentToolsHandler(workerIdentity, workers, st))
 	workerRoutes.Handle("/", workers)
 	executorRoutes := http.NewServeMux()
 	mountExecutorJobs(executorRoutes, identity, st, st, st)
+	executorTools := executorJobToolHandler(identity, st)
+	executorRoutes.Handle("POST /v1/jobs/{id}/{action}", executorTools)
 	mountExecutorSignPub(executorRoutes, identity, st)
 	executorRoutes.Handle("/", executor)
 	enrollment := centerenroll.Issuer{
@@ -253,6 +269,9 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 		return err
 	}
 	webRoutes.Handle("/", spa)
+	relayCtx, stopRelay := context.WithCancel(ctx)
+	defer stopRelay()
+	go relayPeerMessages(relayCtx, st, workers)
 	webTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{webCert}}
 	nodeTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{nodeCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, SessionTicketsDisabled: true}
 	enrollTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{enrollCert}}

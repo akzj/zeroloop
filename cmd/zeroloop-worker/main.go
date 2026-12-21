@@ -47,7 +47,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	certFile := flags.String("cert", "", "Worker client certificate PEM")
 	keyFile := flags.String("key", "", "Worker client key PEM")
 	caFile := flags.String("ca", "", "Center server CA PEM")
-	config := flags.String("config", "", "model configuration JSON")
+	config := flags.String("config", "", "model configuration (Codex TOML or Worker JSON)")
 	signKeyFile := flags.String("sign-key", "", "optional Ed25519 private key PEM for run_registered_task")
 	sealMasterEnv := flags.String("seal-master-env", "", "env var holding seal master secret (>=32 bytes); required with -sign-key")
 	sealRecipient := flags.String("seal-recipient", "", "32-byte recipient public key as hex; required with -sign-key")
@@ -89,6 +89,12 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	}}
 	defer tr.CloseIdleConnections()
 	httpClient := &http.Client{Transport: tr}
+	centerBase := strings.TrimRight(*base, "/")
+	httpOrigin := centerBase
+	if strings.HasPrefix(centerBase, "wss://") {
+		httpOrigin = "https://" + strings.TrimPrefix(centerBase, "wss://")
+	}
+	cfg.ToolHTTP, cfg.ToolBaseURL = httpClient, httpOrigin
 
 	if *signKeyFile != "" {
 		if *sealMasterEnv == "" || *sealRecipient == "" {
@@ -109,7 +115,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		var recipient [32]byte
 		copy(recipient[:], raw)
 		cfg.Jobs = &workeragent.JobClient{
-			HTTP: httpClient, BaseURL: strings.TrimRight(*base, "/"), SignKey: signKey,
+			HTTP: httpClient, BaseURL: httpOrigin, SignKey: signKey,
 			SealMaster: master, SealRecipient: recipient,
 		}
 	}
@@ -127,7 +133,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 
 	client := &centerworker.Client{
 		HTTP:    httpClient,
-		BaseURL: *base,
+		BaseURL: centerBase,
 		Turn: func(ctx context.Context, workspaceID, agentID, text string, owner centerpolicy.Subject) (string, error) {
 			return sess.Turn(ctx, workspaceID, agentID, text, owner)
 		},
@@ -171,6 +177,9 @@ type configFile struct {
 }
 
 func readConfig(path string) (workeragent.Config, error) {
+	if filepath.Ext(path) == ".toml" {
+		return readCodexConfig(path)
+	}
 	var cfg workeragent.Config
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > maxConfigBytes {

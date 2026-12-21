@@ -6,6 +6,7 @@ require (
 	github.com/coder/websocket v1.8.15
 	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/openai/openai-go/v4 v4.14.0
+	github.com/pelletier/go-toml/v2 v2.2.4
 	golang.org/x/crypto v0.62.0
 	golang.org/x/oauth2 v0.36.0
 )

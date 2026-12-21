@@ -55,3 +55,41 @@ func TestWorkerConfigDefaultsAndStrictFields(t *testing.T) {
 		}
 	}
 }
+
+func TestWorkerReadsSelectedCodexModel(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	raw := `
+model = "gpt-6.2-sol"
+model_provider = "gateway"
+model_reasoning_effort = "medium"
+model_context_window = 272000
+
+[model_providers.other]
+base_url = "https://unused.example.test"
+
+[model_providers.gateway]
+base_url = "https://model.example.test/v1"
+env_key = "FIXTURE_API_KEY"
+wire_api = "responses"
+
+[mcp_servers.fixture]
+command = "unused"
+`
+	for _, tc := range []struct {
+		prefix string
+		limit  int64
+	}{
+		{"", 244800},
+		{"model_auto_compact_token_limit = 240000\n", 240000},
+	} {
+		if err := os.WriteFile(path, []byte(tc.prefix+raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := readConfig(path)
+		if err != nil || c.Model != "gpt-6.2-sol" || c.Provider != "responses" ||
+			c.BaseURL != "https://model.example.test/v1" || c.APIKeyEnv != "FIXTURE_API_KEY" ||
+			c.ReasoningEffort != "medium" || c.AutoCompactLimit != tc.limit || c.Timeout != time.Minute {
+			t.Fatalf("unexpected Codex config: %+v %v", c, err)
+		}
+	}
+}

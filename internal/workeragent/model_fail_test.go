@@ -112,3 +112,40 @@ func TestSessionRejectsAmbientSDKRouting(t *testing.T) {
 		t.Fatalf("turn: %s %v", raw, err)
 	}
 }
+
+func TestSessionRetriesWaitWithoutText(t *testing.T) {
+	var calls atomic.Int32
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := calls.Add(1)
+		var body struct {
+			Input json.RawMessage
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if n == 2 && strings.Contains(string(body.Input), "early_wait") {
+			t.Error("the first wait was replayed as a completed turn")
+		}
+		output := `{"type":"function_call","call_id":"early_wait","name":"wait","arguments":"{}"}`
+		if n == 2 {
+			output = `{"type":"message","content":[{"type":"output_text","text":"你好"}]},{"type":"function_call","call_id":"final_wait","name":"wait","arguments":"{}"}`
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"id":"r%d","status":"completed","output":[%s]}`, n, output)
+	}))
+	defer s.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	sess, err := Open(ctx, Config{Provider: "responses", BaseURL: s.URL, Model: "fixture", CAFile: ca, Timeout: 5 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close(ctx)
+	text, err := sess.Turn(ctx, "ws", "agent", "你好", centerpolicy.Subject{})
+	if err != nil || text != "你好" || calls.Load() != 2 {
+		t.Fatalf("reply=%q err=%v calls=%d", text, err, calls.Load())
+	}
+}

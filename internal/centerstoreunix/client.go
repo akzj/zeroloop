@@ -107,8 +107,32 @@ func (c *Client) Attach(ctx context.Context, node, center string) (centerstore.S
 func (c *Client) Submit(ctx context.Context, spec centerstore.JobSpec) (centerstore.Job, error) {
 	return call[centerstore.Job](ctx, c, "submit", spec)
 }
+func (c *Client) SubmitSealedJob(ctx context.Context, q centerstore.SealedJobSubmission) (centerstore.Job, error) {
+	return call[centerstore.Job](ctx, c, "submit-sealed-job", q)
+}
 func (c *Client) Job(ctx context.Context, id string) (centerstore.Job, error) {
 	return call[centerstore.Job](ctx, c, "job", lookup{id})
+}
+func (c *Client) JobsForAgent(ctx context.Context, scope centerstore.JobScope) ([]centerstore.Job, error) {
+	return call[[]centerstore.Job](ctx, c, "jobs-for-agent", scope)
+}
+func (c *Client) ExecutorsForAgent(ctx context.Context, scope centerstore.JobScope) ([]centerstore.AvailableExecutor, error) {
+	return call[[]centerstore.AvailableExecutor](ctx, c, "executors-for-agent", scope)
+}
+func (c *Client) CancelAgentJob(ctx context.Context, scope centerstore.JobScope, id string) (centerstore.Job, error) {
+	return call[centerstore.Job](ctx, c, "cancel-agent-job", cancelAgentJob{Scope: scope, ID: id})
+}
+func (c *Client) PublishJobOutput(ctx context.Context, q centerstore.JobOutputUpdate) (struct{}, error) {
+	return call[struct{}](ctx, c, "publish-job-output", q)
+}
+func (c *Client) ReadAgentJob(ctx context.Context, q centerstore.JobReadRequest) (centerstore.JobRead, error) {
+	return call[centerstore.JobRead](ctx, c, "read-agent-job", q)
+}
+func (c *Client) ClaimPeerMessage(ctx context.Context) (centerstore.ChatMessage, error) {
+	return call[centerstore.ChatMessage](ctx, c, "claim-peer-message", struct{}{})
+}
+func (c *Client) FinishPeerMessage(ctx context.Context, q centerstore.PeerResult) (struct{}, error) {
+	return call[struct{}](ctx, c, "finish-peer-message", q)
 }
 func (c *Client) PendingFor(ctx context.Context, s centerstore.Session, limit int) ([]centerstore.Job, error) {
 	return call[[]centerstore.Job](ctx, c, "pending", pending{s, limit})

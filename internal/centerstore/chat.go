@@ -10,10 +10,10 @@ import (
 )
 
 const (
-	maxChatText     = 32 << 10
-	maxMessages     = 10000
-	maxWorkspaces   = 1000
-	maxAgentsPerWS  = 100
+	maxChatText    = 32 << 10
+	maxMessages    = 10000
+	maxWorkspaces  = 1000
+	maxAgentsPerWS = 100
 )
 
 type ChatKind string
@@ -44,6 +44,10 @@ type ChatMessage struct {
 	Text        string                `json:"text"`
 	At          time.Time             `json:"at"`
 	Author      *centerpolicy.Subject `json:"author,omitempty"`
+	FromAgent   string                `json:"from_agent,omitempty"`
+	PeerState   string                `json:"peer_state,omitempty"`
+	PeerDepth   int                   `json:"peer_depth,omitempty"`
+	PeerClaimAt time.Time             `json:"peer_claim_at,omitzero"`
 }
 
 // Chat is product conversation state. Ownership is enforced inside the Store:
@@ -187,6 +191,14 @@ func (j *JSON) AppendMessage(ctx context.Context, owner centerpolicy.Subject, ms
 	if msg.ID != "" && !validID.MatchString(msg.ID) {
 		return ChatMessage{}, ErrInvalid
 	}
+	if msg.FromAgent != "" {
+		if msg.Kind != ChatUser || !validID.MatchString(msg.FromAgent) || msg.FromAgent == msg.AgentID || msg.PeerDepth < 1 || msg.PeerDepth > 8 {
+			return ChatMessage{}, ErrInvalid
+		}
+		msg.PeerState, msg.PeerClaimAt = "pending", time.Time{}
+	} else if msg.PeerState != "" || msg.PeerDepth != 0 || !msg.PeerClaimAt.IsZero() {
+		return ChatMessage{}, ErrInvalid
+	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if err := j.check(ctx); err != nil {
@@ -199,6 +211,11 @@ func (j *JSON) AppendMessage(ctx context.Context, owner centerpolicy.Subject, ms
 	key := agentKey(msg.WorkspaceID, msg.AgentID)
 	if _, ok := j.state.Agents[key]; !ok {
 		return ChatMessage{}, ErrNotFound
+	}
+	if msg.FromAgent != "" {
+		if _, ok := j.state.Agents[agentKey(msg.WorkspaceID, msg.FromAgent)]; !ok {
+			return ChatMessage{}, ErrNotFound
+		}
 	}
 	hist := j.state.Messages[key]
 	if len(hist) >= maxMessages {
@@ -213,6 +230,9 @@ func (j *JSON) AppendMessage(ctx context.Context, owner centerpolicy.Subject, ms
 	}
 	for _, existing := range hist {
 		if existing.ID == msg.ID {
+			if existing.Kind == msg.Kind && existing.Text == msg.Text && existing.FromAgent == msg.FromAgent {
+				return existing, nil
+			}
 			return ChatMessage{}, ErrConflict
 		}
 	}
@@ -334,6 +354,21 @@ func (s snapshot) validChat() bool {
 			}
 			if m.Kind == ChatAssistant && m.Author != nil {
 				return false
+			}
+			if m.FromAgent == "" {
+				if m.PeerState != "" || m.PeerDepth != 0 || !m.PeerClaimAt.IsZero() {
+					return false
+				}
+			} else {
+				if _, ok := s.Agents[agentKey(m.WorkspaceID, m.FromAgent)]; !ok || m.Kind != ChatUser ||
+					m.FromAgent == m.AgentID || m.PeerDepth < 1 || m.PeerDepth > 8 {
+					return false
+				}
+				switch m.PeerState {
+				case "pending", "claimed", "delivered", "failed", "unknown":
+				default:
+					return false
+				}
 			}
 			seen[m.ID] = true
 			prev = m.At

@@ -84,6 +84,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return ws.Write(writeCtx, websocket.MessageText, body)
 	}
 	done := make(chan error, 4)
+	resultWritten := make(chan struct{}, 1)
 	var hints <-chan centerschedule.Hint
 	if h.WatchHints != nil {
 		hints = h.WatchHints(ctx)
@@ -95,6 +96,11 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return write(outgoing{Type: "offer", JobID: offer.JobID, DispatchID: offer.DispatchID, ContentRef: offer.ContentRef})
 			}); err != nil {
 				done <- err
+				return
+			}
+			select {
+			case <-resultWritten:
+			case <-ctx.Done():
 				return
 			}
 		}
@@ -136,6 +142,13 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if err := write(ack); err != nil {
 				done <- err
 				return
+			}
+			if frame.Type == "result" {
+				select {
+				case resultWritten <- struct{}{}:
+				case <-ctx.Done():
+					return
+				}
 			}
 		}
 		done <- ctx.Err()

@@ -72,8 +72,10 @@ func chatWriteStoreErr(out http.ResponseWriter, err error) {
 		http.Error(out, "not found", http.StatusNotFound)
 	case errors.Is(err, centerstore.ErrConflict), errors.Is(err, centerstore.ErrInvalid):
 		http.Error(out, "request denied", http.StatusConflict)
-	case errors.Is(err, centerworker.ErrNoWorker), errors.Is(err, centerworker.ErrTurnFailed):
+	case errors.Is(err, centerworker.ErrNoWorker):
 		http.Error(out, "worker unavailable", http.StatusServiceUnavailable)
+	case errors.Is(err, centerworker.ErrTurnFailed):
+		http.Error(out, "worker could not generate a reply", http.StatusServiceUnavailable)
 	default:
 		http.Error(out, "store unavailable", http.StatusServiceUnavailable)
 	}

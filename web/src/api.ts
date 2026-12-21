@@ -24,6 +24,8 @@ export type ChatMessage = {
   text: string
   at: string
   author?: Session
+  from_agent?: string
+  peer_state?: 'pending' | 'claimed' | 'delivered' | 'failed' | 'unknown'
 }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {

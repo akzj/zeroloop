@@ -14,7 +14,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +24,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerschedule"
+	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centertask"
 	"github.com/akzj/zeroloop/internal/workeragent"
@@ -30,7 +33,8 @@ import (
 func TestJobsSubmitSignedAndFinishWithoutChat(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	s, err := centerstore.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
+	storePath := filepath.Join(t.TempDir(), "store.json")
+	s, err := centerstore.OpenJSON(storePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +80,7 @@ func TestJobsSubmitSignedAndFinishWithoutChat(t *testing.T) {
 	sched := centerschedule.Scheduler{CenterID: "center-a", Store: s, Authority: s}
 
 	workerMux := http.NewServeMux()
-	mountWorkerJobs(workerMux, workerAuth, sched, s)
+	mountWorkerJobs(workerMux, workerAuth, sched, s, s)
 	workerSrv := httptest.NewUnstartedServer(workerMux)
 	workerSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	workerSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: workerRoots}
@@ -84,7 +88,7 @@ func TestJobsSubmitSignedAndFinishWithoutChat(t *testing.T) {
 	defer workerSrv.Close()
 
 	execMux := http.NewServeMux()
-	mountExecutorJobs(execMux, execAuth, s, s)
+	mountExecutorJobs(execMux, execAuth, s, s, s)
 	execMux.Handle("/", centerexecutor.Handler{Identity: execAuth, Scheduler: sched, ReconcileInterval: 10 * time.Millisecond})
 	execSrv := httptest.NewUnstartedServer(execMux)
 	execSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
@@ -97,16 +101,40 @@ func TestJobsSubmitSignedAndFinishWithoutChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	signPub := signKey.Public().(ed25519.PublicKey)
+	master, recipient := testSealMaterial(t)
 
 	wTr := workerSrv.Client().Transport.(*http.Transport).Clone()
 	wTr.TLSClientConfig.Certificates = []tls.Certificate{workerCert}
 	defer wTr.CloseIdleConnections()
 	jobs := &workeragent.JobClient{
 		HTTP: &http.Client{Transport: wTr}, BaseURL: workerSrv.URL, SignKey: signKey,
+		SealMaster: master, SealRecipient: recipient,
 	}
 	jobID, err := jobs.Submit(ctx, owner, "ws1", "agent", "node-a", "uptime")
 	if err != nil || jobID == "" {
 		t.Fatalf("submit: %q %v", jobID, err)
+	}
+	jobMeta, err := s.Job(ctx, jobID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if jobMeta.Spec.ContentRef == "uptime" {
+		t.Fatal("content_ref must be opaque, not the task name")
+	}
+	sealedEnv, err := s.GetSealed(ctx, jobMeta.Spec.ContentRef)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := centersecret.Open(master, recipient, sealedEnv)
+	if err != nil || string(plain) != "uptime" {
+		t.Fatalf("open sealed content: %q %v", plain, err)
+	}
+	rawDisk, err := os.ReadFile(storePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawDisk), `"content_ref":"uptime"`) || strings.Contains(string(rawDisk), `"purpose":"uptime"`) {
+		t.Fatal("plaintext task name present as content_ref/purpose in store.json")
 	}
 
 	eTr := execSrv.Client().Transport.(*http.Transport).Clone()
@@ -125,9 +153,10 @@ func TestJobsSubmitSignedAndFinishWithoutChat(t *testing.T) {
 			Launch: func(ctx context.Context, offer centerexecutor.Offer) (centertask.Payload, []byte, error) {
 				return loadSignedOffer(ctx, httpClient, execSrv.URL, offer)
 			},
-			Execute: func(_ context.Context, offer centerexecutor.Offer, p centertask.Payload) (int, string, error) {
-				if p.JobID != offer.JobID || p.Permission != "uptime" {
-					return 0, "", centertask.ErrInvalid
+			Execute: func(ctx context.Context, offer centerexecutor.Offer, p centertask.Payload) (int, string, error) {
+				task, err := openSealedTask(ctx, httpClient, execSrv.URL, offer, p, master, recipient)
+				if err != nil || task != "uptime" {
+					return 0, "", err
 				}
 				return 0, "local-logs", nil
 			},
@@ -195,7 +224,7 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 	sched := centerschedule.Scheduler{CenterID: "center-a", Store: s, Authority: s}
 
 	workerMux := http.NewServeMux()
-	mountWorkerJobs(workerMux, workerAuth, sched, s)
+	mountWorkerJobs(workerMux, workerAuth, sched, s, s)
 	workerSrv := httptest.NewUnstartedServer(workerMux)
 	workerSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	workerSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: workerRoots}
@@ -203,7 +232,7 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 	defer workerSrv.Close()
 
 	execMux := http.NewServeMux()
-	mountExecutorJobs(execMux, execAuth, s, s)
+	mountExecutorJobs(execMux, execAuth, s, s, s)
 	execSrv := httptest.NewUnstartedServer(execMux)
 	execSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	execSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: execRoots}
@@ -214,18 +243,22 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	master, recipient := testSealMaterial(t)
 	wTr := workerSrv.Client().Transport.(*http.Transport).Clone()
 	wTr.TLSClientConfig.Certificates = []tls.Certificate{workerCert}
 	defer wTr.CloseIdleConnections()
-	jobs := &workeragent.JobClient{HTTP: &http.Client{Transport: wTr}, BaseURL: workerSrv.URL, SignKey: signKey}
+	jobs := &workeragent.JobClient{
+		HTTP: &http.Client{Transport: wTr}, BaseURL: workerSrv.URL, SignKey: signKey,
+		SealMaster: master, SealRecipient: recipient,
+	}
 	if _, err := jobs.Submit(ctx, owner, "ws1", "agent", "node-a", "uptime"); err == nil {
 		t.Fatal("policy deny expected")
 	}
 
 	// Seed a job + envelope directly, then wrong executor must not fetch signed.
 	payload := centertask.Payload{
-		Purpose: "uptime", Version: "v1", ContentHash: centertask.HashContent([]byte("uptime")),
-		Permission: "uptime", TargetID: "node-a", JobID: "job-seed",
+		Purpose: "content-seed", Version: "v1", ContentHash: centertask.HashContent([]byte("cipher-seed")),
+		Permission: "content-seed", TargetID: "node-a", JobID: "job-seed",
 		ExpiresAt: time.Now().Add(time.Minute).UTC().Truncate(time.Second),
 	}
 	sig, err := centertask.Sign(signKey, payload)
@@ -233,7 +266,7 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := s.Submit(ctx, centerstore.JobSpec{
-		ID: "job-seed", ExecutorID: "node-a", ContentRef: "uptime",
+		ID: "job-seed", ExecutorID: "node-a", ContentRef: "content-seed",
 		Authorization: centerpolicy.Request{User: owner, WorkspaceID: "ws1", AgentID: "agent", ExecutorID: "node-a", Operation: "task"},
 	}); err != nil {
 		t.Fatal(err)
@@ -300,7 +333,7 @@ func TestJobsRejectTamperedEnvelope(t *testing.T) {
 	}
 	sched := centerschedule.Scheduler{CenterID: "center-a", Store: s, Authority: s}
 	mux := http.NewServeMux()
-	mountWorkerJobs(mux, workerAuth, sched, s)
+	mountWorkerJobs(mux, workerAuth, sched, s, s)
 	srv := httptest.NewUnstartedServer(mux)
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: workerRoots}
@@ -311,9 +344,14 @@ func TestJobsRejectTamperedEnvelope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	master, recipient := testSealMaterial(t)
+	sealed, err := centersecret.Seal(master, recipient, []byte("uptime"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	payload := centertask.Payload{
-		Purpose: "uptime", Version: "v1", ContentHash: centertask.HashContent([]byte("uptime")),
-		Permission: "uptime", TargetID: "node-a", JobID: "job-tamper",
+		Purpose: "content-tamper", Version: "v1", ContentHash: centertask.HashContent(sealed.Ciphertext),
+		Permission: "content-tamper", TargetID: "node-a", JobID: "job-tamper",
 		ExpiresAt: time.Now().Add(time.Minute).UTC().Truncate(time.Second),
 	}
 	sig, err := centertask.Sign(signKey, payload)
@@ -323,8 +361,8 @@ func TestJobsRejectTamperedEnvelope(t *testing.T) {
 	env := centertask.NewEnvelope(payload, sig)
 	env.Purpose = "evil" // mismatch vs ContentRef / hash checks
 	body, _ := json.Marshal(map[string]any{
-		"id": "job-tamper", "executor_id": "node-a", "content_ref": "uptime",
-		"authorization": req, "envelope": env,
+		"id": "job-tamper", "executor_id": "node-a", "content_ref": "content-tamper",
+		"authorization": req, "envelope": env, "sealed": sealed,
 	})
 	tr := srv.Client().Transport.(*http.Transport).Clone()
 	tr.TLSClientConfig.Certificates = []tls.Certificate{workerCert}
@@ -371,11 +409,54 @@ func loadSignedOffer(ctx context.Context, client *http.Client, httpsOrigin strin
 		return centertask.Payload{}, nil, err
 	}
 	p := env.Payload()
-	if p.JobID != offer.JobID || p.Permission != offer.ContentRef ||
-		p.ContentHash != centertask.HashContent([]byte(offer.ContentRef)) {
+	if p.JobID != offer.JobID || p.Permission != offer.ContentRef || p.Purpose != offer.ContentRef {
 		return centertask.Payload{}, nil, centertask.ErrInvalid
 	}
 	return p, append([]byte(nil), env.Signature...), nil
+}
+
+func openSealedTask(ctx context.Context, client *http.Client, httpsOrigin string, offer centerexecutor.Offer, p centertask.Payload, master []byte, recipient [32]byte) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, httpsOrigin+"/v1/jobs/"+offer.JobID+"/sealed", nil)
+	if err != nil {
+		return "", err
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	if err != nil {
+		return "", err
+	}
+	if res.StatusCode != http.StatusOK {
+		return "", centertask.ErrInvalid
+	}
+	env, err := centerstore.DecodeSealed(raw)
+	if err != nil {
+		return "", err
+	}
+	if p.ContentHash != centertask.HashContent(env.Ciphertext) {
+		return "", centertask.ErrInvalid
+	}
+	plain, err := centersecret.Open(master, recipient, env)
+	if err != nil {
+		return "", err
+	}
+	return string(plain), nil
+}
+
+func testSealMaterial(t *testing.T) ([]byte, [32]byte) {
+	t.Helper()
+	master := make([]byte, 32)
+	if _, err := rand.Read(master); err != nil {
+		t.Fatal(err)
+	}
+	var recipient [32]byte
+	if _, err := rand.Read(recipient[:]); err != nil {
+		t.Fatal(err)
+	}
+	return master, recipient
 }
 
 type jobsExecPins struct {

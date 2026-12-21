@@ -18,10 +18,12 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/akzj/zeroloop/cmd/zeroloop-center/ui"
+	"github.com/akzj/zeroloop/internal/centeralert"
 	"github.com/akzj/zeroloop/internal/centerenroll"
 	"github.com/akzj/zeroloop/internal/centerexecutor"
 	"github.com/akzj/zeroloop/internal/centeridentity"
@@ -198,10 +200,10 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	}
 	workers := &centerworker.Hub{Identity: workerIdentity, Store: st, Timeout: 60 * time.Second}
 	workerRoutes := http.NewServeMux()
-	mountWorkerJobs(workerRoutes, workerIdentity, scheduler, st)
+	mountWorkerJobs(workerRoutes, workerIdentity, scheduler, st, st)
 	workerRoutes.Handle("/", workers)
 	executorRoutes := http.NewServeMux()
-	mountExecutorJobs(executorRoutes, identity, st, st)
+	mountExecutorJobs(executorRoutes, identity, st, st, st)
 	mountExecutorSignPub(executorRoutes, identity, st)
 	executorRoutes.Handle("/", executor)
 	enrollment := centerenroll.Issuer{
@@ -210,9 +212,15 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 		Roots:       enrollRoots,
 		TrustDomain: c.ExecutorDomain,
 	}
-	keysvc := centerkeysvc.New(func(r centerkeysvc.Request) ([]byte, error) {
-		return append([]byte("wrap:"), r.RecipientPub[:]...), nil
-	})
+	stateDir := filepath.Dir(c.StoreSocket)
+	keysvc, err := centerkeysvc.Open(filepath.Join(stateDir, "keysvc.json"), keysvcWrapSealed(st))
+	if err != nil {
+		return err
+	}
+	alerts, err := centeralert.Open(filepath.Join(stateDir, "alerts.json"))
+	if err != nil {
+		return err
+	}
 	webRoutes := http.NewServeMux()
 	webRoutes.Handle("/auth/", web.Routes())
 	webRoutes.HandleFunc("GET /v1/session", func(out http.ResponseWriter, r *http.Request) {
@@ -230,8 +238,11 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	webRoutes.Handle("POST /v1/admin/policy", admin(adminPolicyHandler(web, st)))
 	webRoutes.Handle("POST /v1/admin/workers", admin(adminCreateWorkerHandler(web, st, localCA)))
 	webRoutes.Handle("POST /v1/admin/worker/invites", admin(adminWorkerInviteHandler(web, enrollment.Enrollment)))
-	webRoutes.Handle("POST /v1/admin/keysvc/submit", admin(adminKeysvcSubmitHandler(web, keysvc)))
+	webRoutes.Handle("GET /v1/admin/keysvc/pending", admin(adminKeysvcPendingHandler(web, keysvc)))
+	webRoutes.Handle("POST /v1/admin/keysvc/submit", admin(adminKeysvcSubmitHandler(web, keysvc, st)))
 	webRoutes.Handle("POST /v1/admin/keysvc/approve", admin(adminKeysvcApproveHandler(web, keysvc)))
+	webRoutes.Handle("POST /v1/admin/keysvc/retry", admin(adminKeysvcRetryHandler(web, keysvc)))
+	webRoutes.Handle("GET /v1/admin/alerts", admin(adminAlertsHandler(web, alerts)))
 	mountJobsWebAPI(webRoutes, web, st)
 	mountChatAPI(webRoutes, web, st, workers.Reply)
 	spa, err := newSPA(ui.Dist, webDir, func(r *http.Request) bool {
@@ -246,7 +257,7 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	nodeTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{nodeCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, SessionTicketsDisabled: true}
 	enrollTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{enrollCert}}
 	workerTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{workerCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, SessionTicketsDisabled: true}
-	ipGate := ipPolicyMiddleware(centerpolicy.IPPolicy{Rules: c.IPRules})
+	ipGate := ipPolicyMiddleware(centerpolicy.IPPolicy{Rules: c.IPRules}, alerts)
 	return serve(ctx, []endpoint{
 		{c.Web.Address, webTLS, webRoutes},
 		{c.Executor.Address, nodeTLS, ipGate(executorRoutes)},
@@ -324,7 +335,7 @@ func requireAdmin(web *centeroidc.Web, isAdmin func(centerpolicy.Subject) bool, 
 	})
 }
 
-func ipPolicyMiddleware(policy centerpolicy.IPPolicy) func(http.Handler) http.Handler {
+func ipPolicyMiddleware(policy centerpolicy.IPPolicy, alerts *centeralert.Log) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 			host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -332,10 +343,21 @@ func ipPolicyMiddleware(policy centerpolicy.IPPolicy) func(http.Handler) http.Ha
 				host = r.RemoteAddr
 			}
 			addr, err := netip.ParseAddr(host)
-			if err == nil && policy.Evaluate(addr) == centerpolicy.IPReject {
+			action := centerpolicy.IPAlert
+			if err == nil {
+				action = policy.Evaluate(addr)
+			}
+			// Record reject/suspend always; alert only when a policy is configured
+			// so unknown peers are noteworthy. Never revoke identity from IP alone.
+			if alerts != nil && (action == centerpolicy.IPReject || action == centerpolicy.IPSuspend ||
+				(action == centerpolicy.IPAlert && len(policy.Rules) > 0)) {
+				_ = alerts.Append(r.Context(), host, action, r.URL.Path, "")
+			}
+			if action == centerpolicy.IPReject {
 				http.Error(out, "forbidden", http.StatusForbidden)
 				return
 			}
+			// suspend is recorded only; dispatch fencing stays on explicit revoke paths.
 			next.ServeHTTP(out, r)
 		})
 	}

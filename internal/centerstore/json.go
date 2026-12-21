@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"sync"
 	"time"
+
+	"github.com/akzj/zeroloop/internal/centersecret"
 )
 
 const snapshotVersion = 1
@@ -37,8 +39,9 @@ type snapshot struct {
 	Workers        map[string]Worker          `json:"workers,omitempty"`
 	WorkerKeys     map[string][32]byte        `json:"worker_keys,omitempty"`
 	WorkerSignKeys map[string][]byte          `json:"worker_sign_keys,omitempty"`
-	WorkerInvites  map[string]WorkerInvitation `json:"worker_invites,omitempty"`
-	Envelopes      map[string]json.RawMessage `json:"envelopes,omitempty"`
+	WorkerInvites  map[string]WorkerInvitation      `json:"worker_invites,omitempty"`
+	Envelopes      map[string]json.RawMessage       `json:"envelopes,omitempty"`
+	Sealed         map[string]centersecret.Envelope `json:"sealed,omitempty"`
 }
 
 // JSON is a development Registry with exactly one owning instance per file.
@@ -124,7 +127,7 @@ func (s snapshot) valid() bool {
 		}
 		replayed[event.ExecutorID] = node
 	}
-	return maps.Equal(s.Executors, replayed) && s.validDispatch() && s.validEnrollment() && s.Policy.valid() && s.validChat() && s.validWorkers() && s.validEnvelopes()
+	return maps.Equal(s.Executors, replayed) && s.validDispatch() && s.validEnrollment() && s.Policy.valid() && s.validChat() && s.validWorkers() && s.validEnvelopes() && s.validSealed()
 }
 
 func (j *JSON) check(ctx context.Context) error {

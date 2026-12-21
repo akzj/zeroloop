@@ -15,21 +15,28 @@ import (
 
 	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centertask"
 )
 
 const taskTool = "run_registered_task"
 
 // JobClient submits Worker-signed jobs to Center over Worker mTLS.
+// Task names are sealed before submit; content_ref is an opaque sealed-object id.
 type JobClient struct {
-	HTTP    *http.Client
-	BaseURL string
-	SignKey ed25519.PrivateKey
+	HTTP          *http.Client
+	BaseURL       string
+	SignKey       ed25519.PrivateKey
+	SealMaster    []byte
+	SealRecipient [32]byte
 }
 
 func (c *JobClient) Submit(ctx context.Context, owner centerpolicy.Subject, workspaceID, agentID, executorID, task string) (string, error) {
 	if c == nil || c.HTTP == nil || c.BaseURL == "" || len(c.SignKey) == 0 {
 		return "", errors.New("job client unavailable")
+	}
+	if len(c.SealMaster) < 32 {
+		return "", errors.New("seal master required")
 	}
 	if !idPattern.MatchString(workspaceID) || !idPattern.MatchString(agentID) ||
 		!idPattern.MatchString(executorID) || !idPattern.MatchString(task) {
@@ -39,23 +46,35 @@ func (c *JobClient) Submit(ctx context.Context, owner centerpolicy.Subject, work
 	if err != nil {
 		return "", err
 	}
+	contentRef, err := newJobID()
+	if err != nil {
+		return "", err
+	}
+	sealed, err := centersecret.Seal(c.SealMaster, c.SealRecipient, []byte(task))
+	if err != nil {
+		return "", err
+	}
 	payload := centertask.Payload{
-		Purpose: task, Version: "v1",
-		ContentHash: centertask.HashContent([]byte(task)),
-		Permission:  task, TargetID: executorID, JobID: jobID,
+		Purpose: contentRef, Version: "v1",
+		ContentHash: centertask.HashContent(sealed.Ciphertext),
+		Permission:  contentRef, TargetID: executorID, JobID: jobID,
 		ExpiresAt: time.Now().Add(2 * time.Minute).UTC().Truncate(time.Second),
 	}
 	sig, err := centertask.Sign(c.SignKey, payload)
 	if err != nil {
 		return "", err
 	}
+	if contentRef == task {
+		return "", errors.New("content_ref must not equal plaintext task")
+	}
 	body, err := json.Marshal(map[string]any{
-		"id": jobID, "executor_id": executorID, "content_ref": task,
+		"id": jobID, "executor_id": executorID, "content_ref": contentRef,
 		"authorization": centerpolicy.Request{
 			User: owner, WorkspaceID: workspaceID, AgentID: agentID,
 			ExecutorID: executorID, Operation: "task",
 		},
 		"envelope": centertask.NewEnvelope(payload, sig),
+		"sealed":   sealed,
 	})
 	if err != nil {
 		return "", err

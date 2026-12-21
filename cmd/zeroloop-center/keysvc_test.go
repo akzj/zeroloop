@@ -25,6 +25,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centeroidc/statewire"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centerstoreunix"
 )
@@ -170,11 +171,27 @@ func TestAdminKeysvcSubmitAndApprove(t *testing.T) {
 	}
 	adminClient := &http.Client{Transport: tr, Timeout: 5 * time.Second, Jar: cookieJar(cfg.WebOrigin, secret)}
 
+	master := make([]byte, 32)
+	if _, err := rand.Read(master); err != nil {
+		t.Fatal(err)
+	}
+	var sealRecipient [32]byte
+	if _, err := rand.Read(sealRecipient[:]); err != nil {
+		t.Fatal(err)
+	}
+	sealed, err := centersecret.Seal(master, sealRecipient, []byte("SECRET-LOG-LINE"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutSealed(ctx, "job-1-logs", sealed); err != nil {
+		t.Fatal(err)
+	}
+
 	var recipient [32]byte
 	recipient[0] = 7
 	submitBody, _ := json.Marshal(map[string]any{
 		"ticket_id": "t1", "job_id": "job-1", "node_id": "node-a",
-		"recipient_pub": recipient[:], "actor": "node-a",
+		"recipient_pub": recipient[:], "actor": "node-a", "logs_ref": "job-1-logs",
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, cfg.WebOrigin+"/v1/admin/keysvc/submit", bytes.NewReader(submitBody))
 	if err != nil {
@@ -188,6 +205,27 @@ func TestAdminKeysvcSubmitAndApprove(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != http.StatusNoContent {
 		t.Fatalf("submit: %d", res.StatusCode)
+	}
+
+	pendingReq, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.WebOrigin+"/v1/admin/keysvc/pending", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pendingRes, err := adminClient.Do(pendingReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pendingBody, _ := io.ReadAll(io.LimitReader(pendingRes.Body, 1<<20))
+	pendingRes.Body.Close()
+	if pendingRes.StatusCode != http.StatusOK {
+		t.Fatalf("pending: %d %s", pendingRes.StatusCode, pendingBody)
+	}
+	var pending []struct {
+		TicketID string `json:"ticket_id"`
+		LogsRef  string `json:"logs_ref"`
+	}
+	if json.Unmarshal(pendingBody, &pending) != nil || len(pending) != 1 || pending[0].TicketID != "t1" || pending[0].LogsRef != "job-1-logs" {
+		t.Fatalf("pending body: %s", pendingBody)
 	}
 
 	approveBody := []byte(`{"ticket_id":"t1"}`)
@@ -206,12 +244,16 @@ func TestAdminKeysvcSubmitAndApprove(t *testing.T) {
 		t.Fatalf("approve: %d %s", res.StatusCode, data)
 	}
 	var rel struct {
-		TicketID   string `json:"TicketID"`
-		WrappedKey []byte `json:"WrappedKey"`
-		ApprovedBy string `json:"ApprovedBy"`
+		TicketID   string `json:"ticket_id"`
+		WrappedKey []byte `json:"wrapped_key"`
+		ApprovedBy string `json:"approved_by"`
+		LogsRef    string `json:"logs_ref"`
 	}
 	if json.Unmarshal(data, &rel) != nil || rel.TicketID != "t1" || rel.ApprovedBy != "user-a" ||
-		!bytes.HasPrefix(rel.WrappedKey, []byte("wrap:")) {
+		rel.LogsRef != "job-1-logs" || !bytes.Equal(rel.WrappedKey, sealed.WrappedKey) {
 		t.Fatalf("release: %s", data)
+	}
+	if bytes.Contains(data, []byte("SECRET-LOG-LINE")) {
+		t.Fatal("plaintext log leaked into approve response")
 	}
 }

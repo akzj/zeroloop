@@ -22,6 +22,9 @@ export function AppShell({ session }: Props) {
           <NavLink to="/app/jobs" className={navClass}>
             Jobs
           </NavLink>
+          <NavLink to="/app/alerts" className={navClass}>
+            Alerts
+          </NavLink>
           <NavLink to="/app/admin" className={navClass}>
             Admin
           </NavLink>

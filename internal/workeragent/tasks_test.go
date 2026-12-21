@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centersecret"
+	"github.com/akzj/zeroloop/internal/centertask"
 )
 
 func TestSessionRunRegisteredTaskReturnsJobID(t *testing.T) {
@@ -43,6 +45,14 @@ func TestSessionRunRegisteredTaskReturnsJobID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	master := make([]byte, 32)
+	if _, err := rand.Read(master); err != nil {
+		t.Fatal(err)
+	}
+	var recipient [32]byte
+	if _, err := rand.Read(recipient[:]); err != nil {
+		t.Fatal(err)
+	}
 	model := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
 			http.Error(w, "path", 404)
@@ -63,7 +73,10 @@ func TestSessionRunRegisteredTaskReturnsJobID(t *testing.T) {
 	}
 	cfg := Config{
 		Provider: "chat", BaseURL: model.URL + "/v1", Model: "fixture", CAFile: ca, Timeout: 5 * time.Second,
-		Jobs: &JobClient{HTTP: jobsSrv.Client(), BaseURL: jobsSrv.URL, SignKey: signKey},
+		Jobs: &JobClient{
+			HTTP: jobsSrv.Client(), BaseURL: jobsSrv.URL, SignKey: signKey,
+			SealMaster: master, SealRecipient: recipient,
+		},
 	}
 	ctx := t.Context()
 	sess, err := Open(ctx, cfg)
@@ -77,8 +90,12 @@ func TestSessionRunRegisteredTaskReturnsJobID(t *testing.T) {
 	if err != nil || !strings.Contains(got, "done") {
 		t.Fatalf("turn: %q %v", got, err)
 	}
-	if gotBody["executor_id"] != "node-a" || gotBody["content_ref"] != "uptime" {
+	if gotBody["executor_id"] != "node-a" {
 		t.Fatalf("submit body: %+v", gotBody)
+	}
+	contentRef, _ := gotBody["content_ref"].(string)
+	if contentRef == "" || contentRef == "uptime" {
+		t.Fatalf("content_ref must be opaque: %+v", gotBody)
 	}
 	auth, _ := gotBody["authorization"].(map[string]any)
 	if auth == nil {
@@ -86,5 +103,20 @@ func TestSessionRunRegisteredTaskReturnsJobID(t *testing.T) {
 	}
 	if env, _ := gotBody["envelope"].(map[string]any); env == nil || env["signature"] == nil {
 		t.Fatalf("missing envelope: %+v", gotBody)
+	}
+	sealedRaw, err := json.Marshal(gotBody["sealed"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sealed centersecret.Envelope
+	if json.Unmarshal(sealedRaw, &sealed) != nil {
+		t.Fatalf("sealed: %s", sealedRaw)
+	}
+	plain, err := centersecret.Open(master, recipient, sealed)
+	if err != nil || string(plain) != "uptime" {
+		t.Fatalf("open sealed: %q %v", plain, err)
+	}
+	if centertask.HashContent(sealed.Ciphertext) == ([32]byte{}) {
+		t.Fatal("empty content hash")
 	}
 }

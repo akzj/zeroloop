@@ -16,7 +16,17 @@
 
 1. 起 `zeroloop-store`（Unix socket）与 `zeroloop-center`（Web / Executor / Enrollment / Worker 四口；本地配置里 Enrollment CA 与 Executor CA 用同一信任根，以便 Admin 签发的 Worker 叶可被 Worker 口接纳）。Center 配置 `admins` 列出可操作 `/v1/admin/*` 的 OIDC subject（issuer/id）。
 2. 浏览器打开 Web origin，OIDC 登录（须为 admin 才能用 Admin 页）。
-3. **Admin → Issue worker**：`POST /v1/admin/workers` 生成 TLS 密钥与任务签名密钥、签发叶证书、`RegisterWorker` + `BindWorkerSignKey`；页面展示一次性 `certificate_pem` / `key_pem` / `sign_key_pem`，自行落盘。正式路径可用 **Worker invite**（`POST /v1/admin/worker/invites`）在 Enrollment 口兑换。
+3. **Admin → Worker invite**（正式路径）：`POST /v1/admin/worker/invites` 拿到一次性 id/token，本机兑换：
+
+```sh
+./zeroloop-worker redeem \
+  -enroll-url https://127.0.0.1:ENROLL_PORT \
+  -ca center-ca.pem \
+  -invite-id <id> -token <token> \
+  -out-dir ./worker-creds
+```
+
+写出 `certificate.pem` / `key.pem` / `sign-key.pem`。开发仍可用 **Issue worker** 一次性下发 PEM。
 4. 起 Worker：
 
 ```sh
@@ -25,10 +35,12 @@
   -cert worker.pem -key worker-key.pem -ca center-ca.pem \
   -config worker.json \
   -sign-key worker-sign-key.pem \
+  -seal-master-env ZEROLOOP_SEAL_MASTER \
+  -seal-recipient <32-byte-hex> \
   -state-dir ./worker-state
 ```
 
-`-sign-key`（Ed25519 私钥 PEM）启用 `run_registered_task`；`-state-dir` 将引擎会话落到 `session.json`（省略则纯内存）。
+`-sign-key`（Ed25519 私钥 PEM）启用 `run_registered_task`，并须同时提供 `-seal-master-env` / `-seal-recipient`：任务名先密封再提交，`content_ref` 为不透明密文引用。`-state-dir` 将引擎会话落到 `session.json`（省略则纯内存）。Executor 用同一 master/recipient 解封内容并上传密封日志。
 
 5. SPA：**Workspaces** 创建 workspace/agent → 打开 chat 发消息；**Jobs** 只读查看本用户任务。无已连接 Worker 时发消息返回 503。
 

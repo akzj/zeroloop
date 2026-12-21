@@ -13,6 +13,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerservicetls"
 	"github.com/akzj/zeroloop/internal/centerstore"
 )
@@ -238,6 +239,15 @@ func (c *Client) PutEnvelope(ctx context.Context, jobID string, raw []byte) erro
 
 func (c *Client) GetEnvelope(ctx context.Context, jobID string) ([]byte, error) {
 	return call[[]byte](ctx, c, "get-envelope", lookup{jobID})
+}
+
+func (c *Client) PutSealed(ctx context.Context, id string, env centersecret.Envelope) error {
+	_, err := call[struct{}](ctx, c, "put-sealed", sealedPut{ID: id, Envelope: env})
+	return err
+}
+
+func (c *Client) GetSealed(ctx context.Context, id string) (centersecret.Envelope, error) {
+	return call[centersecret.Envelope](ctx, c, "get-sealed", lookup{id})
 }
 
 func (c *Client) ListJobsForUser(ctx context.Context, user centerpolicy.Subject) ([]centerstore.Job, error) {

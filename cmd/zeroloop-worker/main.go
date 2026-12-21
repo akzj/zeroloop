@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"flag"
@@ -33,10 +34,14 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, log io.Writer) int {
+	if len(args) > 0 && args[0] == "redeem" {
+		return runRedeem(ctx, args[1:], log)
+	}
 	flags := flag.NewFlagSet("zeroloop-worker", flag.ContinueOnError)
 	flags.SetOutput(log)
 	flags.Usage = func() {
-		fmt.Fprintln(log, "usage: zeroloop-worker -url URL -cert FILE -key FILE -ca FILE -config FILE [-sign-key FILE] [-state-dir DIR]")
+		fmt.Fprintln(log, "usage: zeroloop-worker -url URL -cert FILE -key FILE -ca FILE -config FILE [-sign-key FILE -seal-master-env NAME -seal-recipient HEX] [-state-dir DIR]")
+		fmt.Fprintln(log, "       zeroloop-worker redeem -enroll-url URL -ca FILE -invite-id ID -token TOKEN -out-dir DIR")
 	}
 	base := flags.String("url", "", "Center Worker HTTPS origin")
 	certFile := flags.String("cert", "", "Worker client certificate PEM")
@@ -44,6 +49,8 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	caFile := flags.String("ca", "", "Center server CA PEM")
 	config := flags.String("config", "", "model configuration JSON")
 	signKeyFile := flags.String("sign-key", "", "optional Ed25519 private key PEM for run_registered_task")
+	sealMasterEnv := flags.String("seal-master-env", "", "env var holding seal master secret (>=32 bytes); required with -sign-key")
+	sealRecipient := flags.String("seal-recipient", "", "32-byte recipient public key as hex; required with -sign-key")
 	stateDir := flags.String("state-dir", "", "optional durable session directory (default: in-memory)")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -84,13 +91,26 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	httpClient := &http.Client{Transport: tr}
 
 	if *signKeyFile != "" {
+		if *sealMasterEnv == "" || *sealRecipient == "" {
+			fmt.Fprintln(log, "-sign-key requires -seal-master-env and -seal-recipient")
+			return 2
+		}
 		signKey, err := loadSignKey(*signKeyFile)
 		if err != nil {
 			fmt.Fprintln(log, err)
 			return 1
 		}
+		master := []byte(os.Getenv(*sealMasterEnv))
+		raw, err := hex.DecodeString(*sealRecipient)
+		if err != nil || len(raw) != 32 || len(master) < 32 {
+			fmt.Fprintln(log, "seal-master-env (>=32 bytes) and seal-recipient (32-byte hex) required")
+			return 2
+		}
+		var recipient [32]byte
+		copy(recipient[:], raw)
 		cfg.Jobs = &workeragent.JobClient{
 			HTTP: httpClient, BaseURL: strings.TrimRight(*base, "/"), SignKey: signKey,
+			SealMaster: master, SealRecipient: recipient,
 		}
 	}
 

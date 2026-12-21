@@ -73,7 +73,7 @@ export function Jobs() {
               <dd>{selected.spec.executor_id}</dd>
             </div>
             <div>
-              <dt>Task</dt>
+              <dt>Content ref</dt>
               <dd>{selected.spec.content_ref}</dd>
             </div>
             <div>

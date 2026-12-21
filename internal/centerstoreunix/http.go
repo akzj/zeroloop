@@ -13,6 +13,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerservicetls"
 	"github.com/akzj/zeroloop/internal/centerstore"
 )
@@ -147,6 +148,15 @@ func Handler(s Store) http.Handler {
 			return envelopes.GetEnvelope(ctx, q.Key)
 		})
 	}
+	if sealed, ok := s.(centerstore.SealedObjects); ok {
+		// Sealed content / logs: Unix / trusted Center only; never on NetworkHandler.
+		bindLarge(m, "put-sealed", func(ctx context.Context, q sealedPut) (struct{}, error) {
+			return struct{}{}, sealed.PutSealed(ctx, q.ID, q.Envelope)
+		})
+		bindLarge(m, "get-sealed", func(ctx context.Context, q lookup) (centersecret.Envelope, error) {
+			return sealed.GetSealed(ctx, q.Key)
+		})
+	}
 	if list, ok := s.(interface {
 		ListJobsForUser(context.Context, centerpolicy.Subject) ([]centerstore.Job, error)
 	}); ok {
@@ -230,6 +240,11 @@ type workerSignBind struct {
 type envelopePut struct {
 	JobID string
 	Raw   []byte
+}
+
+type sealedPut struct {
+	ID       string
+	Envelope centersecret.Envelope
 }
 
 type jobsForUser struct {

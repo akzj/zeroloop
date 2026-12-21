@@ -82,7 +82,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	httpClient := &http.Client{Transport: tr}
 
 	if *signKeyFile != "" {
-		signKey, err := loadEd25519Private(*signKeyFile)
+		signKey, err := loadSignKey(*signKeyFile)
 		if err != nil {
 			fmt.Fprintln(log, err)
 			return 1
@@ -117,7 +117,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	return 0
 }
 
-func loadEd25519Private(path string) (ed25519.PrivateKey, error) {
+func loadSignKey(path string) (ed25519.PrivateKey, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err

@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useId, useState, type ReactNode } from 'react'
 import { Link, NavLink, Outlet, useMatch } from 'react-router-dom'
 import { listToolCalls, type ToolCall } from '../api'
 import { loadCatalog, type Catalog, type WorkspaceRow } from './catalog'
 import { AgentStateBadge } from './AgentStateBadge'
 import { agentStateKey, useAgentStates } from './useAgentStates'
 import styles from './Workbench.module.css'
+import { ToolIntentCard } from './ToolIntentCard'
+import { ToolExecutionDetails } from './ToolExecutionDetails'
 
 type Pane = 'explorer' | 'chat' | 'tools'
 
@@ -127,6 +129,8 @@ export function Workbench() {
 
 function ToolHistory({ workspace, agent }: { workspace: string; agent: string }) {
   const [calls, setCalls] = useState<ToolCall[]>([])
+  const [preview, setPreview] = useState<{ id: string; anchor: HTMLElement } | null>(null)
+  const previewId = useId()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -157,6 +161,22 @@ function ToolHistory({ workspace, agent }: { workspace: string; agent: string })
     }
   }, [workspace, agent])
 
+  useEffect(() => {
+    if (!preview) return
+    const dismiss = () => setPreview(null)
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') dismiss()
+    }
+    window.addEventListener('keydown', onKey)
+    window.addEventListener('resize', dismiss)
+    window.addEventListener('scroll', dismiss, true)
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', dismiss)
+      window.removeEventListener('scroll', dismiss, true)
+    }
+  }, [preview])
+
   return (
     <div className={styles.scroll}>
       {loading && <p className={styles.empty}>Loading tool calls…</p>}
@@ -169,10 +189,24 @@ function ToolHistory({ workspace, agent }: { workspace: string; agent: string })
           const state = call.job_state === 'result_unknown' ? jobStates.result_unknown : failed ? 'Failed' :
             (jobStates[call.job_state ?? ''] ?? call.job_state ?? call.state)
           const active = !failed && (call.state === 'running' || ['pending', 'claimed', 'accepted'].includes(call.job_state ?? ''))
+          const showing = preview?.id === call.id
+          const hide = () => setPreview(current => current?.id === call.id ? null : current)
           return (
-            <li key={call.id}>
-              <details className={styles.call}>
-                <summary>
+            <li key={call.id} onPointerLeave={() => {
+              if (!preview?.anchor.matches(':focus-visible')) hide()
+            }}>
+              <ToolCallDisclosure call={call} workspace={workspace} agent={agent}>
+                <summary
+                  aria-describedby={showing ? previewId : undefined}
+                  onPointerEnter={event => {
+                    if (event.pointerType !== 'touch') setPreview({ id: call.id, anchor: event.currentTarget })
+                  }}
+                  onFocus={event => {
+                    if (event.currentTarget.matches(':focus-visible')) setPreview({ id: call.id, anchor: event.currentTarget })
+                  }}
+                  onBlur={hide}
+                  onClick={hide}
+                >
                   <span className={`${styles.callIcon} ${failed ? styles.failed : active ? styles.running : ''}`} aria-hidden="true">›_</span>
                   <span className={styles.callTitle}>
                     {call.intent && <span className={styles.callIntent}>{call.intent}</span>}
@@ -190,12 +224,30 @@ function ToolHistory({ workspace, agent }: { workspace: string; agent: string })
                   {call.job_id && <><dt>Job</dt><dd><code>{call.job_id}</code></dd></>}
                   {call.job_exit_code !== undefined && <><dt>Exit code</dt><dd><code>{call.job_exit_code}</code></dd></>}
                 </dl>
-              </details>
+              </ToolCallDisclosure>
+              {showing && <ToolIntentCard id={previewId} anchor={preview.anchor} intent={call.intent} />}
             </li>
           )
         })}
       </ol>
     </div>
+  )
+}
+
+function ToolCallDisclosure({ call, workspace, agent, children }: {
+  call: ToolCall
+  workspace: string
+  agent: string
+  children: ReactNode
+}) {
+  const [open, setOpen] = useState(false)
+  return (
+    <details className={styles.call} onToggle={event => {
+      if (event.target === event.currentTarget) setOpen(event.currentTarget.open)
+    }}>
+      {children}
+      {open && <ToolExecutionDetails call={call} workspace={workspace} agent={agent} />}
+    </details>
   )
 }
 

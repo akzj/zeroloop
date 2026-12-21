@@ -159,8 +159,20 @@ export function listJobs(): Promise<Job[]> {
   return api('/v1/jobs')
 }
 
-export function getJob(id: string): Promise<Job> {
-  return api(`/v1/jobs/${encodeURIComponent(id)}`)
+export function getJob(id: string, signal?: AbortSignal): Promise<Job> {
+  return api(`/v1/jobs/${encodeURIComponent(id)}`, { signal })
+}
+
+export type OwnerJobDetails = {
+  state: string
+  content_ref?: string
+  logs_ref?: string
+  exit_code?: number
+}
+
+export function getOwnerJobDetails(workspace: string, agent: string, job: string, signal?: AbortSignal): Promise<OwnerJobDetails> {
+  const [ws, aid, id] = [workspace, agent, job].map(encodeURIComponent)
+  return api(`/v1/workspaces/${ws}/agents/${aid}/jobs/${id}`, { signal })
 }
 
 export function createExecutorInvite(

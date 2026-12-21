@@ -62,3 +62,18 @@ type Message struct {
 	ToolName     string          `json:"tool_name,omitempty"`
 	Payload      json.RawMessage `json:"payload,omitempty"`
 }
+
+// AgentState is a live observation. Compaction is local to one activation.
+type AgentState string
+
+const (
+	AgentRunning    AgentState = "running"
+	AgentWaiting    AgentState = "waiting"
+	AgentStopped    AgentState = "stopped"
+	AgentCompacting AgentState = "compacting"
+)
+
+type AgentStateChange struct {
+	AgentRef
+	State AgentState `json:"state"`
+}

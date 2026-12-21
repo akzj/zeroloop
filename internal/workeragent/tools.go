@@ -58,7 +58,7 @@ func (e toolHTTPError) Error() string {
 	return fmt.Sprintf("Center tool request returned HTTP %d", int(e))
 }
 
-func (c *toolClient) call(ctx context.Context, source, action string, q toolRequest, result any) error {
+func (c *toolClient) call(ctx context.Context, source, action string, q any, result any) error {
 	if c == nil || source == "" {
 		return errors.New("no Center source event")
 	}
@@ -86,7 +86,10 @@ func (c *toolClient) call(ctx context.Context, source, action string, q toolRequ
 }
 
 func (t taskTools) handleTool(ctx context.Context, ref zeroloop.AgentRef, delivery zeroloop.Delivery) error {
+	call := summarizeToolCall(delivery)
+	t.recordToolCall(ctx, ref, delivery.SourceEventID, call)
 	value, err := t.runTool(ctx, ref, delivery)
+	call.State = centerstore.ToolCompleted
 	if err != nil {
 		var code toolHTTPError
 		var network net.Error
@@ -94,6 +97,7 @@ func (t taskTools) handleTool(ctx context.Context, ref zeroloop.AgentRef, delive
 		if effect && (errors.As(err, &network) || (errors.As(err, &code) && code >= 500)) {
 			return zeroloop.ErrRetryDelivery
 		}
+		call.State = centerstore.ToolFailed
 		message := "tool request failed"
 		if errors.As(err, &code) {
 			message = code.Error()
@@ -103,7 +107,53 @@ func (t taskTools) handleTool(ctx context.Context, ref zeroloop.AgentRef, delive
 		}
 		value = map[string]string{"error": message}
 	}
-	return t.result(ctx, ref, delivery, value)
+	if err := t.result(ctx, ref, delivery, value); err != nil {
+		return err
+	}
+	if call.State == centerstore.ToolCompleted && (call.Name == centerprotocol.ToolExecCommand || call.Name == centerprotocol.ToolRunRegisteredTask) {
+		call.JobID = deliveryJobID(string(ref.WorkspaceID), string(ref.AgentID), delivery.ID)
+	}
+	t.recordToolCall(ctx, ref, delivery.SourceEventID, call)
+	return nil
+}
+
+func summarizeToolCall(d zeroloop.Delivery) centerstore.ToolCallUpdate {
+	update := centerstore.ToolCallUpdate{ID: d.ID, Name: d.Message.ToolName, State: centerstore.ToolRunning}
+	var args struct {
+		ExecutorID string `json:"executor_id"`
+		JobID      string `json:"job_id"`
+		Recipient  string `json:"id"`
+		Intent     string `json:"intent"`
+	}
+	if json.Unmarshal(d.Message.Payload, &args) == nil {
+		if idPattern.MatchString(args.ExecutorID) {
+			update.ExecutorID = args.ExecutorID
+		}
+		if idPattern.MatchString(args.JobID) {
+			update.JobID = args.JobID
+		}
+		if update.Name == centerprotocol.ToolExecCommand {
+			update.Intent, _ = centerprotocol.NormalizeExecIntent(args.Intent)
+		}
+		if update.Name == centerprotocol.ToolSendTo && idPattern.MatchString(args.Recipient) {
+			update.Recipient = args.Recipient
+		}
+	}
+	return update
+}
+
+func (t taskTools) recordToolCall(ctx context.Context, ref zeroloop.AgentRef, source string, call centerstore.ToolCallUpdate) {
+	if t.control == nil || source == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
+	defer cancel()
+	q := struct {
+		centerstore.ChatRef
+		centerstore.ToolCallUpdate
+	}{centerstore.ChatRef{WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID)}, call}
+	// Tool history is advisory. An unavailable projection must not retry the tool itself.
+	_ = t.control.call(ctx, source, "history", q, &struct{}{})
 }
 
 var errToolInput = errors.New("invalid tool arguments")
@@ -115,6 +165,7 @@ func (t taskTools) runTool(ctx context.Context, ref zeroloop.AgentRef, d zeroloo
 		Recipient  string `json:"id"`
 		Message    string `json:"message"`
 		Shell      string `json:"shell"`
+		Intent     string `json:"intent"`
 		Task       string `json:"task"`
 		Offset     int    `json:"offset"`
 		Size       int    `json:"size"`
@@ -166,6 +217,9 @@ func (t taskTools) runTool(ctx context.Context, ref zeroloop.AgentRef, d zeroloo
 		err := t.control.call(ctx, source, action, q, &job)
 		return status(job), err
 	case centerprotocol.ToolExecCommand:
+		if _, err := centerprotocol.NormalizeExecIntent(args.Intent); err != nil {
+			return nil, fmt.Errorf("%w: %s", errToolInput, err)
+		}
 		if err := remoteexec.ValidateShell(args.Shell); err != nil {
 			return nil, fmt.Errorf("%w: %s", errToolInput, err)
 		}
@@ -192,12 +246,16 @@ func (t taskTools) runTool(ctx context.Context, ref zeroloop.AgentRef, d zeroloo
 	return nil, errToolInput
 }
 
+func deliveryJobID(workspaceID, agentID, deliveryID string) string {
+	identity, _ := json.Marshal([]string{workspaceID, agentID, deliveryID})
+	key := centertask.HashContent(identity)
+	return hex.EncodeToString(key[:16])
+}
+
 func (t taskTools) submitJob(ctx context.Context, d zeroloop.Delivery, q toolRequest, input, operation, version string) (map[string]string, error) {
 	// Delivery IDs are stable across crashes. A retry can discover its prior
 	// accepted job without obtaining a second execution ID.
-	identity, _ := json.Marshal([]string{q.WorkspaceID, q.AgentID, d.ID})
-	key := centertask.HashContent(identity)
-	q.JobID = hex.EncodeToString(key[:16])
+	q.JobID = deliveryJobID(q.WorkspaceID, q.AgentID, d.ID)
 	result := map[string]string{"job_id": q.JobID, "executor_id": q.ExecutorID}
 	check := func() error {
 		var existing centerstore.JobRead
@@ -286,7 +344,10 @@ func agentToolDefinitions(c Config) []toolDefinition {
 	}
 	if c.ToolHTTP != nil && c.Jobs != nil {
 		tools = append(tools,
-			toolDefinition{centerprotocol.ToolExecCommand, fmt.Sprintf("Run Bash in the authorized Executor's host working directory. Multiline scripts and here-documents are accepted, up to %d KiB of script text. Returns output if available and a job_id within the initial five-second wait.", remoteexec.MaxShellBytes>>10), schema(map[string]any{"executor_id": text, "shell": text})},
+			toolDefinition{centerprotocol.ToolExecCommand, fmt.Sprintf("Run Bash in the authorized Executor's host working directory. Multiline scripts and here-documents are accepted, up to %d KiB of script text. Returns output if available and a job_id within the initial five-second wait.", remoteexec.MaxShellBytes>>10), schema(map[string]any{
+				"executor_id": text, "shell": text,
+				"intent": map[string]string{"type": "string", "description": fmt.Sprintf("One plain-language sentence, up to %d characters, explaining what this command will do. Use the user's language and omit credentials.", centerprotocol.MaxExecIntentChars)},
+			})},
 			toolDefinition{centerprotocol.ToolListExecutors, "List Executors and operations granted to this Agent.", schema(map[string]any{})},
 			toolDefinition{centerprotocol.ToolJobs, "List this Agent's jobs on the given Executor.", schema(map[string]any{"executor_id": text})},
 			toolDefinition{centerprotocol.ToolCancelJob, "Request cancellation of this Agent's job on the specified Executor.", schema(map[string]any{"executor_id": text, "job_id": text})},

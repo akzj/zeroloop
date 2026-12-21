@@ -10,6 +10,7 @@ import (
 	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/history"
 	"github.com/akzj/zeroloop/modelcontext"
+	"github.com/akzj/zeroloop/protocol"
 )
 
 func TestApplyActiveContext(t *testing.T) {
@@ -100,7 +101,21 @@ func TestContextUpdateAtWaitBoundary(t *testing.T) {
 				out.ModelState = json.RawMessage(`{"cursor":"old"}`)
 				return out, nil
 			})
+			states := make(chan protocol.AgentStateChange, 8)
+			options.OnStateChange = func(update protocol.AgentStateChange) {
+				select {
+				case states <- update:
+				default:
+				}
+			}
+			wantLive := func(state protocol.AgentState) {
+				t.Helper()
+				if got := receive(t, states); got.AgentRef != agent || got.State != state {
+					t.Fatalf("live state %+v, want %s", got, state)
+				}
+			}
 			options.UpdateContext = func(ctx context.Context, in zeroloop.ModelInput, _ *modelcontext.Usage, apply func(string, history.Seq) error) {
+				zeroloop.SetCompacting(ctx, true)
 				entered <- in
 				select {
 				case <-release:
@@ -114,6 +129,8 @@ func TestContextUpdateAtWaitBoundary(t *testing.T) {
 			if in := receive(t, entered); in.History.Through() != 2 {
 				t.Fatalf("snapshot did not include the wait output")
 			}
+			wantLive(protocol.AgentRunning)
+			wantLive(protocol.AgentCompacting)
 			awaitState(t, engine, agent, zeroloop.Running)
 			wantState := zeroloop.Waiting
 			if action == "stop" {
@@ -125,6 +142,17 @@ func TestContextUpdateAtWaitBoundary(t *testing.T) {
 			close(release)
 			err := receive(t, applied)
 			awaitState(t, engine, agent, wantState)
+			if action == "stop" {
+				wantLive(protocol.AgentStopped)
+				select {
+				case extra := <-states:
+					t.Fatalf("unexpected state after stop: %+v", extra)
+				default:
+				}
+			} else {
+				wantLive(protocol.AgentRunning)
+				wantLive(protocol.AgentWaiting)
+			}
 			record, loadErr := store.Load(t.Context(), agent)
 			if loadErr != nil {
 				t.Fatal(loadErr)

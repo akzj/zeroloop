@@ -22,6 +22,7 @@ func mountChatAPI(m *http.ServeMux, web *centeroidc.Web, st *centerstoreunix.Cli
 	m.HandleFunc("POST /v1/workspaces", chatCreateWorkspace(web, st))
 	m.HandleFunc("GET /v1/workspaces/{id}/agents", chatListAgents(web, st))
 	m.HandleFunc("POST /v1/workspaces/{id}/agents", chatCreateAgent(web, st))
+	m.HandleFunc("GET /v1/workspaces/{id}/agents/{aid}/tool-calls", chatListToolCalls(web, st))
 	m.HandleFunc("GET /v1/workspaces/{id}/agents/{aid}/messages", chatListMessages(web, st))
 	m.HandleFunc("POST /v1/workspaces/{id}/agents/{aid}/messages", chatPostMessage(web, st))
 }
@@ -168,6 +169,22 @@ func chatListMessages(web *centeroidc.Web, st *centerstoreunix.Client) http.Hand
 			list = []centerstore.ChatMessage{}
 		}
 		chatWriteJSON(out, list)
+	}
+}
+
+func chatListToolCalls(web *centeroidc.Web, st *centerstoreunix.Client) http.HandlerFunc {
+	return func(out http.ResponseWriter, r *http.Request) {
+		sub, ok := chatRequireUser(web, out, r)
+		if !ok {
+			return
+		}
+		ref := centerstore.ChatRef{WorkspaceID: r.PathValue("id"), AgentID: r.PathValue("aid")}
+		calls, err := st.ListToolCalls(r.Context(), sub, ref)
+		if err != nil {
+			chatWriteStoreErr(out, err)
+			return
+		}
+		chatWriteJSON(out, calls)
 	}
 }
 

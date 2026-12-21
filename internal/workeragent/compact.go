@@ -29,6 +29,7 @@ func autoCompact(cfg Config, client openairesponses.Client) zeroloop.UpdateConte
 			log.Print("Worker could not read active context for compaction")
 			return
 		}
+		zeroloop.SetCompacting(ctx, true)
 		result, err := compactor.Compact(ctx, compact.Input{
 			PreviousSummary: in.ContextSummary, Entries: entries, Completer: completer, KeepRecentTurns: 1,
 		})

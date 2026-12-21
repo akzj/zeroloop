@@ -105,6 +105,14 @@ func Handler(s Store) http.Handler {
 			return chat.ListMessages(ctx, q.Owner, q.WorkspaceID, q.AgentID, q.Limit)
 		})
 	}
+	if history, ok := s.(centerstore.ToolHistory); ok {
+		bind(m, "record-tool-call", func(ctx context.Context, q toolCallRecord) (struct{}, error) {
+			return history.RecordToolCall(ctx, q.Origin, q.Call)
+		})
+		bind(m, "list-tool-calls", func(ctx context.Context, q chatMessageList) ([]centerstore.ToolCall, error) {
+			return history.ListToolCalls(ctx, q.Owner, centerstore.ChatRef{WorkspaceID: q.WorkspaceID, AgentID: q.AgentID})
+		})
+	}
 	if workers, ok := s.(centerstore.Workers); ok {
 		bind(m, "register-worker", func(ctx context.Context, q workerRegister) (centerstore.Worker, error) {
 			return workers.RegisterWorker(ctx, q.ID, q.KeyHash)
@@ -180,9 +188,22 @@ func Handler(s Store) http.Handler {
 		bind(m, "next-inbox", chat.NextInbox)
 		bind(m, "acknowledge-inbox", chat.AcknowledgeInbox)
 		bind(m, "resolve-agent-scope", chat.ResolveAgentScope)
+		bind(m, "resolve-agent-owner", func(ctx context.Context, q agentOwnerLookup) (centerpolicy.Subject, error) {
+			return chat.ResolveAgentOwner(ctx, q.Ref, q.WorkerID)
+		})
 	}
 
 	return m
+}
+
+type agentOwnerLookup struct {
+	Ref      centerstore.ChatRef
+	WorkerID string
+}
+
+type toolCallRecord struct {
+	Origin centerstore.ChatOrigin
+	Call   centerstore.ToolCallUpdate
 }
 
 type cancelAgentJob struct {

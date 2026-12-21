@@ -1,55 +1,17 @@
-import { useEffect, useState, type FormEvent } from 'react'
-import { Link } from 'react-router-dom'
-import {
-  createAgent,
-  createWorkspace,
-  listAgents,
-  listWorkspaces,
-  type Agent,
-  type Workspace,
-} from '../api'
+import { useState, type FormEvent } from 'react'
+import { createAgent, createWorkspace } from '../api'
+import { useCatalog } from '../layout/catalog'
 import styles from './Page.module.css'
 import chatStyles from './Chat.module.css'
 
-type Row = {
-  workspace: Workspace
-  agents: Agent[]
-}
-
 export function Workspaces() {
-  const [rows, setRows] = useState<Row[]>([])
+  const { rows, reload, error: catalogError } = useCatalog()
   const [error, setError] = useState<string | null>(null)
   const [wsId, setWsId] = useState('')
   const [agentWs, setAgentWs] = useState('')
   const [agentId, setAgentId] = useState('')
   const [agentName, setAgentName] = useState('bot')
-
-  async function reload() {
-    const workspaces = await listWorkspaces()
-    const next: Row[] = []
-    for (const workspace of workspaces) {
-      const agents = await listAgents(workspace.id)
-      next.push({ workspace, agents })
-    }
-    setRows(next)
-    if (!agentWs && workspaces[0]) {
-      setAgentWs(workspaces[0].id)
-    }
-  }
-
-  useEffect(() => {
-    let cancelled = false
-    void reload()
-      .then(() => {
-        if (!cancelled) setError(null)
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'load failed')
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [])
+  const targetWorkspace = agentWs || rows[0]?.workspace.id || ''
 
   async function onCreateWorkspace(e: FormEvent) {
     e.preventDefault()
@@ -67,7 +29,7 @@ export function Workspaces() {
     e.preventDefault()
     setError(null)
     try {
-      await createAgent(agentWs.trim(), agentId.trim(), agentName.trim())
+      await createAgent(targetWorkspace, agentId.trim(), agentName.trim())
       setAgentId('')
       await reload()
     } catch (err: unknown) {
@@ -76,10 +38,9 @@ export function Workspaces() {
   }
 
   return (
-    <section className={styles.page}>
+    <section className={`${styles.page} ${chatStyles.management}`}>
       <h1 className={styles.title}>Workspaces</h1>
-      <p className={styles.lead}>Create a workspace and agent, then open the chat transcript.</p>
-      {error ? <p className={chatStyles.error}>{error}</p> : null}
+      {(error || catalogError) && <p className={chatStyles.error} role="alert">{error || catalogError}</p>}
 
       <form className={chatStyles.form} onSubmit={(e) => void onCreateWorkspace(e)}>
         <label className={chatStyles.label}>
@@ -103,7 +64,7 @@ export function Workspaces() {
           Workspace
           <select
             className={chatStyles.input}
-            value={agentWs}
+            value={targetWorkspace}
             onChange={(e) => setAgentWs(e.target.value)}
             required
           >
@@ -143,29 +104,6 @@ export function Workspaces() {
         </button>
       </form>
 
-      <ul className={chatStyles.list}>
-        {rows.map(({ workspace, agents }) => (
-          <li key={workspace.id} className={chatStyles.card}>
-            <div className={chatStyles.cardTitle}>{workspace.id}</div>
-            {agents.length === 0 ? (
-              <p className={styles.lead}>No agents yet.</p>
-            ) : (
-              <ul className={chatStyles.list}>
-                {agents.map((agent) => (
-                  <li key={agent.agent_id}>
-                    <Link
-                      className={chatStyles.link}
-                      to={`/app/workspaces/${encodeURIComponent(workspace.id)}/agents/${encodeURIComponent(agent.agent_id)}`}
-                    >
-                      {agent.name} ({agent.agent_id})
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </li>
-        ))}
-      </ul>
     </section>
   )
 }

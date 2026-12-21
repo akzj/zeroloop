@@ -1,0 +1,231 @@
+.workbench {
+  --panel: #171719;
+  --canvas: #1c1c1e;
+  --line: #303034;
+  --muted: #a2a2aa;
+  --accent: #a9bcfb;
+  display: grid;
+  grid-template-columns: minmax(205px, 17.5rem) minmax(0, 1fr) minmax(250px, 20rem);
+  height: 100%;
+  min-height: 0;
+  background: var(--canvas);
+}
+
+.explorer, .tools {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+}
+
+.explorer { border-right: 1px solid var(--line); }
+.tools { border-left: 1px solid var(--line); }
+.center { min-width: 0; min-height: 0; overflow: auto; }
+.panes { display: none; }
+
+.panelHeader {
+  min-height: 47px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+  border-bottom: 1px solid var(--line);
+}
+
+.panelHeader h2 {
+  margin: 0;
+  color: #e0e0e4;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.manage {
+  color: var(--muted);
+  font-size: 12px;
+  text-decoration: none;
+  padding: 3px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+
+.manage span { margin-right: 2px; font-size: 15px; }
+.manage:hover { background: #27272c; color: #fff; }
+.scroll { min-height: 0; flex: 1; overflow: auto; }
+.empty, .error { margin: 14px; color: var(--muted); font-size: 13px; }
+.error, .failed { color: #f1a89f; }
+.running { color: #f0c589; }
+
+.tree { padding: 8px; }
+.group + .group { margin-top: 4px; }
+
+.workspace, .agent {
+  min-width: 0;
+  min-height: 32px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 5px;
+  padding: 3px 8px;
+  text-align: left;
+  text-decoration: none;
+  font: inherit;
+  font-size: 13px;
+  background: transparent;
+  color: #d8d8df;
+  cursor: pointer;
+}
+
+.workspace { font-weight: 600; }
+.workspace:hover, .agent:hover { background: #242428; }
+.agent.selected { background: #272e42; color: #e3eaff; }
+.ellipsis { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agents { margin: 1px 0 0 17px; padding: 0 0 0 5px; border-left: 1px solid #34343a; list-style: none; }
+.noAgents { color: var(--muted); font-size: 12px; padding: 4px 8px; }
+.agentId { min-width: 0; margin-left: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; }
+
+.chevron, .chevronOpen {
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-right: 1px solid #a8a8af;
+  border-bottom: 1px solid #a8a8af;
+  transform: rotate(-45deg);
+  margin-right: 2px;
+}
+.chevronOpen { transform: rotate(45deg); }
+
+.folder, .agentIcon {
+  width: 13px;
+  height: 10px;
+  border: 1px solid #92929b;
+  border-radius: 2px;
+  position: relative;
+  flex: none;
+}
+.folder::before {
+  content: '';
+  width: 6px;
+  height: 3px;
+  border: 1px solid #92929b;
+  border-bottom: 0;
+  border-radius: 2px 2px 0 0;
+  position: absolute;
+  bottom: 100%;
+  left: -1px;
+}
+.agentIcon { height: 12px; width: 12px; border-radius: 4px; display: grid; place-items: center; }
+.agentIcon::before { content: ''; width: 2px; height: 2px; background: #a9bcfb; border-radius: 50%; }
+
+.callList { list-style: none; margin: 0; padding: 8px; }
+.call { border: 1px solid transparent; border-radius: 6px; }
+.call:hover, .call[open] { background: #1e1e22; border-color: #303036; }
+
+.call summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 7px;
+  list-style: none;
+  cursor: pointer;
+}
+.call summary::-webkit-details-marker { display: none; }
+
+.callIcon {
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  flex: none;
+  border-radius: 4px;
+  border: 1px solid #34343a;
+  background: #222226;
+  color: #a9bcfb;
+  font: 12px ui-monospace, monospace;
+}
+.callIcon.failed { color: #f1a89f; }
+.callIcon.running { color: #f0c589; }
+.callTitle { display: grid; gap: 1px; flex: 1; min-width: 0; }
+.callTitle code { color: #e1e1e7; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.callTitle span { font-size: 11px; text-transform: capitalize; }
+.callTitle .callIntent {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: #e7e7ed;
+  font-size: 12px;
+  text-transform: none;
+}
+.callState, .call time { color: var(--muted); }
+.call time { font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.callDetails {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 3px 8px;
+  padding: 8px 9px 10px;
+  margin: 0;
+  border-top: 1px solid #303036;
+  font-size: 11px;
+}
+.callDetails dt { color: var(--muted); }
+.callDetails dd { margin: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 1100px) {
+  .workbench { grid-template-columns: 205px minmax(0, 1fr) 250px; }
+}
+@media (max-width: 850px) {
+  .workbench { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .panes {
+    display: flex;
+    background: var(--panel);
+    gap: 4px;
+    padding: 5px 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  .panes button {
+    border: 0;
+    background: transparent;
+    color: var(--muted);
+    font: inherit;
+    font-size: 12px;
+    padding: 5px 9px;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .panes button[aria-pressed="true"] { background: #272e42; color: #e3eaff; }
+  .explorer, .tools { border: 0; }
+  .workbench:not([data-pane="explorer"]) .explorer,
+  .workbench:not([data-pane="chat"]) .center,
+  .workbench:not([data-pane="tools"]) .tools { display: none; }
+}
+
+.agentState {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  font-size: 11px;
+  text-transform: capitalize;
+  color: #a2a2aa;
+}
+
+.agentState::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.agentState[data-state="running"] { color: #9bd3a9; }
+.agentState[data-state="compacting"] { color: #c9b3fb; }
+.agentState[data-state="stopped"] { color: #f1a89f; }

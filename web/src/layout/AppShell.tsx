@@ -1,4 +1,4 @@
-import { NavLink, Outlet } from 'react-router-dom'
+import { NavLink, Outlet, useMatch } from 'react-router-dom'
 import type { Session } from '../api'
 import { logout } from '../api'
 import styles from './AppShell.module.css'
@@ -8,10 +8,11 @@ type Props = {
 }
 
 export function AppShell({ session }: Props) {
+  const workbench = useMatch('/app/workspaces/*')
   return (
-    <div className={styles.shell}>
+    <div className={`${styles.shell} ${workbench ? styles.fullHeight : ''}`}>
       <header className={styles.header}>
-        <div className={styles.brand}>zeroloop</div>
+        <NavLink to="/app" className={styles.brand}><span aria-hidden="true" />zeroloop</NavLink>
         <nav className={styles.nav} aria-label="Primary">
           <NavLink to="/app" end className={navClass}>
             Home
@@ -38,7 +39,7 @@ export function AppShell({ session }: Props) {
           </button>
         </div>
       </header>
-      <main className={styles.main}>
+      <main className={workbench ? styles.workbenchMain : styles.main}>
         <Outlet />
       </main>
     </div>

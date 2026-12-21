@@ -8,6 +8,7 @@ import (
 
 	"github.com/akzj/zeroloop/checkpoint"
 	"github.com/akzj/zeroloop/history"
+	"github.com/akzj/zeroloop/protocol"
 )
 
 type engine struct {
@@ -55,6 +56,12 @@ func New(ctx context.Context, options Options) (Engine, error) {
 	go e.dispatch()
 	e.notify()
 	return e, nil
+}
+
+func (e *engine) reportState(ref AgentRef, state protocol.AgentState) {
+	if observe := e.options.OnStateChange; observe != nil {
+		observe(protocol.AgentStateChange{AgentRef: ref, State: state})
+	}
 }
 
 func (e *engine) notify() {
@@ -287,9 +294,13 @@ func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool) err
 	}
 	a.failure = ""
 	if resume {
+		e.reportState(ref, protocol.AgentWaiting)
 		e.notify()
-	} else if a.cancel != nil {
-		a.cancel()
+	} else {
+		if a.cancel != nil {
+			a.cancel()
+		}
+		e.reportState(ref, protocol.AgentStopped)
 	}
 	return nil
 }

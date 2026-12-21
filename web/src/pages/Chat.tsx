@@ -1,104 +1,161 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
+import Markdown from 'react-markdown'
 import { listMessages, postMessage, type ChatMessage } from '../api'
-import styles from './Page.module.css'
-import chatStyles from './Chat.module.css'
+import { useCatalog } from '../layout/catalog'
+import { AgentStateBadge } from '../layout/AgentStateBadge'
+import { agentStateKey, type AgentState } from '../layout/useAgentStates'
+import styles from './Chat.module.css'
 
 export function Chat() {
   const { ws = '', agent = '' } = useParams<{ ws: string; agent: string }>()
+  const { rows, agentStates } = useCatalog()
+  const name = rows.find(row => row.workspace.id === ws)?.agents.find(item => item.agent_id === agent)?.name ?? agent
+  return <Conversation key={JSON.stringify([ws, agent])} workspace={ws} agent={agent} name={name} state={agentStates[agentStateKey(ws, agent)]} />
+}
+
+function Conversation({ workspace, agent, name, state }: { workspace: string; agent: string; name: string; state?: AgentState }) {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [text, setText] = useState('')
-  const [error, setError] = useState<string | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [sendError, setSendError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
-  const sending = useRef<{ target: string; text: string; id: string } | null>(null)
+  const sending = useRef<{ text: string; id: string } | null>(null)
+  const progress = useRef(0)
+  const sendRequest = useRef<AbortController | null>(null)
+  const transcript = useRef<HTMLDivElement>(null)
+  const keepBottom = useRef(true)
 
   useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
     let pending = false
-    async function refresh(initial: boolean) {
+    async function refresh() {
       if (pending) return
       pending = true
+      const version = progress.current
       try {
-        const next = await listMessages(ws, agent)
-        if (!cancelled) {
-          setMessages(next)
-          if (initial) setError(null)
+        const messages = await listMessages(workspace, agent, controller.signal)
+        if (!controller.signal.aborted) {
+          if (version === progress.current) setMessages(messages)
+          setLoadError(null)
         }
       } catch (err: unknown) {
-        if (!cancelled && initial) setError(err instanceof Error ? err.message : 'load failed')
+        if (!controller.signal.aborted) setLoadError(err instanceof Error ? err.message : 'Could not load chat.')
       } finally {
+        if (!controller.signal.aborted) setLoading(false)
         pending = false
       }
     }
-    void refresh(true)
-    const interval = window.setInterval(() => void refresh(false), 2000)
+    void refresh()
+    const timer = window.setInterval(() => void refresh(), 2000)
     return () => {
-      cancelled = true
-      window.clearInterval(interval)
+      controller.abort()
+      sendRequest.current?.abort()
+      window.clearInterval(timer)
     }
-  }, [ws, agent])
+  }, [workspace, agent])
+
+  useLayoutEffect(() => {
+    const area = transcript.current
+    if (area && keepBottom.current) area.scrollTop = area.scrollHeight
+  }, [messages])
 
   async function onSend(e: FormEvent) {
     e.preventDefault()
     const body = text.trim()
-    if (!body || busy) return
+    if (!body || sendRequest.current) return
+    const controller = new AbortController()
+    sendRequest.current = controller
     setBusy(true)
-    setError(null)
+    setSendError(null)
     try {
-      const target = JSON.stringify([ws, agent])
-      if (sending.current?.target !== target || sending.current.text !== body) {
-        sending.current = { target, text: body, id: crypto.randomUUID() }
+      if (sending.current?.text !== body) {
+        sending.current = { text: body, id: crypto.randomUUID() }
       }
-      const next = await postMessage(ws, agent, sending.current.id, body)
+      const next = await postMessage(workspace, agent, sending.current.id, body, controller.signal)
+      if (controller.signal.aborted) return
+      progress.current += 1
       sending.current = null
-      setMessages((current) => current.some((msg) => msg.id === next.id) ? current : [...current, next])
+      keepBottom.current = true
+      setMessages(current => current.some(msg => msg.id === next.id) ? current : [...current, next])
       setText('')
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'send failed')
+      if (!controller.signal.aborted) setSendError(err instanceof Error ? err.message : 'Could not send message.')
     } finally {
-      setBusy(false)
+      sendRequest.current = null
+      if (!controller.signal.aborted) setBusy(false)
     }
   }
 
   return (
-    <section className={styles.page}>
-      <p className={chatStyles.crumb}>
-        <Link to="/app/workspaces">Workspaces</Link>
-        <span> / {ws} / {agent}</span>
-      </p>
-      <h1 className={styles.title}>Chat</h1>
-      <p className={styles.lead}>Messages are delivered to the Agent’s inbox. Replies appear as the Agent sends them.</p>
-      {error ? <p className={chatStyles.error}>{error}</p> : null}
+    <section className={styles.conversation} aria-label={`Chat with ${name}`}>
+      <header className={styles.chatHeader}>
+        <Link to="/app/workspaces" title="Manage workspaces">{workspace}</Link>
+        <span className={styles.separator} aria-hidden="true">/</span>
+        <h1 title={agent}>{name}</h1>
+        {state && <AgentStateBadge state={state} />}
+      </header>
 
-      <div className={chatStyles.transcript} aria-live="polite">
-        {messages.length === 0 ? (
-          <p className={styles.lead}>No messages yet.</p>
-        ) : (
-          messages.map((m) => (
-            <article key={m.id} className={m.kind === 'user' ? chatStyles.user : chatStyles.assistant}>
-              <header className={chatStyles.kind}>
-                {m.from_agent ? `Agent ${m.from_agent}` : m.kind}
-                {m.delivery === 'pending' ? ' · queued' : ''}
-              </header>
-              <p className={chatStyles.text}>{m.text}</p>
-            </article>
-          ))
+      <div
+        ref={transcript}
+        className={styles.transcript}
+        onScroll={e => {
+          const el = e.currentTarget
+          keepBottom.current = el.scrollHeight - el.clientHeight - el.scrollTop < 80
+        }}
+      >
+        {loadError && <p className={styles.chatError} role="alert">{loadError}</p>}
+        {loading && <p className={styles.placeholder}>Loading conversation…</p>}
+        {!loading && !loadError && messages.length === 0 && (
+          <div className={styles.welcome}>
+            <span aria-hidden="true" className={styles.welcomeIcon} />
+            <p>Message {name}</p>
+          </div>
         )}
+        <div className={styles.messages} role="log" aria-label="Messages">
+          {messages.map(message => (
+            <article key={message.id} className={styles[message.kind]}>
+              <header className={styles.kind}>
+                <span className={styles.avatar} aria-hidden="true">{message.kind === 'assistant' ? '✦' : message.from_agent ? '↳' : 'Y'}</span>
+                <strong>{message.from_agent ?? (message.kind === 'assistant' ? name : 'You')}</strong>
+                {message.delivery === 'pending' && <span className={styles.queued}>Queued</span>}
+                <time dateTime={message.at} title={new Date(message.at).toLocaleString()}>
+                  {new Date(message.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
+                </time>
+              </header>
+              {message.kind === 'assistant' ? <div className={styles.markdown}><Markdown disallowedElements={['img']} unwrapDisallowed>{message.text}</Markdown></div> :
+                <p className={styles.text}>{message.text}</p>}
+            </article>
+          ))}
+        </div>
       </div>
 
-      <form className={chatStyles.compose} onSubmit={(e) => void onSend(e)}>
-        <input
-          className={chatStyles.input}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          placeholder="Message…"
-          disabled={busy}
-          required
-        />
-        <button className={chatStyles.button} type="submit" disabled={busy}>
-          Send
-        </button>
-      </form>
+      <div className={styles.composerArea}>
+        {sendError && <p className={styles.chatError} role="alert">{sendError}</p>}
+        <form className={styles.compose} onSubmit={e => void onSend(e)}>
+          <textarea
+            className={styles.editor}
+            aria-label="Message"
+            placeholder={`Message ${name}…`}
+            value={text}
+            onChange={e => setText(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                e.currentTarget.form?.requestSubmit()
+              }
+            }}
+            rows={2}
+            disabled={busy}
+            required
+          />
+          <div className={styles.composeActions}>
+            <span>Shift + Enter for a new line</span>
+            <button type="submit" disabled={busy || !text.trim()}>{busy ? 'Sending…' : 'Send ↑'}</button>
+          </div>
+        </form>
+      </div>
     </section>
   )
 }

@@ -1,21 +1,48 @@
 /// <reference types="vitest/config" />
+import { readFileSync } from 'node:fs'
 import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
+import { defineConfig, type ProxyOptions } from 'vite'
 
-export default defineConfig({
-  plugins: [react()],
-  server: {
-    proxy: {
-      '/auth': { target: 'https://127.0.0.1:8443', changeOrigin: true, secure: false },
-      '/v1': { target: 'https://127.0.0.1:8443', changeOrigin: true, secure: false },
+export default defineConfig(({ command }) => {
+  const center = process.env.ZEROLOOP_DEV_CENTER
+  const origin = process.env.ZEROLOOP_DEV_ORIGIN
+  const cert = process.env.ZEROLOOP_DEV_CERT
+  const key = process.env.ZEROLOOP_DEV_KEY
+  const serving = command === 'serve'
+  if (serving && (!!cert !== !!key || (origin && (!cert || !center)))) {
+    throw new Error('HTTPS development requires a certificate, key and Center URL')
+  }
+  const proxy: ProxyOptions = {
+    target: center ?? 'https://127.0.0.1:8443',
+    changeOrigin: true,
+    secure: center !== undefined,
+  }
+
+  return {
+    plugins: [react()],
+    server: {
+      https: serving && cert && key ? { cert: readFileSync(cert), key: readFileSync(key) } : undefined,
+      proxy: {
+        '/auth': {
+          ...proxy,
+          configure(server) {
+            if (!origin || !center) return
+            server.on('proxyReq', (out, request) => {
+              // Only the configured Vite origin may use Center's logout origin.
+              if (request.headers.origin === origin) out.setHeader('Origin', new URL(center).origin)
+            })
+          },
+        },
+        '/v1': proxy,
+      },
     },
-  },
-  build: {
-    outDir: 'dist',
-    emptyOutDir: true,
-    assetsDir: 'assets',
-  },
-  test: {
-    environment: 'node',
-  },
+    build: {
+      outDir: 'dist',
+      emptyOutDir: true,
+      assetsDir: 'assets',
+    },
+    test: {
+      environment: 'node',
+    },
+  }
 })

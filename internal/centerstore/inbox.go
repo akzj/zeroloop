@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/jsonfile"
 	"github.com/akzj/zeroloop/protocol"
 )
@@ -43,6 +44,7 @@ type InboxQueue interface {
 	NextInbox(context.Context, InboxRequest) ([]InboxDelivery, error)
 	AcknowledgeInbox(context.Context, InboxReceipt) (struct{}, error)
 	ResolveAgentScope(context.Context, ChatOrigin) (JobScope, error)
+	ResolveAgentOwner(context.Context, ChatRef, string) (centerpolicy.Subject, error)
 }
 
 func (ws *workspaceChat) appendInbox(event InboxDelivery) InboxDelivery {

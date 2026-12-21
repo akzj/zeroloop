@@ -9,6 +9,7 @@ import (
 
 	"github.com/akzj/zeroloop/history"
 	"github.com/akzj/zeroloop/modelcontext"
+	"github.com/akzj/zeroloop/protocol"
 )
 
 // dispatch admits work only when a runtime slot is free. Readiness remains
@@ -79,6 +80,9 @@ func (e *engine) runDispatched(ref AgentRef, a *agent) {
 	if err != nil && ctx.Err() == nil {
 		if errors.Is(err, ErrRetryDelivery) {
 			recheck = e.deferDelivery(ctx, ref) == nil
+			if recheck {
+				e.reportState(ref, protocol.AgentWaiting)
+			}
 		} else {
 			recheck = e.failLocked(ref, a, err)
 		}
@@ -122,6 +126,7 @@ func (e *engine) claim(ref AgentRef, a *agent) (context.Context, bool) {
 	}
 	ctx, cancel := context.WithCancel(e.ctx)
 	a.cancel = cancel
+	e.reportState(ref, protocol.AgentRunning)
 	return ctx, true
 }
 
@@ -202,7 +207,22 @@ func (e *engine) updateContext(ctx context.Context, ref AgentRef, a *agent) {
 	}
 	input := e.modelInput(ref, cp)
 	usage := *cp.ContextUsage
-	update(ctx, input, &usage, func(summary string, from history.Seq) error {
+	compacting := false
+	setCompacting := func(active bool) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		if ctx.Err() != nil || active == compacting {
+			return
+		}
+		compacting = active
+		if active {
+			e.reportState(ref, protocol.AgentCompacting)
+		} else {
+			e.reportState(ref, protocol.AgentRunning)
+		}
+	}
+	defer setCompacting(false)
+	update(context.WithValue(ctx, compactionContextKey{}, setCompacting), input, &usage, func(summary string, from history.Seq) error {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		current, err := e.running(ctx, ref)
@@ -310,7 +330,11 @@ func (e *engine) parkIfIdle(ctx context.Context, ref AgentRef, a *agent) (bool, 
 	if err != nil {
 		return false, err
 	}
-	return e.options.Store.Park(ctx, ref, record.Revision)
+	parked, err := e.options.Store.Park(ctx, ref, record.Revision)
+	if parked && err == nil {
+		e.reportState(ref, protocol.AgentWaiting)
+	}
+	return parked, err
 }
 
 func validateModelOutput(messages []Message) error {
@@ -454,5 +478,6 @@ func (e *engine) failLocked(ref AgentRef, a *agent, failure error) bool {
 		return false
 	}
 	a.failure = ""
+	e.reportState(ref, protocol.AgentWaiting)
 	return true
 }

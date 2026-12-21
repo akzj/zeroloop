@@ -77,6 +77,7 @@ type agentChat struct {
 	Agent
 	InboxThrough uint64        `json:"inbox_through,omitempty"`
 	Messages     []ChatMessage `json:"messages,omitempty"`
+	ToolCalls    []ToolCall    `json:"tool_calls,omitempty"`
 }
 type ChatRef struct {
 	WorkspaceID string `json:"workspace_id"`
@@ -367,7 +368,34 @@ func (j *JSON) ResolveAgentScope(ctx context.Context, q ChatOrigin) (JobScope, e
 	if err != nil {
 		return JobScope{}, err
 	}
-	if ws.WorkerID == "" || ws.WorkerID != q.WorkerID || j.state.Workers[q.WorkerID].State != WorkerActive {
+	return j.agentScope(ws, a, q)
+}
+
+func (j *JSON) ResolveAgentOwner(ctx context.Context, ref ChatRef, workerID string) (centerpolicy.Subject, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.check(ctx); err != nil {
+		return centerpolicy.Subject{}, err
+	}
+	ws, err := j.readWorkspace(ref.WorkspaceID)
+	if err != nil {
+		return centerpolicy.Subject{}, err
+	}
+	if !j.workerOwnsWorkspace(ws, workerID) {
+		return centerpolicy.Subject{}, ErrFenced
+	}
+	if _, err := ws.agent(ref.AgentID); err != nil {
+		return centerpolicy.Subject{}, err
+	}
+	return ws.Owner, nil
+}
+
+func (j *JSON) workerOwnsWorkspace(ws workspaceChat, workerID string) bool {
+	return workerID != "" && ws.WorkerID == workerID && j.state.Workers[workerID].State == WorkerActive
+}
+
+func (j *JSON) agentScope(ws workspaceChat, a agentChat, q ChatOrigin) (JobScope, error) {
+	if !j.workerOwnsWorkspace(ws, q.WorkerID) {
 		return JobScope{}, ErrFenced
 	}
 	for _, msg := range a.Messages {

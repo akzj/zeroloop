@@ -113,6 +113,14 @@ func (c *Client) SubmitSealedJob(ctx context.Context, q centerstore.SealedJobSub
 func (c *Client) Job(ctx context.Context, id string) (centerstore.Job, error) {
 	return call[centerstore.Job](ctx, c, "job", lookup{id})
 }
+func (c *Client) RecordToolCall(ctx context.Context, origin centerstore.ChatOrigin, q centerstore.ToolCallUpdate) (struct{}, error) {
+	return call[struct{}](ctx, c, "record-tool-call", toolCallRecord{Origin: origin, Call: q})
+}
+
+func (c *Client) ListToolCalls(ctx context.Context, owner centerpolicy.Subject, ref centerstore.ChatRef) ([]centerstore.ToolCall, error) {
+	return call[[]centerstore.ToolCall](ctx, c, "list-tool-calls", chatMessageList{Owner: owner, WorkspaceID: ref.WorkspaceID, AgentID: ref.AgentID})
+}
+
 func (c *Client) JobsForAgent(ctx context.Context, scope centerstore.JobScope) ([]centerstore.Job, error) {
 	return call[[]centerstore.Job](ctx, c, "jobs-for-agent", scope)
 }
@@ -134,6 +142,10 @@ func (c *Client) NextInbox(ctx context.Context, q centerstore.InboxRequest) ([]c
 func (c *Client) AcknowledgeInbox(ctx context.Context, q centerstore.InboxReceipt) (struct{}, error) {
 	return call[struct{}](ctx, c, "acknowledge-inbox", q)
 }
+func (c *Client) ResolveAgentOwner(ctx context.Context, ref centerstore.ChatRef, workerID string) (centerpolicy.Subject, error) {
+	return call[centerpolicy.Subject](ctx, c, "resolve-agent-owner", agentOwnerLookup{Ref: ref, WorkerID: workerID})
+}
+
 func (c *Client) ResolveAgentScope(ctx context.Context, q centerstore.ChatOrigin) (centerstore.JobScope, error) {
 	return call[centerstore.JobScope](ctx, c, "resolve-agent-scope", q)
 }

@@ -1,0 +1,133 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/akzj/zeroloop/internal/centeridentity"
+	"github.com/akzj/zeroloop/internal/centeroidc"
+	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerstore"
+	"github.com/akzj/zeroloop/internal/centerstoreunix"
+	"github.com/akzj/zeroloop/internal/servicehttp"
+	"github.com/akzj/zeroloop/protocol"
+)
+
+type agentStateBroker struct {
+	mu      sync.Mutex
+	streams map[centerpolicy.Subject]map[chan protocol.AgentStateChange]struct{}
+}
+
+func (b *agentStateBroker) subscribe(user centerpolicy.Subject) (<-chan protocol.AgentStateChange, func()) {
+	ch := make(chan protocol.AgentStateChange, 32)
+	b.mu.Lock()
+	if b.streams == nil {
+		b.streams = make(map[centerpolicy.Subject]map[chan protocol.AgentStateChange]struct{})
+	}
+	if b.streams[user] == nil {
+		b.streams[user] = make(map[chan protocol.AgentStateChange]struct{})
+	}
+	b.streams[user][ch] = struct{}{}
+	b.mu.Unlock()
+	return ch, func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		delete(b.streams[user], ch)
+		if len(b.streams[user]) == 0 {
+			delete(b.streams, user)
+		}
+	}
+}
+
+func (b *agentStateBroker) publish(user centerpolicy.Subject, event protocol.AgentStateChange) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for ch := range b.streams[user] {
+		select {
+		case ch <- event:
+		default:
+		}
+	}
+}
+
+func receiveAgentState(identity *centeridentity.Authenticator, store *centerstoreunix.Client, broker *agentStateBroker) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		worker, err := identity.Verify(r.Context(), *r.TLS)
+		if err != nil {
+			http.Error(w, "node not admitted", http.StatusForbidden)
+			return
+		}
+		var update protocol.AgentStateChange
+		if err := servicehttp.Decode(r.Body, 1024, &update); err != nil {
+			http.Error(w, "invalid update", http.StatusBadRequest)
+			return
+		}
+		switch update.State {
+		case protocol.AgentRunning, protocol.AgentWaiting, protocol.AgentStopped, protocol.AgentCompacting:
+		default:
+			http.Error(w, "invalid state", http.StatusBadRequest)
+			return
+		}
+		ref := centerstore.ChatRef{WorkspaceID: string(update.WorkspaceID), AgentID: string(update.AgentID)}
+		// Look up the existing binding and owner. The status itself stays in memory.
+		owner, err := store.ResolveAgentOwner(r.Context(), ref, worker.Node().ID)
+		if err != nil {
+			writeAgentToolError(w, err)
+			return
+		}
+		broker.publish(owner, update)
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+func streamAgentState(web *centeroidc.Web, broker *agentStateBroker) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		owner, ok := chatRequireUser(web, w, r)
+		if !ok {
+			return
+		}
+		updates, unsubscribe := broker.subscribe(owner)
+		defer unsubscribe()
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("X-Accel-Buffering", "no")
+		control := http.NewResponseController(w)
+		write := func(frame string) error {
+			if err := control.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+				return err
+			}
+			defer control.SetWriteDeadline(time.Time{})
+			if _, err := fmt.Fprint(w, frame); err != nil {
+				return err
+			}
+			return control.Flush()
+		}
+		if err := write(": connected\n\n"); err != nil {
+			return
+		}
+		heartbeat := time.NewTicker(15 * time.Second)
+		defer heartbeat.Stop()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-heartbeat.C:
+				current, err := web.User(r)
+				if err != nil || current != owner || write(": heartbeat\n\n") != nil {
+					return
+				}
+			case update := <-updates:
+				body, err := json.Marshal(update)
+				if err != nil || write("data: "+string(body)+"\n\n") != nil {
+					return
+				}
+			}
+		}
+	}
+}

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { fetchSession, type Session } from './api'
 import { AppShell } from './layout/AppShell'
+import { Workbench } from './layout/Workbench'
 import { Admin } from './pages/Admin'
 import { Alerts } from './pages/Alerts'
 import { Chat } from './pages/Chat'
@@ -49,8 +50,10 @@ export default function App() {
       <Route path="/" element={<Navigate to="/app" replace />} />
       <Route path="/app" element={<AppShell session={session} />}>
         <Route index element={<Home session={session} />} />
-        <Route path="workspaces" element={<Workspaces />} />
-        <Route path="workspaces/:ws/agents/:agent" element={<Chat />} />
+        <Route path="workspaces" element={<Workbench />}>
+          <Route index element={<Workspaces />} />
+          <Route path=":ws/agents/:agent" element={<Chat />} />
+        </Route>
         <Route path="jobs" element={<Jobs />} />
         <Route path="alerts" element={<Alerts />} />
         <Route path="admin" element={<Admin />} />

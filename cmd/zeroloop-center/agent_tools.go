@@ -68,6 +68,36 @@ func agentToolsHandler(identity *centeridentity.Authenticator, st *centerstoreun
 	})
 }
 
+func recordToolCallHandler(identity *centeridentity.Authenticator, st *centerstoreunix.Client) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		p, err := identity.Verify(r.Context(), *r.TLS)
+		if err != nil {
+			http.Error(w, "node not admitted", http.StatusForbidden)
+			return
+		}
+		var q struct {
+			centerstore.ChatRef
+			centerstore.ToolCallUpdate
+		}
+		if err := servicehttp.Decode(r.Body, 4<<10, &q); err != nil {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		origin := centerstore.ChatOrigin{ChatRef: q.ChatRef, WorkerID: p.Node().ID, EventID: r.Header.Get("X-Zeroloop-Source-Event")}
+		result, err := st.RecordToolCall(r.Context(), origin, q.ToolCallUpdate)
+		if err != nil {
+			writeAgentToolError(w, err)
+			return
+		}
+		chatWriteJSON(w, result)
+	})
+}
+
 func writeAgentToolError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, centerstore.ErrNotFound):

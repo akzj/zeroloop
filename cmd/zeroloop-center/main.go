@@ -219,9 +219,12 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 		defer stop()
 		relayChat(relayCtx, st, workers, worker)
 	}
+	stateBroker := &agentStateBroker{}
 	workerRoutes := http.NewServeMux()
+	workerRoutes.HandleFunc("POST /v1/agent-state", receiveAgentState(workerIdentity, st, stateBroker))
 	workerRoutes.Handle("POST /v1/jobs", jobSubmitHandler(workerIdentity, scheduler, st, st, st.ResolveAgentScope))
 	workerRoutes.Handle("POST /v1/agent-tools/{action}", agentToolsHandler(workerIdentity, st))
+	workerRoutes.Handle("POST /v1/agent-tools/history", recordToolCallHandler(workerIdentity, st))
 	workerRoutes.Handle("/", workers)
 	executorRoutes := http.NewServeMux()
 	mountExecutorJobs(executorRoutes, identity, st, st, st)
@@ -268,6 +271,7 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	webRoutes.Handle("GET /v1/admin/alerts", admin(adminAlertsHandler(web, alerts)))
 	mountJobsWebAPI(webRoutes, web, st)
 	mountChatAPI(webRoutes, web, st)
+	webRoutes.HandleFunc("GET /v1/agent-state", streamAgentState(web, stateBroker))
 	spa, err := newSPA(ui.Dist, webDir, func(r *http.Request) bool {
 		_, err := web.User(r)
 		return err == nil

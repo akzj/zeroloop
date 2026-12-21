@@ -16,9 +16,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
+	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centertask"
 	"github.com/akzj/zeroloop/internal/remoteexec"
 )
@@ -34,9 +36,29 @@ func TestSessionSubmitsLargeShellScript(t *testing.T) {
 	testSessionJob(t, centerprotocol.ToolExecCommand, centerpolicy.OperationShell, shell)
 }
 
+func TestExecCommandRejectsInvalidIntent(t *testing.T) {
+	tool := taskTools{jobs: &JobClient{}, control: &toolClient{}}
+	for _, intent := range []string{"", "two\nlines", strings.Repeat("测", centerprotocol.MaxExecIntentChars+1)} {
+		args, err := json.Marshal(map[string]string{"executor_id": "node-a", "shell": "pwd", "intent": intent})
+		if err != nil {
+			t.Fatal(err)
+		}
+		delivery := zeroloop.Delivery{Message: zeroloop.Message{ToolName: centerprotocol.ToolExecCommand, Payload: args}}
+		_, err = tool.runTool(t.Context(), zeroloop.AgentRef{}, delivery)
+		if err == nil || !strings.Contains(err.Error(), "invalid tool arguments: intent") {
+			t.Fatalf("expected intent validation before submission, got %v", err)
+		}
+	}
+}
+
 func testSessionJob(t *testing.T, tool, operation, input string) {
 	t.Helper()
-	args, err := json.Marshal(map[string]string{"executor_id": "node-a", operation: input})
+	const intent = "写入测试文件以验证 heredoc 内容"
+	arguments := map[string]string{"executor_id": "node-a", operation: input}
+	if tool == centerprotocol.ToolExecCommand {
+		arguments["intent"] = intent
+	}
+	args, err := json.Marshal(arguments)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +66,23 @@ func testSessionJob(t *testing.T, tool, operation, input string) {
 	t.Setenv("OPENAI_API_KEY", "ambient")
 	var calls atomic.Int32
 	var gotBody map[string]any
+	var history []centerstore.ToolCallUpdate
 	jobsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/agent-tools/history" {
+			var q struct {
+				centerstore.ChatRef
+				centerstore.ToolCallUpdate
+			}
+			dec := json.NewDecoder(r.Body)
+			dec.DisallowUnknownFields()
+			if dec.Decode(&q) != nil || q.WorkspaceID != "ws1" || q.AgentID != "agent" || r.Header.Get("X-Zeroloop-Source-Event") == "" {
+				http.Error(w, "invalid history", http.StatusBadRequest)
+				return
+			}
+			history = append(history, q.ToolCallUpdate)
+			_, _ = io.WriteString(w, "{}")
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/jobs" {
 			http.Error(w, "path", 404)
 			return
@@ -113,6 +151,14 @@ func testSessionJob(t *testing.T, tool, operation, input string) {
 	}
 	if gotBody["executor_id"] != "node-a" {
 		t.Fatalf("submit body: %+v", gotBody)
+	}
+	if tool == centerprotocol.ToolExecCommand {
+		if len(history) != 2 || history[0].State != centerstore.ToolRunning ||
+			history[1].State != centerstore.ToolCompleted || history[0].ID != history[1].ID ||
+			history[0].Intent != intent || history[1].Intent != intent ||
+			history[1].Name != tool || history[1].ExecutorID != "node-a" || history[1].JobID != gotBody["id"] {
+			t.Fatalf("unexpected tool history: %+v", history)
+		}
 	}
 	contentRef, _ := gotBody["content_ref"].(string)
 	if contentRef == "" || contentRef == input {

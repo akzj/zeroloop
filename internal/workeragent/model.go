@@ -17,6 +17,7 @@ import (
 	"github.com/akzj/zeroloop/internal/servicehttp"
 	"github.com/akzj/zeroloop/modelcontext"
 	"github.com/akzj/zeroloop/openairesponses"
+	"github.com/akzj/zeroloop/protocol"
 	"github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/option"
 	"github.com/openai/openai-go/v4/responses"
@@ -28,7 +29,7 @@ const (
 	continuePrompt  = "Continue processing the inbox and tool results. Call " + centerprotocol.ToolWait + " when idle."
 	maxProviderBody = 1 << 20
 	// A decoded script byte can occupy six bytes as an escaped JSON argument.
-	maxShellArguments = 6*remoteexec.MaxShellBytes + 1024
+	maxShellArguments = 6*remoteexec.MaxShellBytes + 12*centerprotocol.MaxExecIntentChars + 1024
 )
 
 type Config struct {
@@ -41,6 +42,7 @@ type Config struct {
 	Jobs                                        *JobClient // optional Center job submitter for run_registered_task
 	ToolHTTP                                    *http.Client
 	ToolBaseURL                                 string
+	OnStateChange                               func(protocol.AgentStateChange)
 }
 
 func directModel(c Config) (zeroloop.Model, zeroloop.UpdateContext, func(), error) {

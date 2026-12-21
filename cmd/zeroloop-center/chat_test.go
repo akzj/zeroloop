@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -10,6 +11,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -326,6 +328,83 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		t.Fatalf("transcript: %s", raw)
 	}
 	doJSON(otherClient, http.MethodGet, cfg.WebOrigin+"/v1/workspaces/ws1/agents/agent/messages", "", http.StatusNotFound)
+
+	historyURL := cfg.WebOrigin + "/v1/workspaces/ws1/agents/agent/tool-calls"
+	doJSON(otherClient, http.MethodGet, historyURL, "", http.StatusNotFound)
+	doJSON(client, http.MethodGet, historyURL, "", http.StatusUnauthorized)
+	if body := doJSON(ownerClient, http.MethodGet, historyURL, "", http.StatusOK); string(bytes.TrimSpace(body)) != "[]" {
+		t.Fatalf("empty tool history: %s", body)
+	}
+	traceURL := "https://" + cfg.Worker.Address + "/v1/agent-tools/history"
+	for _, attempt := range []struct {
+		state, origin string
+		status        int
+	}{
+		{"running", "unknown-event", http.StatusNotFound},
+		{"running", queued.ID, http.StatusOK},
+		{"completed", queued.ID, http.StatusOK},
+		{"running", queued.ID, http.StatusOK},
+	} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, traceURL,
+			strings.NewReader(fmt.Sprintf(`{"workspace_id":"ws1","agent_id":"agent","id":"1","name":"send_to","recipient":"user","state":%q}`, attempt.state)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Zeroloop-Source-Event", attempt.origin)
+		resp, err := workerHTTP.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != attempt.status {
+			t.Fatalf("record tool call: got %d want %d", resp.StatusCode, attempt.status)
+		}
+	}
+	var calls []centerstore.ToolCall
+	raw = doJSON(ownerClient, http.MethodGet, historyURL, "", http.StatusOK)
+	if json.Unmarshal(raw, &calls) != nil || len(calls) != 1 || calls[0].State != centerstore.ToolCompleted ||
+		calls[0].Recipient != "user" || calls[0].FinishedAt.IsZero() {
+		t.Fatalf("tool call history: %s", raw)
+	}
+
+	statusURL := cfg.WebOrigin + "/v1/agent-state"
+	doJSON(client, http.MethodGet, statusURL, "", http.StatusUnauthorized)
+	workerStatusURL := "https://" + cfg.Worker.Address + "/v1/agent-state"
+	statusBody := func(state string) string {
+		return fmt.Sprintf(`{"workspace_id":"ws1","agent_id":"agent","state":%q}`, state)
+	}
+	doJSON(workerHTTP, http.MethodPost, workerStatusURL, statusBody("waiting"), http.StatusNoContent)
+	doJSON(workerHTTP, http.MethodPost, workerStatusURL, statusBody("invalid"), http.StatusBadRequest)
+	streamCtx, stopStream := context.WithTimeout(ctx, 3*time.Second)
+	defer stopStream()
+	streamReq, err := http.NewRequestWithContext(streamCtx, http.MethodGet, statusURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := ownerClient.Do(streamReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Body.Close()
+	if stream.StatusCode != http.StatusOK || stream.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("agent status stream: %d %s", stream.StatusCode, stream.Header.Get("Content-Type"))
+	}
+	reader := bufio.NewReader(stream.Body)
+	readFrame := func(want string) {
+		t.Helper()
+		line, err := reader.ReadString('\n')
+		if err != nil || strings.TrimSpace(line) != want {
+			t.Fatalf("state frame: %q %v, want %q", line, err, want)
+		}
+		if line, err := reader.ReadString('\n'); err != nil || line != "\n" {
+			t.Fatalf("state frame terminator: %q %v", line, err)
+		}
+	}
+	readFrame(": connected")
+	for _, state := range []string{"running", "compacting", "waiting", "stopped"} {
+		doJSON(workerHTTP, http.MethodPost, workerStatusURL, statusBody(state), http.StatusNoContent)
+		readFrame("data: " + statusBody(state))
+	}
 
 	listed := doJSON(ownerClient, http.MethodGet, cfg.WebOrigin+"/v1/workspaces", "", http.StatusOK)
 	if !bytes.Contains(listed, []byte(`"id":"ws1"`)) {

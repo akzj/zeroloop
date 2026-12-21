@@ -131,6 +131,9 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		}
 	}
 
+	stateCtx, stopState := context.WithCancel(ctx)
+	defer stopState()
+	cfg.OnStateChange = observeAgentState(stateCtx, httpClient, httpOrigin)
 	sess, err := workeragent.Open(ctx, cfg)
 	if err != nil {
 		fmt.Fprintln(log, err)

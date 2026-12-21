@@ -76,6 +76,7 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 	}
 	eng, err := zeroloop.New(ctx, zeroloop.Options{
 		Model: guard, Handler: handler, Store: st, MaxActive: c.MaxActive, MaxModelCalls: maxCalls, UpdateContext: update,
+		OnStateChange: c.OnStateChange,
 	})
 	if err != nil {
 		closeModel()

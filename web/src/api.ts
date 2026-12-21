@@ -60,8 +60,8 @@ export async function logout(): Promise<void> {
   window.location.assign('/auth/login')
 }
 
-export function listWorkspaces(): Promise<Workspace[]> {
-  return api('/v1/workspaces')
+export function listWorkspaces(signal?: AbortSignal): Promise<Workspace[]> {
+  return api('/v1/workspaces', { signal })
 }
 
 export function createWorkspace(id: string): Promise<Workspace> {
@@ -72,8 +72,8 @@ export function createWorkspace(id: string): Promise<Workspace> {
   })
 }
 
-export function listAgents(workspaceId: string): Promise<Agent[]> {
-  return api(`/v1/workspaces/${encodeURIComponent(workspaceId)}/agents`)
+export function listAgents(workspaceId: string, signal?: AbortSignal): Promise<Agent[]> {
+  return api(`/v1/workspaces/${encodeURIComponent(workspaceId)}/agents`, { signal })
 }
 
 export function createAgent(workspaceId: string, id: string, name: string): Promise<Agent> {
@@ -84,17 +84,37 @@ export function createAgent(workspaceId: string, id: string, name: string): Prom
   })
 }
 
-export function listMessages(workspaceId: string, agentId: string): Promise<ChatMessage[]> {
+export function listMessages(workspaceId: string, agentId: string, signal?: AbortSignal): Promise<ChatMessage[]> {
   return api(
     `/v1/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}/messages`,
+    { signal },
   )
 }
 
-export function postMessage(workspaceId: string, agentId: string, id: string, text: string): Promise<ChatMessage> {
+export type ToolCall = {
+  id: string
+  name: string
+  intent?: string
+  state: 'running' | 'completed' | 'failed'
+  at: string
+  finished_at?: string
+  executor_id?: string
+  job_id?: string
+  recipient?: string
+  job_state?: string
+  job_exit_code?: number
+}
+
+export function listToolCalls(workspaceId: string, agentId: string, signal?: AbortSignal): Promise<ToolCall[]> {
+  return api(`/v1/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}/tool-calls`, { signal })
+}
+
+export function postMessage(workspaceId: string, agentId: string, id: string, text: string, signal?: AbortSignal): Promise<ChatMessage> {
   return api(
     `/v1/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}/messages`,
     {
       method: 'POST',
+      signal,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ id, text }),
     },

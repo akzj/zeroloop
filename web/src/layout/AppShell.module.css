@@ -1,51 +1,64 @@
 .shell {
-  min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   flex-direction: column;
-  background:
-    radial-gradient(1200px 600px at 10% -10%, #1c2a38 0%, transparent 55%),
-    radial-gradient(900px 500px at 100% 0%, #243528 0%, transparent 50%),
-    #0f1419;
-  color: #e6ebe8;
+  background: #1c1c1e;
+  color: #e6e6eb;
 }
+
+.fullHeight { height: 100dvh; min-height: 0; }
+.workbenchMain { flex: 1; min-height: 0; min-width: 0; }
 
 .header {
   display: flex;
   align-items: center;
-  gap: 1.5rem;
-  padding: 0.9rem 1.5rem;
-  border-bottom: 1px solid rgba(230, 235, 232, 0.08);
-  backdrop-filter: blur(8px);
+  gap: 1rem;
+  min-height: 46px;
+  flex: none;
+  padding: 0 14px;
+  background: #171719;
+  border-bottom: 1px solid #303034;
 }
 
 .brand {
-  font-family: 'Iowan Old Style', 'Palatino Linotype', Palatino, serif;
-  font-size: 1.35rem;
-  letter-spacing: 0.02em;
-  color: #f2f5f2;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 650;
+  text-decoration: none;
+  color: #efeff1;
 }
-
+.brand span {
+  width: 12px;
+  height: 12px;
+  border: 1px solid #afbef0;
+  border-radius: 3px;
+  transform: rotate(45deg);
+}
 .nav {
   display: flex;
-  gap: 0.75rem;
+  gap: 0.7rem;
   flex: 1;
+  min-width: 0;
+  overflow-x: auto;
 }
 
 .link {
-  color: #9aa7a0;
+  color: #a2a2aa;
   text-decoration: none;
-  font-size: 0.92rem;
-  padding: 0.35rem 0.15rem;
+  font-size: 0.81rem;
+  padding: 0.6rem 0.12rem;
   border-bottom: 1px solid transparent;
 }
 
 .link:hover {
-  color: #e6ebe8;
+  color: #e6e6eb;
 }
 
 .active {
-  color: #e6ebe8;
-  border-bottom-color: #7ea18a;
+  color: #e6e6eb;
+  border-bottom-color: #a9bcfb;
 }
 
 .session {
@@ -57,7 +70,7 @@
 .subject {
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
   font-size: 0.82rem;
-  color: #b7c2bb;
+  color: #a2a2aa;
   max-width: 16rem;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -66,12 +79,14 @@
 
 .logout {
   appearance: none;
-  border: 1px solid rgba(230, 235, 232, 0.18);
+  border: 1px solid #3f3f45;
+  border-radius: 5px;
   background: transparent;
-  color: #e6ebe8;
+  color: #e6e6eb;
   font: inherit;
-  font-size: 0.85rem;
-  padding: 0.35rem 0.7rem;
+  font-size: 0.75rem;
+  padding: 0.22rem 0.5rem;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -89,17 +104,9 @@
 }
 
 @media (max-width: 720px) {
-  .header {
-    flex-wrap: wrap;
-    gap: 0.75rem;
-  }
-
-  .nav {
-    order: 3;
-    width: 100%;
-  }
-
-  .subject {
-    max-width: 10rem;
-  }
+  .header { flex-wrap: wrap; gap: 0.25rem 0.75rem; padding-top: 5px; }
+  .nav { flex-basis: 100%; order: 3; }
+  .session { margin-left: auto; }
+  .subject { max-width: 7rem; }
+  .link { padding-block: 0.32rem; }
 }

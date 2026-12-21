@@ -92,6 +92,16 @@ type Handler interface {
 // invocation and rejects a stopped run or a changed checkpoint.
 type UpdateContext func(ctx context.Context, input ModelInput, usage *modelcontext.Usage, apply func(summary string, from history.Seq) error)
 
+type compactionContextKey struct{}
+
+// SetCompacting reports progress from an UpdateContext hook. The engine clears
+// the live phase when the hook returns.
+func SetCompacting(ctx context.Context, active bool) {
+	if report, ok := ctx.Value(compactionContextKey{}).(func(bool)); ok {
+		report(active)
+	}
+}
+
 type Options struct {
 	// MaxActive bounds resident runs. Zero uses 32.
 	MaxActive     int
@@ -100,4 +110,7 @@ type Options struct {
 	Handler       Handler
 	Store         Store
 	UpdateContext UpdateContext
+	// OnStateChange receives live transitions in order for each Agent.
+	// Implementations must be nonblocking and may drop observations.
+	OnStateChange func(protocol.AgentStateChange)
 }

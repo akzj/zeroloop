@@ -22,9 +22,10 @@ import (
 
 const formatVersion = 2
 
-// Store owns a single JSON file. Use one instance and one writer process per file.
+// Store owns one JSON snapshot. Use one instance and one writer process per file.
 type Store struct {
 	path   string
+	memory []byte // used instead of a file when path is empty
 	mu     sync.Mutex
 	status statusIndex
 }
@@ -51,6 +52,12 @@ var (
 	_ checkpoint.Store = (*Store)(nil)
 	_ mailbox.Mailbox  = (*Store)(nil)
 )
+
+// NewMemory uses the same checkpoint and mailbox contracts without opening
+// or writing files. The snapshot is isolated to this Store and is not durable.
+func NewMemory() *Store {
+	return &Store{memory: fmt.Appendf(nil, `{"version":%d,"workspaces":{}}`, formatVersion)}
+}
 
 // Open validates an existing data file or creates an empty one. Its directory
 // must already exist. Invalid data is returned as an error.
@@ -302,6 +309,10 @@ func (s *Store) change(ctx context.Context, mutate func(*database) error) error 
 	s.status = statusIndex{}
 	if err := s.write(data); err != nil {
 		return err
+	}
+	if s.path == "" {
+		s.status = buildStatusIndex(nil, data)
+		return nil
 	}
 	// Use the just-persisted data to refresh the polling view. If stat
 	// fails, leave it invalid; the next read will check the file again.

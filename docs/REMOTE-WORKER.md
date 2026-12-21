@@ -1,12 +1,14 @@
-# 远端执行 Worker
+# 远端执行器（旧 SSH 协议）
 
 本文是 SSH 模式。若需要多个机房的执行器主动接入中间服务，并分离内网推理，请见 [三角色部署](DISTRIBUTED.md)。
 
-`agent-cli` 的 CLI / Web UI 仍由 `apphost` 管理 Agent、模型、会话和 Jobs。可单独把 `zeroloop-worker` 部署到一台或多台你管理的 Unix 主机，复用各机器的 OpenSSH 服务。Worker 不运行模型、不读会话数据库、不额外监听端口。一次 SSH 调用执行一个预登记的任务；也可不启动 Agent，直接从终端运行任务。
+`agent-cli` 的 CLI / Web UI 仍由 `apphost` 管理 Agent、模型、会话和 Jobs。可单独把 `zeroloop-executor` 部署到一台或多台你管理的 Unix 主机，复用各机器的 OpenSSH 服务。Executor 不运行模型、不读会话数据库、不额外监听端口。一次 SSH 调用执行一个预登记的任务；也可不启动 Agent，直接从终端运行任务。
+
+升级说明：原 `zeroloop-worker serve` 改为 `zeroloop-executor serve`，需调整 `authorized_keys` 的 forced-command 可执行文件路径。原 `zeroloop-worker run` 改为 `zeroloop-task`，不再加 `run`。线上 SSH 命令标识 `zeroloop-worker-v1`、任务 JSON 和 `agent-cli` 客户端不变。
 
 ## 目标机
 
-构建目标平台对应的二进制：`go build -o zeroloop-worker ./cmd/zeroloop-worker`。将它安装到目标机的固定位置，例如 `/usr/local/bin/zeroloop-worker`。使用低权限专用账号（例如 `zlworker`，不要使用 root）。由管理员管理程序、配置、任务脚本及其依赖；不要让执行账号修改它们。不要登记交互 shell、接受任意输入的解释器、提权工具或会读取/输出凭据的任务。
+构建目标平台对应的二进制：`go build -o zeroloop-executor ./cmd/zeroloop-executor`。将它安装到目标机的固定位置，例如 `/usr/local/bin/zeroloop-executor`。使用低权限专用账号（例如 `zlworker`，不要使用 root）。由管理员管理程序、配置、任务脚本及其依赖；不要让执行账号修改它们。不要登记交互 shell、接受任意输入的解释器、提权工具或会读取/输出凭据的任务。
 
 例如 `/etc/zeroloop/worker.json`：
 
@@ -23,7 +25,7 @@
 为该账号配一把专用 SSH key，并在 `authorized_keys` 中限定 forced command；不要复用拥有普通登录权限的密钥。下方最后一段应替换为实际公钥：
 
 ```text
-restrict,command="/usr/local/bin/zeroloop-worker serve -config /etc/zeroloop/worker.json" <public-key-type-and-data>
+restrict,command="/usr/local/bin/zeroloop-executor serve -config /etc/zeroloop/worker.json" <public-key-type-and-data>
 ```
 
 `restrict` 禁用 PTY、转发等能力。也可以由 sshd 对专用账号集中配 `ForceCommand`、禁用密码登录及转发。若不同调用者需要不同任务权限，使用不同账号或不同 forced-command 配置。**本地任务列表不是权限边界；认证后的 SSH 密钥可请求远端注册表里的所有任务。**
@@ -43,7 +45,8 @@ Host build-worker
 手动执行，不需要模型：
 
 ```bash
-zeroloop-worker run -target build-worker uptime
+go build -o zeroloop-task ./cmd/zeroloop-task
+./zeroloop-task -target build-worker uptime
 ```
 
 从 CLI 或 Web UI 使用：

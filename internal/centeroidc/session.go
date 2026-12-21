@@ -1,0 +1,209 @@
+package centeroidc
+
+import (
+	"context"
+	"crypto/sha256"
+	"net/http"
+	"net/url"
+	"sync"
+	"time"
+
+	"github.com/akzj/zeroloop/internal/centerpolicy"
+)
+
+const (
+	bindingCookie   = "__Host-zl-login"
+	sessionCookie   = "__Host-zl-session"
+	sessionLifetime = 8 * time.Hour
+)
+
+type LoginFlow interface {
+	Begin(ctx context.Context, browser string) (string, error)
+	Finish(ctx context.Context, browser, state, code string) (centerpolicy.Subject, error)
+}
+
+type Session struct {
+	Subject   centerpolicy.Subject
+	ExpiresAt time.Time
+}
+
+// Sessions is independent of the IdP's access token. Replace must atomically
+// retire any old browser session and create a new one, including across replicas.
+type Sessions interface {
+	Replace(ctx context.Context, oldHash, newHash [32]byte, s Session) error
+	Current(ctx context.Context, hash [32]byte) (Session, error)
+	Revoke(ctx context.Context, hash [32]byte) error
+}
+
+type Web struct {
+	flow         LoginFlow
+	sessions     Sessions
+	origin, host string
+}
+
+func NewWeb(flow LoginFlow, sessions Sessions, origin string) (*Web, error) {
+	u, err := url.Parse(origin)
+	if err != nil || !httpsURL(origin) || u.Path != "" || u.RawQuery != "" || u.ForceQuery || flow == nil || sessions == nil {
+		return nil, ErrDenied
+	}
+	return &Web{flow: flow, sessions: sessions, origin: origin, host: u.Host}, nil
+}
+
+func (w *Web) Routes() http.Handler {
+	m := http.NewServeMux()
+	m.HandleFunc("GET /auth/login", w.begin)
+	m.HandleFunc("GET /auth/callback", w.finish)
+	m.HandleFunc("POST /auth/logout", w.logout)
+	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+		out.Header().Set("Cache-Control", "no-store")
+		out.Header().Set("Referrer-Policy", "no-referrer")
+		if !w.secure(r) {
+			http.Error(out, "secure origin required", http.StatusForbidden)
+			return
+		}
+		m.ServeHTTP(out, r)
+	})
+}
+
+func (w *Web) secure(r *http.Request) bool { return r.TLS != nil && r.Host == w.host }
+
+func (w *Web) begin(out http.ResponseWriter, r *http.Request) {
+	secret, err := randomSecret()
+	if err != nil {
+		http.Error(out, "login unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	dest, err := w.flow.Begin(r.Context(), secret)
+	if err != nil {
+		http.Error(out, "login unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	cookie(out, bindingCookie, secret, int(flowLifetime/time.Second))
+	http.Redirect(out, r, dest, http.StatusSeeOther)
+}
+
+func (w *Web) finish(out http.ResponseWriter, r *http.Request) {
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	b, cookieErr := r.Cookie(bindingCookie)
+	if err != nil || cookieErr != nil || len(q["state"]) != 1 || len(q["code"]) != 1 || q.Has("error") {
+		http.Error(out, "login denied", http.StatusUnauthorized)
+		return
+	}
+	user, err := w.flow.Finish(r.Context(), b.Value, q.Get("state"), q.Get("code"))
+	if err != nil {
+		http.Error(out, "login denied", http.StatusUnauthorized)
+		return
+	}
+	secret, err := randomSecret()
+	if err != nil {
+		http.Error(out, "login unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if err := w.sessions.Replace(r.Context(), sessionHash(r), sha256.Sum256([]byte(secret)), Session{Subject: user, ExpiresAt: time.Now().Add(sessionLifetime)}); err != nil {
+		http.Error(out, "login unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	cookie(out, bindingCookie, "", -1)
+	cookie(out, sessionCookie, secret, int(sessionLifetime/time.Second))
+	http.Redirect(out, r, "/", http.StatusSeeOther)
+}
+
+func (w *Web) logout(out http.ResponseWriter, r *http.Request) {
+	// Do not accept a cross-origin or origin-less browser logout.
+	if r.Header.Get("Origin") != w.origin {
+		http.Error(out, "origin rejected", http.StatusForbidden)
+		return
+	}
+	if err := w.sessions.Revoke(r.Context(), sessionHash(r)); err != nil {
+		http.Error(out, "logout unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	cookie(out, sessionCookie, "", -1)
+	out.WriteHeader(http.StatusNoContent)
+}
+
+// User verifies browser session identity only. App mutations still need their
+// own origin check and Workspace authorization, using the returned subject.
+func (w *Web) User(r *http.Request) (centerpolicy.Subject, error) {
+	if !w.secure(r) {
+		return centerpolicy.Subject{}, ErrDenied
+	}
+	s, err := w.sessions.Current(r.Context(), sessionHash(r))
+	if err != nil {
+		return centerpolicy.Subject{}, err
+	}
+	if s.Subject.Issuer == "" || s.Subject.ID == "" || !time.Now().Before(s.ExpiresAt) {
+		return centerpolicy.Subject{}, ErrDenied
+	}
+	return s.Subject, nil
+}
+
+func sessionHash(r *http.Request) [32]byte {
+	c, err := r.Cookie(sessionCookie)
+	if err != nil || len(c.Value) != 43 {
+		return [32]byte{}
+	}
+	return sha256.Sum256([]byte(c.Value))
+}
+
+func cookie(w http.ResponseWriter, name, value string, max int) {
+	http.SetCookie(w, &http.Cookie{Name: name, Value: value, MaxAge: max, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+}
+
+// MemorySessions is development-only. It never stores the bearer cookie.
+type MemorySessions struct {
+	mu      sync.Mutex
+	records map[[32]byte]Session
+}
+
+func (m *MemorySessions) Replace(ctx context.Context, oldHash, newHash [32]byte, s Session) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if newHash == ([32]byte{}) || oldHash == newHash || s.Subject.Issuer == "" || s.Subject.ID == "" {
+		return ErrDenied
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.records == nil {
+		m.records = make(map[[32]byte]Session)
+	}
+	now := time.Now()
+	for k, row := range m.records {
+		if !now.Before(row.ExpiresAt) {
+			delete(m.records, k)
+		}
+	}
+	if _, exists := m.records[newHash]; exists {
+		return ErrUnavailable
+	}
+	if _, exists := m.records[oldHash]; !exists && len(m.records) >= 4096 {
+		return ErrUnavailable
+	}
+	delete(m.records, oldHash)
+	m.records[newHash] = s
+	return nil
+}
+
+func (m *MemorySessions) Current(ctx context.Context, hash [32]byte) (Session, error) {
+	if err := ctx.Err(); err != nil {
+		return Session{}, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.records[hash]
+	if !ok || !time.Now().Before(s.ExpiresAt) {
+		return Session{}, ErrDenied
+	}
+	return s, nil
+}
+
+func (m *MemorySessions) Revoke(ctx context.Context, hash [32]byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.records, hash)
+	return nil
+}

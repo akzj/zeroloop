@@ -1,0 +1,237 @@
+// Package centerstoreunix adapts the Store contract over a private Unix socket.
+// It is a same-host development service: access to the socket grants trusted
+// Center service authority. Never expose this handler on a TCP listener.
+package centerstoreunix
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+
+	"github.com/akzj/zeroloop/internal/centeridentity"
+	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerservicetls"
+	"github.com/akzj/zeroloop/internal/centerstore"
+)
+
+type Store interface {
+	centerstore.Registry
+	centerstore.Dispatch
+}
+
+type lookup struct{ Key string }
+type registration struct{ Actor, ID, Name string }
+type auditPage struct {
+	Cursor uint64
+	Limit  int
+}
+type attach struct{ Executor, Center string }
+type pending struct {
+	Session centerstore.Session
+	Limit   int
+}
+type dispatch struct {
+	Session           centerstore.Session
+	JobID, DispatchID string
+	Result            centerstore.Result
+}
+
+// Handler must be served only on a private Unix socket, using Listen.
+func Handler(s Store) http.Handler {
+	m := dispatchRoutes(s)
+	bind(m, "register", func(ctx context.Context, q registration) (centerstore.Executor, error) {
+		return s.RegisterExecutor(ctx, q.Actor, q.ID, q.Name)
+	})
+	bind(m, "revoke", func(ctx context.Context, q registration) (centerstore.Executor, error) {
+		return s.RevokeExecutor(ctx, q.Actor, q.ID)
+	})
+	bind(m, "deregister", func(ctx context.Context, q registration) (centerstore.Executor, error) {
+		return s.DeregisterExecutor(ctx, q.Actor, q.ID)
+	})
+	bind(m, "lookup", func(ctx context.Context, q lookup) (centerstore.Executor, error) { return s.LookupExecutor(ctx, q.Key) })
+	bind(m, "resolve", func(ctx context.Context, q lookup) (centerstore.Executor, error) {
+		return s.ResolveExecutor(ctx, q.Key)
+	})
+	bind(m, "audit", func(ctx context.Context, q auditPage) ([]centerstore.AuditEvent, error) {
+		return s.AuditAfter(ctx, q.Cursor, q.Limit)
+	})
+	if auth, ok := s.(centeridentity.Registry); ok {
+		bind(m, "node-binding", auth.Binding)
+	}
+	if policy, ok := s.(centerpolicy.Authority); ok {
+		bind(m, "evaluate-execution", policy.EvaluateExecution)
+	}
+	if enroll, ok := s.(centerstore.Enrollment); ok {
+		bind(m, "create-invite", func(ctx context.Context, q inviteCreate) (struct{}, error) {
+			return struct{}{}, enroll.CreateExecutorInvite(ctx, q.Actor, q.Spec)
+		})
+		bind(m, "redeem-invite", func(ctx context.Context, q inviteRedeem) (centerstore.Executor, error) {
+			return enroll.RedeemExecutorInvite(ctx, q.ID, q.TokenHash, q.KeyHash)
+		})
+		bindLarge(m, "publish-certificate", func(ctx context.Context, q certPublish) ([]byte, error) {
+			return enroll.PublishExecutorCertificate(ctx, q.ID, q.TokenHash, q.KeyHash, q.Certificate)
+		})
+	}
+	if pol, ok := s.(interface {
+		ReplacePolicy(context.Context, uint64, []centerstore.Grant) (uint64, error)
+	}); ok {
+		// Management only: never mounted by NetworkHandler / dispatchRoutes.
+		bindLarge(m, "replace-policy", func(ctx context.Context, q policyReplace) (uint64, error) {
+			return pol.ReplacePolicy(ctx, q.Previous, q.Grants)
+		})
+	}
+	return m
+}
+
+type inviteCreate struct {
+	Actor string
+	Spec  centerstore.InvitationSpec
+}
+type inviteRedeem struct {
+	ID        string
+	TokenHash [32]byte
+	KeyHash   [32]byte
+}
+type certPublish struct {
+	ID          string
+	TokenHash   [32]byte
+	KeyHash     [32]byte
+	Certificate []byte
+}
+type policyReplace struct {
+	Previous uint64
+	Grants   []centerstore.Grant
+}
+
+type callerKey struct{}
+
+// NetworkHandler exposes dispatch only, with session ownership bound to the
+// client certificate rather than a forwarded header or a body claim. Entries
+// in peers are configured independently; a URI maps to one distinct Center.
+func NetworkHandler(s centerstore.Dispatch, peers map[string]string) http.Handler {
+	ids := make(map[string]string, len(peers))
+	for uri, id := range peers {
+		ids[uri] = id
+	}
+	m := dispatchRoutes(s)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := ids[centerservicetls.PeerID(r)]
+		if id == "" {
+			writeError(w, centerstore.ErrFenced)
+			return
+		}
+		m.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), callerKey{}, id)))
+	})
+}
+
+func dispatchRoutes(s centerstore.Dispatch) *http.ServeMux {
+	m := http.NewServeMux()
+	bind(m, "attach", func(ctx context.Context, q attach) (centerstore.Session, error) {
+		return s.Attach(ctx, q.Executor, q.Center)
+	})
+	bind(m, "detach", func(ctx context.Context, q centerstore.Session) (struct{}, error) {
+		return struct{}{}, s.Detach(ctx, q)
+	})
+	bind(m, "expire", func(ctx context.Context, q struct{}) (int, error) { return s.Expire(ctx) })
+	bind(m, "submit", s.Submit)
+	bind(m, "job", func(ctx context.Context, q lookup) (centerstore.Job, error) { return s.Job(ctx, q.Key) })
+	bind(m, "pending", func(ctx context.Context, q pending) ([]centerstore.Job, error) {
+		return s.PendingFor(ctx, q.Session, q.Limit)
+	})
+	bind(m, "claim", func(ctx context.Context, q dispatch) (centerstore.Job, error) {
+		return s.Claim(ctx, q.Session, q.JobID, q.DispatchID)
+	})
+	bind(m, "check-offer", func(ctx context.Context, q dispatch) (struct{}, error) {
+		return struct{}{}, s.CheckOffer(ctx, q.Session, q.JobID, q.DispatchID)
+	})
+	bind(m, "acknowledge", func(ctx context.Context, q dispatch) (centerstore.Job, error) {
+		return s.Acknowledge(ctx, q.Session, q.JobID, q.DispatchID)
+	})
+	bind(m, "mark-unknown", func(ctx context.Context, q dispatch) (centerstore.Job, error) {
+		return s.MarkUnknown(ctx, q.Session, q.JobID, q.DispatchID)
+	})
+	bind(m, "finish", func(ctx context.Context, q dispatch) (centerstore.Job, error) {
+		return s.Finish(ctx, q.Session, q.JobID, q.DispatchID, q.Result)
+	})
+	return m
+}
+
+func bind[Q, R any](m *http.ServeMux, op string, fn func(context.Context, Q) (R, error)) {
+	bindSized(m, op, 4096, fn)
+}
+
+func bindLarge[Q, R any](m *http.ServeMux, op string, fn func(context.Context, Q) (R, error)) {
+	bindSized(m, op, 1<<20, fn)
+}
+
+func bindSized[Q, R any](m *http.ServeMux, op string, max int64, fn func(context.Context, Q) (R, error)) {
+	m.HandleFunc("POST /v1/"+op, func(w http.ResponseWriter, r *http.Request) {
+		var q Q
+		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, max))
+		d.DisallowUnknownFields()
+		// A pointer distinguishes JSON null from the zero value of a request.
+		ptr := &q
+		if err := d.Decode(&ptr); err != nil || ptr == nil || d.Decode(new(any)) != io.EOF {
+			writeError(w, centerstore.ErrInvalid)
+			return
+		}
+		if center, _ := r.Context().Value(callerKey{}).(string); center != "" && !owns(center, q) {
+			writeError(w, centerstore.ErrFenced)
+			return
+		}
+		out, err := fn(r.Context(), q)
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(out)
+	})
+}
+
+var codes = []struct {
+	Err    error
+	Code   string
+	Status int
+}{
+	{centerstore.ErrInvalid, "invalid", http.StatusBadRequest},
+	{centerstore.ErrFenced, "fenced", http.StatusForbidden},
+	{centerstore.ErrNotFound, "not_found", http.StatusNotFound},
+	{centerstore.ErrConflict, "conflict", http.StatusConflict},
+	{centerstore.ErrUnavailable, "unavailable", http.StatusServiceUnavailable},
+}
+
+type failure struct {
+	Code string `json:"code"`
+}
+
+func writeError(w http.ResponseWriter, err error) {
+	for _, c := range codes {
+		if errors.Is(err, c.Err) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(c.Status)
+			_ = json.NewEncoder(w).Encode(failure{Code: c.Code})
+			return
+		}
+	}
+	writeError(w, centerstore.ErrUnavailable)
+}
+
+func owns(center string, q any) bool {
+	switch x := q.(type) {
+	case attach:
+		return x.Center == center
+	case centerstore.Session:
+		return x.CenterID == center
+	case pending:
+		return x.Session.CenterID == center
+	case dispatch:
+		return x.Session.CenterID == center
+	case centerstore.JobSpec, lookup, struct{}:
+		return true // These are cluster-wide dispatch operations, not admin.
+	default:
+		return false
+	}
+}

@@ -1,0 +1,101 @@
+package centeroidc
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/akzj/zeroloop/internal/centerpolicy"
+)
+
+type testFlow struct{ browser string }
+
+func (f *testFlow) Begin(_ context.Context, browser string) (string, error) {
+	f.browser = browser
+	return "https://idp.fixture/authorize", nil
+}
+func (f *testFlow) Finish(_ context.Context, browser, state, code string) (centerpolicy.Subject, error) {
+	if browser != f.browser || state != "fixture-state" || code != "fixture-code" {
+		return centerpolicy.Subject{}, ErrDenied
+	}
+	return centerpolicy.Subject{Issuer: "https://idp.fixture", ID: "user-a"}, nil
+}
+
+func TestWebSessionRotationAndLogout(t *testing.T) {
+	const origin = "https://center.fixture"
+	web, err := NewWeb(new(testFlow), new(MemorySessions), origin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(method, path, source string, cookies ...*http.Cookie) *http.Request {
+		t.Helper()
+		r := httptest.NewRequest(method, origin+path, nil)
+		if source != "" {
+			r.Header.Set("Origin", source)
+		}
+		for _, c := range cookies {
+			if c != nil {
+				r.AddCookie(c)
+			}
+		}
+		return r
+	}
+	routes := web.Routes()
+	run := func(r *http.Request, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		routes.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s %s = %d, want %d", r.Method, r.URL.Path, w.Code, want)
+		}
+		return w
+	}
+	find := func(w *httptest.ResponseRecorder, name string) *http.Cookie {
+		t.Helper()
+		for _, c := range w.Result().Cookies() {
+			if c.Name == name {
+				if !c.Secure || !c.HttpOnly || c.Path != "/" || c.Domain != "" || c.SameSite != http.SameSiteLaxMode {
+					t.Fatalf("unsafe cookies: %+v", c)
+				}
+				return c
+			}
+		}
+		t.Fatalf("cookie %s missing", name)
+		return nil
+	}
+	login := func(old *http.Cookie) *http.Cookie {
+		t.Helper()
+		b := find(run(request(http.MethodGet, "/auth/login", ""), http.StatusSeeOther), bindingCookie)
+		run(request(http.MethodGet, "/auth/callback?state=fixture-state&state=duplicate&code=fixture-code", "", b), http.StatusUnauthorized)
+		w := run(request(http.MethodGet, "/auth/callback?state=fixture-state&code=fixture-code", "", b, old), http.StatusSeeOther)
+		if w.Header().Get("Location") != "/" || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("callback headers: %v", w.Header())
+		}
+		return find(w, sessionCookie)
+	}
+	old := login(nil)
+	if who, err := web.User(request(http.MethodGet, "/", "", old)); err != nil || who.ID != "user-a" {
+		t.Fatalf("login %+v %v", who, err)
+	}
+	fresh := login(old)
+	if old.Value == fresh.Value {
+		t.Fatal("session not rotated")
+	}
+	if _, err := web.User(request(http.MethodGet, "/", "", old)); !errors.Is(err, ErrDenied) {
+		t.Fatalf("old cookie after rotation: %v", err)
+	}
+	run(request(http.MethodPost, "/auth/logout", "https://elsewhere.fixture", fresh), http.StatusForbidden)
+	if _, err := web.User(request(http.MethodGet, "/", "", fresh)); err != nil {
+		t.Fatalf("cross-origin logout changed session: %v", err)
+	}
+	w := run(request(http.MethodPost, "/auth/logout", origin, fresh), http.StatusNoContent)
+	if c := find(w, sessionCookie); c.MaxAge >= 0 {
+		t.Fatalf("logout did not clear cookie: %+v", c)
+	}
+	if _, err := web.User(request(http.MethodGet, "/", "", fresh)); !errors.Is(err, ErrDenied) {
+		t.Fatalf("session after logout: %v", err)
+	}
+	run(httptest.NewRequest(http.MethodGet, "http://center.fixture/auth/login", nil), http.StatusForbidden)
+}

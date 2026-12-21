@@ -57,17 +57,19 @@ func (s *Store) readStatus(ctx context.Context, ref protocol.AgentRef) (agentSta
 	if err := ctx.Err(); err != nil {
 		return agentStatus{}, err
 	}
-	file, err := os.Stat(s.path)
-	if err != nil {
-		return agentStatus{}, err
-	}
-	old := s.status.file
-	if old == nil || !os.SameFile(old, file) || old.Size() != file.Size() || !old.ModTime().Equal(file.ModTime()) {
-		data, err := s.read()
+	if s.path != "" {
+		file, err := os.Stat(s.path)
 		if err != nil {
 			return agentStatus{}, err
 		}
-		s.status = buildStatusIndex(file, data)
+		old := s.status.file
+		if old == nil || !os.SameFile(old, file) || old.Size() != file.Size() || !old.ModTime().Equal(file.ModTime()) {
+			data, err := s.read()
+			if err != nil {
+				return agentStatus{}, err
+			}
+			s.status = buildStatusIndex(file, data)
+		}
 	}
 	status, ok := s.status.agents[ref]
 	if !ok {

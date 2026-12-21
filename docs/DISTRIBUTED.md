@@ -1,5 +1,9 @@
 # 三角色部署：执行器、中间服务、推理服务
 
+本文描述已存在的部署原型。独立的 Center 重构见 [目标架构](CENTER-ARCHITECTURE.md) 和 [开发计划](CENTER-PLAN.md)；两套命令和安全边界不要混用。
+
+`zeroloop-worker -config worker.json` 是新架构的本地推理入口，直接访问模型、不依赖下文的转发网关；见 [Worker 直连模型](WORKER-INFERENCE.md)。旧执行器入口已移到 `zeroloop-executor`。以往的 `zeroloop-worker connect` 启动脚本只需换可执行文件名，原配置、参数和协议不变。已有 `agent-cli -inference-url` 配置继续使用本文的独立网关。
+
 ```text
 操作员 ── 本机 CLI / Web UI ── 中间服务 (agent-cli)
                                   │
@@ -9,7 +13,7 @@
                                   └── 出站 HTTPS ──→ 内网推理服务 ──→ 自建 LLM
 ```
 
-- **执行器** `zeroloop-worker connect`：主动通过 HTTPS 长轮询领任务并回传结果，不监听端口，不需要会话或模型配置。每个实例一次执行一个预登记任务。
+- **执行器** `zeroloop-executor connect`：主动通过 HTTPS 长轮询领任务并回传结果，不监听端口，不需要会话或模型配置。每个实例一次执行一个预登记任务。
 - **中间服务** `agent-cli webui` 或 `agent-cli cli`：保管会话，组装模型请求、解释工具调用、调度任务、记录 Jobs。任务 HTTPS 端口和 Web UI 分开；执行器不能通过任务 API 提交新任务、读取会话或调用模型。
 - **推理服务** `zeroloop-inference`：只负责把受认证的模型请求发到管理员指定的 OpenAI 兼容 LLM。上游密钥只在这里配置。模型不需要放到中间服务可直连的网段；但中间服务必须能经私网、专线或 VPN 访问推理服务的 HTTPS 入口。推理服务会看到发给模型的会话上下文和任务结果，不接收会话存储或执行任务。
 
@@ -19,7 +23,7 @@
 
 ```bash
 go build -o agent-cli ./cmd/agent-cli
-go build -o zeroloop-worker ./cmd/zeroloop-worker
+go build -o zeroloop-executor ./cmd/zeroloop-executor
 go build -o zeroloop-inference ./cmd/zeroloop-inference
 ```
 
@@ -82,7 +86,7 @@ agent-cli webui -addr 127.0.0.1:8787 \
 仅向 `site-a` 进程的 `ZEROLOOP_WORKER_TOKEN` 注入与中间服务 `ZEROLOOP_SITE_A_TOKEN` 相同的值。`site-b` 用自己的 token 和 ID。
 
 ```bash
-zeroloop-worker connect -id site-a -config /etc/zeroloop/worker.json \
+zeroloop-executor connect -id site-a -config /etc/zeroloop/worker.json \
   -hub https://middle.example.net:9443 -hub-ca /etc/zeroloop/hub-ca.pem
 ```
 

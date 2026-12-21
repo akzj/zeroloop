@@ -11,9 +11,13 @@ import (
 )
 
 func (s *Store) read() (*database, error) {
-	raw, err := os.ReadFile(s.path)
-	if err != nil {
-		return nil, err
+	raw := s.memory
+	if s.path != "" {
+		var err error
+		raw, err = os.ReadFile(s.path)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var data database
 	if err := json.Unmarshal(raw, &data); err != nil {
@@ -48,6 +52,13 @@ func (s *Store) read() (*database, error) {
 }
 
 func (s *Store) write(data *database) error {
+	if s.path == "" {
+		raw, err := json.Marshal(data)
+		if err == nil {
+			s.memory = raw
+		}
+		return err
+	}
 	dir, err := os.Open(filepath.Dir(s.path))
 	if err != nil {
 		return err

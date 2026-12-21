@@ -1,4 +1,4 @@
-// zeroloop-worker connects outbound to a hub or serves registered tasks over SSH.
+// zeroloop-worker runs the Agent inference engine and calls the model directly.
 package main
 
 import (
@@ -9,11 +9,12 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/remoteexec"
-	"github.com/akzj/zeroloop/internal/workerhub"
+	"github.com/akzj/zeroloop/internal/servicehttp"
+	"github.com/akzj/zeroloop/internal/workeragent"
 )
 
 func main() {
@@ -23,74 +24,66 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, in io.Reader, out, log io.Writer) int {
-	if len(args) == 0 {
-		fmt.Fprintln(log, "usage: zeroloop-worker connect -hub URL -id ID -config FILE | serve -config FILE | run -target SSH_ALIAS TASK")
-		return 2
-	}
-	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	flags := flag.NewFlagSet("zeroloop-worker", flag.ContinueOnError)
 	flags.SetOutput(log)
-	switch args[0] {
-	case "connect":
-		base := flags.String("hub", "", "middle service worker HTTPS origin")
-		id := flags.String("id", "", "registered worker identity")
-		config := flags.String("config", "", "operator-managed task registry")
-		ca := flags.String("hub-ca", "", "optional PEM CA file for the middle service")
-		tokenEnv := flags.String("token-env", "ZEROLOOP_WORKER_TOKEN", "worker token environment variable")
-		if flags.Parse(args[1:]) != nil || *config == "" || flags.NArg() != 0 {
-			return 2
+	flags.Usage = func() { fmt.Fprintln(log, "usage: zeroloop-worker -config FILE") }
+	config := flags.String("config", "", "required inference configuration file")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
 		}
-		registry, err := remoteexec.Load(*config)
-		if err == nil {
-			err = workerhub.Connect(ctx, *base, *id, *tokenEnv, *ca, registry, log)
-		}
-		if err != nil && !errors.Is(err, context.Canceled) {
-			fmt.Fprintln(log, err)
-			return 1
-		}
-		return 0
-	case "serve":
-		config := flags.String("config", "", "absolute path to operator-managed task registry")
-		if flags.Parse(args[1:]) != nil || *config == "" || flags.NArg() != 0 {
-			return 2
-		}
-		if original := os.Getenv("SSH_ORIGINAL_COMMAND"); original != "" && original != remoteexec.Command {
-			fmt.Fprintln(log, "unexpected SSH command")
-			return 2
-		}
-		registry, err := remoteexec.Load(*config)
-		if err != nil {
-			fmt.Fprintln(log, err)
-			return 2
-		}
-		if err := registry.Serve(ctx, in, out); err != nil {
-			fmt.Fprintln(log, err)
-			return 1
-		}
-		return 0
-	case "run":
-		target := flags.String("target", "", "OpenSSH config alias")
-		timeout := flags.Duration("timeout", 35*time.Second, "client deadline")
-		if flags.Parse(args[1:]) != nil || flags.NArg() != 1 {
-			return 2
-		}
-		client, err := remoteexec.NewClient(*target, *timeout)
-		if err != nil {
-			fmt.Fprintln(log, err)
-			return 2
-		}
-		res := client.Run(ctx, flags.Arg(0))
-		fmt.Fprint(out, res.Stdout)
-		fmt.Fprint(log, res.Stderr)
-		if res.Error != "" {
-			fmt.Fprintln(log, res.Error)
-			return 1
-		}
-		if res.Truncated {
-			fmt.Fprintln(log, "worker output truncated")
-		}
-		return *res.ExitCode
-	default:
-		fmt.Fprintln(log, "unknown worker subcommand")
 		return 2
 	}
+	if *config == "" || flags.NArg() != 0 {
+		flags.Usage()
+		return 2
+	}
+	cfg, err := readConfig(*config)
+	if err != nil {
+		fmt.Fprintln(log, err)
+		return 2
+	}
+	if err := workeragent.Run(ctx, cfg, in, out); err != nil {
+		fmt.Fprintln(log, err)
+		return 1
+	}
+	return 0
+}
+
+const maxConfigBytes = 16 << 10
+
+type configFile struct {
+	BaseURL        string `json:"base_url"`
+	Model          string `json:"model"`
+	Provider       string `json:"provider"`
+	APIKeyEnv      string `json:"api_key_env"`
+	CAFile         string `json:"ca_file"`
+	TimeoutSeconds int    `json:"timeout_seconds"`
+}
+
+func readConfig(path string) (workeragent.Config, error) {
+	var cfg workeragent.Config
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxConfigBytes {
+		return cfg, errors.New("Worker config must be a readable regular JSON file up to 16 KiB")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return cfg, errors.New("could not open Worker config")
+	}
+	defer f.Close()
+	c := configFile{Provider: "chat", TimeoutSeconds: 60}
+	if servicehttp.Decode(f, maxConfigBytes, &c) != nil || c.BaseURL == "" || c.Model == "" {
+		return cfg, errors.New("invalid Worker JSON config: base_url and model are required; only documented fields are allowed")
+	}
+	if c.TimeoutSeconds < 1 || c.TimeoutSeconds > 240 {
+		return cfg, errors.New("Worker timeout_seconds must be between 1 and 240")
+	}
+	if c.CAFile != "" && !filepath.IsAbs(c.CAFile) {
+		c.CAFile = filepath.Join(filepath.Dir(path), c.CAFile)
+	}
+	return workeragent.Config{
+		BaseURL: c.BaseURL, Model: c.Model, Provider: c.Provider, APIKeyEnv: c.APIKeyEnv, CAFile: c.CAFile,
+		Timeout: time.Duration(c.TimeoutSeconds) * time.Second,
+	}, nil
 }

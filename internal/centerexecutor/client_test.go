@@ -54,14 +54,22 @@ func TestCenterExecutorClientLaunchAndFinish(t *testing.T) {
 	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots}
 	server.StartTLS()
 	defer server.Close()
-	if _, err := scheduler.Submit(ctx, centerstore.JobSpec{ID: "job-1", ExecutorID: "node-a", ContentRef: "opaque", Authorization: req}); err != nil {
-		t.Fatal(err)
+	workers := map[string]string{"job-0": "untrusted-worker", "job-1": "worker-a", "job-2": "worker-b"}
+	signers := make(map[string]ed25519.PrivateKey)
+	trusted := make(map[string]ed25519.PublicKey)
+	for jobID, workerID := range workers {
+		if _, err := scheduler.Submit(ctx, centerstore.JobSpec{ID: jobID, ExecutorID: "node-a", ContentRef: "opaque", Authorization: req}); err != nil {
+			t.Fatal(err)
+		}
+		pub, key, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		signers[workerID] = key
+		if jobID != "job-0" {
+			trusted[workerID] = pub
+		}
 	}
-	_, workerKey, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	workerPub := workerKey.Public().(ed25519.PublicKey)
 	h := server.Client()
 	tr := h.Transport.(*http.Transport).Clone()
 	tr.TLSClientConfig.Certificates = []tls.Certificate{certA}
@@ -74,26 +82,35 @@ func TestCenterExecutorClientLaunchAndFinish(t *testing.T) {
 			HTTP:    &http.Client{Transport: tr},
 			BaseURL: "wss" + strings.TrimPrefix(server.URL, "https"),
 			Verify: func(p centertask.Payload, sig []byte) error {
-				return centertask.Verify(workerPub, p, sig, time.Now(), nil)
+				return centertask.Verify(trusted[p.WorkerID], p, sig, time.Now(), nil)
 			},
-			Launch: func(context.Context, Offer) (centertask.Payload, []byte, error) {
+			Launch: func(_ context.Context, offer Offer) (centertask.Payload, []byte, error) {
 				p := centertask.Payload{
-					Purpose: "uptime", Version: "v1", ContentHash: centertask.HashContent([]byte("uptime")),
-					ParamsHash: centertask.HashContent(nil), Permission: "uptime", TargetID: "node-a", JobID: "job-1",
-					ExpiresAt: time.Now().Add(time.Minute),
+					WorkerID: workers[offer.JobID], Purpose: "uptime", Version: centertask.VersionTaskV1,
+					ContentHash: centertask.HashContent([]byte("uptime")), ParamsHash: centertask.HashContent(nil),
+					Permission: "uptime", TargetID: "node-a", JobID: offer.JobID, ExpiresAt: time.Now().Add(time.Minute),
 				}
-				sig, err := centertask.Sign(workerKey, p)
+				sig, err := centertask.Sign(signers[p.WorkerID], p)
 				return p, sig, err
 			},
-			Execute: func(context.Context, Offer, centertask.Payload) (int, string, error) {
+			Execute: func(_ context.Context, offer Offer, p centertask.Payload) (int, string, error) {
+				if offer.JobID == "job-0" || p.WorkerID != workers[offer.JobID] {
+					t.Error("unexpected job execution")
+				}
 				return 0, "logs-ref", nil
 			},
 		}).Run(runCtx)
 	}()
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		job, err := s.Job(ctx, "job-1")
+		job, err := s.Job(ctx, "job-2")
 		if err == nil && job.State == centerstore.Finished && job.Result.ExitCode == 0 {
+			for id, code := range map[string]int{"job-0": 125, "job-1": 0} {
+				result, err := s.Job(ctx, id)
+				if err != nil || result.State != centerstore.Finished || result.Result.ExitCode != code {
+					t.Fatalf("%s: %+v %v", id, result, err)
+				}
+			}
 			stop()
 			<-errCh
 			select {

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop"
+	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centertask"
@@ -22,6 +23,7 @@ import (
 // JobClient submits Worker-signed jobs to Center over Worker mTLS.
 // Task names are sealed before submit; content_ref is an opaque sealed-object id.
 type JobClient struct {
+	WorkerID      string
 	HTTP          *http.Client
 	BaseURL       string
 	SignKey       ed25519.PrivateKey
@@ -34,7 +36,7 @@ func (c *JobClient) SubmitRegistered(ctx context.Context, ref zeroloop.AgentRef,
 }
 
 func (c *JobClient) submit(ctx context.Context, ref zeroloop.AgentRef, executorID, input, operation, version, sourceID, jobID string) (string, error) {
-	if c == nil || c.HTTP == nil || c.BaseURL == "" || len(c.SignKey) == 0 {
+	if c == nil || c.HTTP == nil || c.BaseURL == "" || len(c.SignKey) != ed25519.PrivateKeySize || !centeridentity.ValidNodeID(c.WorkerID) {
 		return "", errors.New("job client unavailable")
 	}
 	if len(c.SealMaster) < 32 {
@@ -60,7 +62,7 @@ func (c *JobClient) submit(ctx context.Context, ref zeroloop.AgentRef, executorI
 		return "", err
 	}
 	payload := centertask.Payload{
-		Purpose: contentRef, Version: version,
+		WorkerID: c.WorkerID, Purpose: contentRef, Version: version,
 		ContentHash: centertask.HashContent(sealed.Ciphertext),
 		Permission:  contentRef, TargetID: executorID, JobID: jobID,
 		ExpiresAt: time.Now().Add(2 * time.Minute).UTC().Truncate(time.Second),

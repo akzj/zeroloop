@@ -92,7 +92,7 @@ func testSessionJob(t *testing.T, tool, operation, input string) {
 	cfg := Config{
 		Provider: "chat", BaseURL: model.URL + "/v1", Model: "fixture", CAFile: ca, Timeout: 5 * time.Second,
 		Jobs: &JobClient{
-			HTTP: jobsSrv.Client(), BaseURL: jobsSrv.URL, SignKey: signKey,
+			WorkerID: "worker-a", HTTP: jobsSrv.Client(), BaseURL: jobsSrv.URL, SignKey: signKey,
 			SealMaster: master, SealRecipient: recipient,
 		},
 	}

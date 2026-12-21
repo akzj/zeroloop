@@ -220,7 +220,7 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 		relayChat(relayCtx, st, workers, worker)
 	}
 	workerRoutes := http.NewServeMux()
-	workerRoutes.Handle("POST /v1/jobs", jobSubmitHandler(workerIdentity, scheduler, st, st.ResolveAgentScope))
+	workerRoutes.Handle("POST /v1/jobs", jobSubmitHandler(workerIdentity, scheduler, st, st, st.ResolveAgentScope))
 	workerRoutes.Handle("POST /v1/agent-tools/{action}", agentToolsHandler(workerIdentity, st))
 	workerRoutes.Handle("/", workers)
 	executorRoutes := http.NewServeMux()

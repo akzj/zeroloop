@@ -69,7 +69,13 @@ func (c *Client) Run(ctx context.Context) error {
 			return err
 		}
 		if err := c.Verify(payload, sig); err != nil {
-			return err
+			if !errors.Is(err, centertask.ErrInvalid) && !errors.Is(err, centertask.ErrExpired) {
+				return err
+			}
+			if err := c.finish(ctx, conn, offer, 125, ""); err != nil {
+				return err
+			}
+			continue
 		}
 		if err := c.Replay.Reserve(payload.JobID, payload.ExpiresAt); err != nil {
 			return err
@@ -84,20 +90,25 @@ func (c *Client) Run(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		body, err := json.Marshal(map[string]any{
-			"type": "result", "job_id": offer.JobID, "dispatch_id": offer.DispatchID,
-			"result": map[string]any{"exit_code": code, "logs_ref": logsRef},
-		})
-		if err != nil {
-			return err
-		}
-		if err := conn.Write(ctx, websocket.MessageText, body); err != nil {
-			return err
-		}
-		if _, err := c.readAck(ctx, conn, "result_ack", offer); err != nil {
+		if err := c.finish(ctx, conn, offer, code, logsRef); err != nil {
 			return err
 		}
 	}
+}
+
+func (c *Client) finish(ctx context.Context, conn *websocket.Conn, offer Offer, code int, logsRef string) error {
+	body, err := json.Marshal(map[string]any{
+		"type": "result", "job_id": offer.JobID, "dispatch_id": offer.DispatchID,
+		"result": map[string]any{"exit_code": code, "logs_ref": logsRef},
+	})
+	if err != nil {
+		return err
+	}
+	if err := conn.Write(ctx, websocket.MessageText, body); err != nil {
+		return err
+	}
+	_, err = c.readAck(ctx, conn, "result_ack", offer)
+	return err
 }
 
 func (c *Client) write(ctx context.Context, conn *websocket.Conn, frame map[string]string) error {

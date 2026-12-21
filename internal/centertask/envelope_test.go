@@ -13,7 +13,7 @@ func TestEnvelopeRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := Payload{
-		Purpose: "uptime", Version: "v1", ContentHash: HashContent([]byte("uptime")),
+		WorkerID: "worker-a", Purpose: "uptime", Version: "v1", ContentHash: HashContent([]byte("uptime")),
 		Permission: "uptime", TargetID: "node-a", JobID: "job-1",
 		ExpiresAt: time.Now().Add(time.Minute).UTC().Truncate(time.Second),
 	}

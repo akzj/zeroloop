@@ -15,7 +15,7 @@ func TestWorkerSignatureRejectsCenterTamperAndReplay(t *testing.T) {
 	}
 	pub := workerKey.Public().(ed25519.PublicKey)
 	p := Payload{
-		Purpose: "uptime", Version: "v1",
+		WorkerID: "worker-a", Purpose: "uptime", Version: "v1",
 		ContentHash: HashContent([]byte("argv")), ParamsHash: HashContent([]byte("{}")),
 		Permission: "uptime", TargetID: "node-a", JobID: "job-1",
 		ExpiresAt: time.Now().Add(time.Minute),

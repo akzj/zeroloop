@@ -26,6 +26,9 @@ var (
 	domain         = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,127}$`)
 )
 
+// ValidNodeID reports whether an ID is valid in a node certificate URI.
+func ValidNodeID(id string) bool { return identifier.MatchString(id) }
+
 type Node struct {
 	Role Role
 	ID   string
@@ -86,7 +89,7 @@ func (a *Authenticator) Verify(ctx context.Context, state tls.ConnectionState) (
 	}
 	id := u.Path[len(prefix):]
 	expected := (&url.URL{Scheme: "spiffe", Host: a.trustDomain, Path: prefix + id}).String()
-	if !identifier.MatchString(id) || u.String() != expected || u.RawPath != "" {
+	if !ValidNodeID(id) || u.String() != expected || u.RawPath != "" {
 		return Principal{}, ErrDenied
 	}
 	p := Principal{node: Node{Role: a.role, ID: id}, hash: PublicKeyHash(leaf), notBefore: leaf.NotBefore, notAfter: leaf.NotAfter, issuer: a}

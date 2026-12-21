@@ -78,7 +78,7 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 
 	workerMux := http.NewServeMux()
 	seedJobOrigin(ctx, t, s, owner)
-	workerMux.Handle("POST /v1/jobs", jobSubmitHandler(workerAuth, sched, s, s.ResolveAgentScope))
+	workerMux.Handle("POST /v1/jobs", jobSubmitHandler(workerAuth, sched, s, s, s.ResolveAgentScope))
 	workerSrv := httptest.NewUnstartedServer(workerMux)
 	workerSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	workerSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: workerRoots}
@@ -99,16 +99,34 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	signPub := signKey.Public().(ed25519.PublicKey)
+	if err := s.BindWorkerSignKey(ctx, "worker-a", signPub); err != nil {
+		t.Fatal(err)
+	}
 	master, recipient := testSealMaterial(t)
 
 	wTr := workerSrv.Client().Transport.(*http.Transport).Clone()
 	wTr.TLSClientConfig.Certificates = []tls.Certificate{workerCert}
 	defer wTr.CloseIdleConnections()
 	jobs := &workeragent.JobClient{
-		HTTP: &http.Client{Transport: wTr}, BaseURL: workerSrv.URL, SignKey: signKey,
+		WorkerID: "worker-a", HTTP: &http.Client{Transport: wTr}, BaseURL: workerSrv.URL, SignKey: signKey,
 		SealMaster: master, SealRecipient: recipient,
 	}
-	jobID, err := jobs.SubmitRegistered(ctx, zeroloop.AgentRef{WorkspaceID: "ws1", AgentID: "agent"}, "node-a", "uptime", "event-1", "job-1")
+	ref := zeroloop.AgentRef{WorkspaceID: "ws1", AgentID: "agent"}
+	jobs.WorkerID = "worker-b"
+	if _, err := jobs.SubmitRegistered(ctx, ref, "node-a", "uptime", "event-1", "wrong-worker"); err == nil {
+		t.Fatal("accepted a signed Worker ID that differs from the mTLS identity")
+	}
+	jobs.WorkerID = "worker-a"
+	_, wrongKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobs.SignKey = wrongKey
+	if _, err := jobs.SubmitRegistered(ctx, ref, "node-a", "uptime", "event-1", "wrong-key"); err == nil {
+		t.Fatal("accepted a Worker signature made with a different key")
+	}
+	jobs.SignKey = signKey
+	jobID, err := jobs.SubmitRegistered(ctx, ref, "node-a", "uptime", "event-1", "job-1")
 	if err != nil || jobID == "" {
 		t.Fatalf("submit: %q %v", jobID, err)
 	}
@@ -241,7 +259,7 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 
 	workerMux := http.NewServeMux()
 	seedJobOrigin(ctx, t, s, owner)
-	workerMux.Handle("POST /v1/jobs", jobSubmitHandler(workerAuth, sched, s, s.ResolveAgentScope))
+	workerMux.Handle("POST /v1/jobs", jobSubmitHandler(workerAuth, sched, s, s, s.ResolveAgentScope))
 	workerSrv := httptest.NewUnstartedServer(workerMux)
 	workerSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	workerSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: workerRoots}
@@ -260,12 +278,15 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := s.BindWorkerSignKey(ctx, "worker-a", signKey.Public().(ed25519.PublicKey)); err != nil {
+		t.Fatal(err)
+	}
 	master, recipient := testSealMaterial(t)
 	wTr := workerSrv.Client().Transport.(*http.Transport).Clone()
 	wTr.TLSClientConfig.Certificates = []tls.Certificate{workerCert}
 	defer wTr.CloseIdleConnections()
 	jobs := &workeragent.JobClient{
-		HTTP: &http.Client{Transport: wTr}, BaseURL: workerSrv.URL, SignKey: signKey,
+		WorkerID: "worker-a", HTTP: &http.Client{Transport: wTr}, BaseURL: workerSrv.URL, SignKey: signKey,
 		SealMaster: master, SealRecipient: recipient,
 	}
 	if _, err := jobs.SubmitRegistered(ctx, zeroloop.AgentRef{WorkspaceID: "ws1", AgentID: "agent"}, "node-a", "uptime", "event-1", "job-1"); err == nil {
@@ -274,7 +295,7 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 
 	// Seed a job + envelope directly, then wrong executor must not fetch signed.
 	payload := centertask.Payload{
-		Purpose: "content-seed", Version: "v1", ContentHash: centertask.HashContent([]byte("cipher-seed")),
+		WorkerID: "worker-a", Purpose: "content-seed", Version: "v1", ContentHash: centertask.HashContent([]byte("cipher-seed")),
 		Permission: "content-seed", TargetID: "node-a", JobID: "job-seed",
 		ExpiresAt: time.Now().Add(time.Minute).UTC().Truncate(time.Second),
 	}
@@ -351,7 +372,7 @@ func TestJobsRejectTamperedEnvelope(t *testing.T) {
 	sched := centerschedule.Scheduler{CenterID: "center-a", Store: s, Authority: s}
 	mux := http.NewServeMux()
 	seedJobOrigin(ctx, t, s, owner)
-	mux.Handle("POST /v1/jobs", jobSubmitHandler(workerAuth, sched, s, s.ResolveAgentScope))
+	mux.Handle("POST /v1/jobs", jobSubmitHandler(workerAuth, sched, s, s, s.ResolveAgentScope))
 	srv := httptest.NewUnstartedServer(mux)
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: workerRoots}
@@ -368,7 +389,7 @@ func TestJobsRejectTamperedEnvelope(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload := centertask.Payload{
-		Purpose: "content-tamper", Version: "v1", ContentHash: centertask.HashContent(sealed.Ciphertext),
+		WorkerID: "worker-a", Purpose: "content-tamper", Version: "v1", ContentHash: centertask.HashContent(sealed.Ciphertext),
 		Permission: "content-tamper", TargetID: "node-a", JobID: "job-tamper",
 		ExpiresAt: time.Now().Add(time.Minute).UTC().Truncate(time.Second),
 	}

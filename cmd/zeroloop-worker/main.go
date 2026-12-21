@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerworker"
 	"github.com/akzj/zeroloop/internal/servicehttp"
 	"github.com/akzj/zeroloop/internal/workeragent"
@@ -97,6 +98,16 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	cfg.ToolHTTP, cfg.ToolBaseURL = httpClient, httpOrigin
 
 	if *signKeyFile != "" {
+		leaf, err := x509.ParseCertificate(cert.Certificate[0])
+		if err != nil || len(leaf.URIs) != 1 || leaf.URIs[0].Scheme != "spiffe" {
+			fmt.Fprintln(log, "Worker certificate requires a Worker node URI")
+			return 1
+		}
+		workerID, ok := strings.CutPrefix(leaf.URIs[0].Path, "/worker/")
+		if !ok || !centeridentity.ValidNodeID(workerID) {
+			fmt.Fprintln(log, "Worker certificate requires a Worker node ID")
+			return 1
+		}
 		if *sealMasterEnv == "" || *sealRecipient == "" {
 			fmt.Fprintln(log, "-sign-key requires -seal-master-env and -seal-recipient")
 			return 2
@@ -115,7 +126,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		var recipient [32]byte
 		copy(recipient[:], raw)
 		cfg.Jobs = &workeragent.JobClient{
-			HTTP: httpClient, BaseURL: httpOrigin, SignKey: signKey,
+			WorkerID: workerID, HTTP: httpClient, BaseURL: httpOrigin, SignKey: signKey,
 			SealMaster: master, SealRecipient: recipient,
 		}
 	}

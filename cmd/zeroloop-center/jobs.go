@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
@@ -34,7 +35,7 @@ type jobSubmitBody struct {
 	Sealed        centersecret.Envelope `json:"sealed"`
 }
 
-func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedule.Scheduler, store centerstore.SealedJobSubmitter, resolve func(context.Context, centerstore.ChatOrigin) (centerstore.JobScope, error)) http.Handler {
+func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedule.Scheduler, store centerstore.SealedJobSubmitter, keys workerSignPubStore, resolve func(context.Context, centerstore.ChatOrigin) (centerstore.JobScope, error)) http.Handler {
 	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 		out.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -72,13 +73,22 @@ func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedu
 		spec.SourceEventID = r.Header.Get("X-Zeroloop-Source-Event")
 		if spec.ID == "" || spec.ExecutorID == "" || spec.ContentRef == "" ||
 			len(sealedEnv.Ciphertext) == 0 || len(sealedEnv.Nonce) == 0 || len(sealedEnv.WrappedKey) == 0 ||
-			env.JobID != spec.ID || env.TargetID != spec.ExecutorID ||
+			env.JobID != spec.ID || env.TargetID != spec.ExecutorID || env.WorkerID != principal.Node().ID ||
 			env.ContentHash != centertask.HashContent(sealedEnv.Ciphertext) ||
 			env.Purpose != spec.ContentRef || env.Permission != spec.ContentRef ||
 			!((env.Version == centertask.VersionTaskV1 && operation == centerpolicy.OperationTask) || (env.Version == centertask.VersionShellV1 && operation == centerpolicy.OperationShell)) ||
 			len(env.Signature) == 0 ||
 			spec.Authorization.ExecutorID != spec.ExecutorID ||
 			!spec.Authorization.Valid() {
+			http.Error(out, "job denied", http.StatusConflict)
+			return
+		}
+		pub, err := keys.WorkerSignKey(r.Context(), env.WorkerID)
+		if err != nil && !errors.Is(err, centerstore.ErrNotFound) {
+			http.Error(out, "job unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if err != nil || centertask.Verify(pub, env.Payload(), env.Signature, time.Now(), nil) != nil {
 			http.Error(out, "job denied", http.StatusConflict)
 			return
 		}

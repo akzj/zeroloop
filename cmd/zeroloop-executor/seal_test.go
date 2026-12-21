@@ -2,7 +2,6 @@ package main
 
 import (
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -22,12 +21,8 @@ func TestSealTaskOutputOmitsPlaintext(t *testing.T) {
 	if _, err := rand.Read(master); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ZEROLOOP_TEST_SEAL_MASTER", hex.EncodeToString(master))
 	marker := "SECRET-STDOUT-MARKER-42"
-	opts := connectOpts{
-		sealDir: dir, sealMasterEnv: "ZEROLOOP_TEST_SEAL_MASTER",
-		sealRecipientHex: hex.EncodeToString(recipient[:]),
-	}
+	opts := connectOpts{sealDir: dir}
 	env, err := sealTaskOutput(opts, "job-seal-1", marker, master, recipient)
 	if err != nil || len(env.Ciphertext) == 0 {
 		t.Fatalf("seal: %+v %v", env, err)

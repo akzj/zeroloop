@@ -8,6 +8,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"time"
+
+	"github.com/akzj/zeroloop/internal/centeridentity"
 )
 
 var (
@@ -19,6 +21,7 @@ var (
 // Payload is the exact byte layout that Workers sign. Center must not rebuild
 // it from mutable JSON wrappers.
 type Payload struct {
+	WorkerID    string
 	Purpose     string
 	Version     string
 	ContentHash [32]byte
@@ -30,7 +33,7 @@ type Payload struct {
 }
 
 func (p Payload) Canonical() ([]byte, error) {
-	if p.Purpose == "" || p.Version == "" || p.Permission == "" || p.TargetID == "" || p.JobID == "" || p.ExpiresAt.IsZero() {
+	if !centeridentity.ValidNodeID(p.WorkerID) || p.Purpose == "" || p.Version == "" || p.Permission == "" || p.TargetID == "" || p.JobID == "" || p.ExpiresAt.IsZero() {
 		return nil, ErrInvalid
 	}
 	var b []byte
@@ -40,6 +43,7 @@ func (p Payload) Canonical() ([]byte, error) {
 		b = append(b, n[:]...)
 		b = append(b, s...)
 	}
+	appendStr(p.WorkerID)
 	appendStr(p.Purpose)
 	appendStr(p.Version)
 	b = append(b, p.ContentHash[:]...)
@@ -60,7 +64,7 @@ func Sign(key ed25519.PrivateKey, p Payload) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(key) == 0 {
+	if len(key) != ed25519.PrivateKeySize {
 		return nil, ErrInvalid
 	}
 	return ed25519.Sign(key, canon), nil
@@ -73,7 +77,7 @@ func Verify(pub ed25519.PublicKey, p Payload, sig []byte, now time.Time, replay 
 	if err != nil {
 		return err
 	}
-	if len(pub) == 0 || !ed25519.Verify(pub, canon, sig) {
+	if len(pub) != ed25519.PublicKeySize || !ed25519.Verify(pub, canon, sig) {
 		return ErrInvalid
 	}
 	if !now.Before(p.ExpiresAt) {

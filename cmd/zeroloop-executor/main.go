@@ -5,12 +5,9 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
@@ -40,18 +37,16 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	flags := flag.NewFlagSet("zeroloop-executor", flag.ContinueOnError)
 	flags.SetOutput(log)
 	flags.Usage = func() {
-		fmt.Fprintln(log, "usage: zeroloop-executor -url URL -cert FILE -key FILE -ca FILE -worker-pub FILE -config FILE [-shell-dir DIR] [-replay-file FILE] [-seal-dir DIR] -seal-master-env NAME -seal-recipient HEX")
+		fmt.Fprintln(log, "usage: zeroloop-executor -url URL -cert FILE -key FILE -ca FILE -worker-trust FILE -config FILE [-shell-dir DIR] [-replay-file FILE] [-seal-dir DIR]")
 	}
 	base := flags.String("url", "", "Center Executor HTTPS origin")
 	certFile := flags.String("cert", "", "Executor client certificate PEM")
 	keyFile := flags.String("key", "", "Executor client key PEM")
 	caFile := flags.String("ca", "", "Center server CA PEM")
-	workerPub := flags.String("worker-pub", "", "trusted Worker Ed25519 public key PEM")
+	workerTrust := flags.String("worker-trust", "", "JSON configuration of trusted Workers and their seal settings")
 	config := flags.String("config", "", "operator-managed task registry")
 	replayFile := flags.String("replay-file", "", "optional durable replay guard path (default: in-memory)")
 	sealDir := flags.String("seal-dir", "", "optional local mirror directory for sealed stdout")
-	sealMasterEnv := flags.String("seal-master-env", "", "env var holding seal master secret (>=32 bytes)")
-	sealRecipient := flags.String("seal-recipient", "", "32-byte recipient public key as hex")
 	shellDir := flags.String("shell-dir", ".", "host working directory for shell jobs")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -59,15 +54,14 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		}
 		return 2
 	}
-	if *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || *workerPub == "" || *config == "" ||
-		*sealMasterEnv == "" || *sealRecipient == "" || flags.NArg() != 0 {
+	if *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || *workerTrust == "" || *config == "" || flags.NArg() != 0 {
 		flags.Usage()
 		return 2
 	}
 	opts := connectOpts{
 		base: *base, certFile: *certFile, keyFile: *keyFile, caFile: *caFile,
-		workerPubPath: *workerPub, configPath: *config, replayFile: *replayFile,
-		sealDir: *sealDir, sealMasterEnv: *sealMasterEnv, sealRecipientHex: *sealRecipient,
+		workerTrustPath: *workerTrust, configPath: *config, replayFile: *replayFile,
+		sealDir:  *sealDir,
 		shellDir: *shellDir,
 	}
 	if err := connect(ctx, opts, log); err != nil && !errors.Is(err, context.Canceled) {
@@ -78,14 +72,14 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 }
 
 type connectOpts struct {
-	base, certFile, keyFile, caFile, workerPubPath, configPath, replayFile string
-	sealDir, sealMasterEnv, sealRecipientHex                               string
-	shellDir                                                               string
+	base, certFile, keyFile, caFile, workerTrustPath, configPath, replayFile string
+	sealDir                                                                  string
+	shellDir                                                                 string
 }
 
 func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 	base, certFile, keyFile, caFile := opts.base, opts.certFile, opts.keyFile, opts.caFile
-	workerPubPath, configPath, replayFile := opts.workerPubPath, opts.configPath, opts.replayFile
+	configPath, replayFile := opts.configPath, opts.replayFile
 	registry, err := remoteexec.Load(configPath)
 	if err != nil {
 		return err
@@ -121,11 +115,7 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 	if !roots.AppendCertsFromPEM(pemBytes) {
 		return errors.New("no Center CA certificates")
 	}
-	pub, err := loadWorkerPub(workerPubPath)
-	if err != nil {
-		return err
-	}
-	master, recipient, err := loadSealMaterial(opts)
+	trust, err := loadWorkerTrust(opts.workerTrustPath)
 	if err != nil {
 		return err
 	}
@@ -153,10 +143,11 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 		BaseURL: origin,
 		Replay:  replay,
 		Verify: func(p centertask.Payload, sig []byte) error {
-			if p.TargetID != executorID {
-				return centertask.ErrInvalid
+			if err := trust.verify(executorID, p, sig, time.Now()); err != nil {
+				fmt.Fprintf(log, "job %q from Worker %q rejected: %v\n", p.JobID, p.WorkerID, err)
+				return err
 			}
-			return centertask.Verify(pub, p, sig, time.Now(), nil)
+			return nil
 		},
 		Launch: func(ctx context.Context, offer centerexecutor.Offer) (centertask.Payload, []byte, error) {
 			return loadSignedOffer(ctx, httpClient, httpsOrigin, offer)
@@ -168,7 +159,13 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 			if p.JobID != offer.JobID || p.Permission != offer.ContentRef || p.Purpose != offer.ContentRef {
 				return 0, "", centertask.ErrInvalid
 			}
+			worker := trust[p.WorkerID]
+			master, recipient := worker.master, worker.recipient
 			input, err := openSealedTask(ctx, httpClient, httpsOrigin, offer, p, master, recipient)
+			if errors.Is(err, centersecret.ErrDenied) || errors.Is(err, centersecret.ErrInvalid) || errors.Is(err, centertask.ErrInvalid) {
+				fmt.Fprintf(log, "job %q from Worker %q could not open its sealed input: %v\n", p.JobID, p.WorkerID, err)
+				return 125, "", nil
+			}
 			if err != nil {
 				return 0, "", err
 			}
@@ -209,17 +206,6 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 	}
 	fmt.Fprintln(log, "zeroloop-executor connected")
 	return client.Run(ctx)
-}
-
-func loadSealMaterial(opts connectOpts) ([]byte, [32]byte, error) {
-	master := []byte(os.Getenv(opts.sealMasterEnv))
-	raw, err := hex.DecodeString(opts.sealRecipientHex)
-	if err != nil || len(raw) != 32 || len(master) < 32 {
-		return nil, [32]byte{}, errors.New("seal-master-env (>=32 bytes) and seal-recipient (32-byte hex) required")
-	}
-	var recipient [32]byte
-	copy(recipient[:], raw)
-	return master, recipient, nil
 }
 
 func sealTaskOutput(opts connectOpts, jobID, stdout string, master []byte, recipient [32]byte) (centersecret.Envelope, error) {
@@ -280,26 +266,6 @@ func uploadSealedLogs(ctx context.Context, client *http.Client, httpsOrigin stri
 		return "", errors.New("invalid logs upload response")
 	}
 	return out.LogsRef, nil
-}
-
-func loadWorkerPub(path string) (ed25519.PublicKey, error) {
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	block, _ := pem.Decode(raw)
-	if block == nil {
-		return nil, errors.New("worker public key PEM required")
-	}
-	pub, err := x509.ParsePKIXPublicKey(block.Bytes)
-	if err != nil {
-		return nil, err
-	}
-	ed, ok := pub.(ed25519.PublicKey)
-	if !ok {
-		return nil, errors.New("worker public key must be Ed25519")
-	}
-	return ed, nil
 }
 
 func loadSignedOffer(ctx context.Context, client *http.Client, httpsOrigin string, offer centerexecutor.Offer) (centertask.Payload, []byte, error) {

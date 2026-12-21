@@ -60,7 +60,7 @@ Store 和 Notify 默认只开 Unix socket。显式提供 `-network-config` 才�
 ## 任务来源与执行边界
 
 - Worker 仅从自身受控推理循环的结构化 LLM 工具调用生成任务，从其运行上下文填入用户、Workspace、Agent、轮次；不代签 Center 提交的脚本。用户输入及结果的来源也要独立验证，不能只信 Center 自报身份。独立用户意图验证不依赖由 Center 自行托管且可修改的页面。
-- Center 可提议目标，Worker 签名绑定用途/版本、任务内容、参数、执行权限配置、目标注册身份、稳定任务 ID 和有效期。应用协议定义签名载荷原始字节，不签外层 JSON 包装。Center 只转发。Executor 用独立于 Center 的信任配置验证 Worker，检查目标、范围、时效、授权与重放；签名不授予生产访问权。
+- Center 可提议目标，Worker 签名绑定 Worker ID、用途/版本、任务内容、参数、执行权限配置、目标注册身份、稳定任务 ID 和有效期。应用协议定义签名载荷原始字节，不签外层 JSON 包装。Center 校验签名与提交连接的 Worker 身份，再转发信封。Executor 用本地 Worker 配置独立验签，并检查目标、范围、时效、授权与重放。
 - 获得 `shell` 授权的 Agent 可以提交完整 Bash 脚本。Executor 使用自己的宿主机账号在 `-shell-dir` 指定的目录执行，脚本使用该账号的文件和网络权限。启动验签、授权、取消和结果回报沿用任务协议。
 
 ## 敏感数据与审计

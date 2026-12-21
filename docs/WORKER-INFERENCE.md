@@ -46,9 +46,32 @@
   -state-dir ./worker-state
 ```
 
-`-sign-key`（Ed25519 私钥 PEM）启用 `run_registered_task`，并须同时提供 `-seal-master-env` / `-seal-recipient`：任务名先密封再提交，`content_ref` 为不透明密文引用。`-state-dir` 为必填，Worker 在其中为每个 Agent 写独立 JSON，`-max-active` 默认 32。开发用空目录启动。Executor 用同一 master/recipient 解封内容并上传密封日志。
+`-sign-key`（Ed25519 私钥 PEM）启用 `run_registered_task`，并须同时提供 `-seal-master-env` / `-seal-recipient`：任务名先密封再提交，`content_ref` 为不透明密文引用。`-state-dir` 为必填，Worker 在其中为每个 Agent 写独立 JSON，`-max-active` 默认 32。开发用空目录启动。Worker 从节点证书读取 `worker_id` 并写入任务签名。
 
-5. SPA：**Workspaces** 创建 workspace/agent → 打开 chat 发消息；**Jobs** 只读查看本用户任务。Worker 离线时，已接收消息在 Center 排队。
+5. Executor 使用 `-worker-trust ./workers.json` 配置允许提交任务的 Worker。每个条目对应一个注册的 Worker，公钥路径相对配置文件解析，密封配置与该 Worker 的启动参数匹配。为每个 Worker 提供独立的环境变量和签名密钥即可共享一个 Executor。
+
+```json
+{
+  "workers": [
+    {
+      "worker_id": "worker-a",
+      "sign_public_key": "worker-a.pub.pem",
+      "seal_master_env": "ZEROLOOP_WORKER_A_SEAL_MASTER",
+      "seal_recipient": "<32-byte-hex>"
+    },
+    {
+      "worker_id": "worker-b",
+      "sign_public_key": "worker-b.pub.pem",
+      "seal_master_env": "ZEROLOOP_WORKER_B_SEAL_MASTER",
+      "seal_recipient": "<32-byte-hex>"
+    }
+  ]
+}
+```
+
+Center 根据 Worker 的 mTLS 身份和登记公钥检查任务签名。Executor 使用本地配置独立验签，并按签名中的 `worker_id` 选择任务输入和输出使用的密封配置。签名或密封配置校验失败时，任务以退出码 `125` 结束，连接继续处理后续任务。
+
+6. SPA 上打开 **Workspaces** 创建 Workspace 和 Agent，再进入聊天发消息。**Jobs** 展示本用户的任务。Worker 离线时，已接收消息在 Center 排队。
 
 mTLS 凭据走 CLI（或 Admin 下发的 PEM）；`worker.json` 的 `base_url` / `ca_file` 是**模型**信任，与 Center `-ca` 分开。
 

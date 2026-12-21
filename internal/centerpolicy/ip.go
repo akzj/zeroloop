@@ -20,8 +20,8 @@ type IPPolicy struct {
 }
 
 type IPRule struct {
-	Prefix netip.Prefix
-	Action IPAction
+	Prefix netip.Prefix `json:"prefix"`
+	Action IPAction     `json:"action"`
 }
 
 func (p IPPolicy) Evaluate(addr netip.Addr) IPAction {

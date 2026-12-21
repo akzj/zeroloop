@@ -5,6 +5,7 @@ package centerstoreunix
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"io"
@@ -114,6 +115,45 @@ func Handler(s Store) http.Handler {
 			return workers.LookupWorker(ctx, q.Key)
 		})
 	}
+	if ws, ok := s.(interface {
+		CreateWorkerInvite(context.Context, string, centerstore.WorkerInvitationSpec) error
+		RedeemWorkerInvite(context.Context, string, [32]byte, [32]byte, ed25519.PublicKey) (centerstore.Worker, error)
+		PublishWorkerCertificate(context.Context, string, [32]byte, [32]byte, []byte) ([]byte, error)
+		BindWorkerSignKey(context.Context, string, ed25519.PublicKey) error
+		WorkerSignKey(context.Context, string) (ed25519.PublicKey, error)
+	}); ok {
+		bind(m, "create-worker-invite", func(ctx context.Context, q workerInviteCreate) (struct{}, error) {
+			return struct{}{}, ws.CreateWorkerInvite(ctx, q.Actor, q.Spec)
+		})
+		bind(m, "redeem-worker-invite", func(ctx context.Context, q workerInviteRedeem) (centerstore.Worker, error) {
+			return ws.RedeemWorkerInvite(ctx, q.ID, q.TokenHash, q.KeyHash, q.SignPub)
+		})
+		bindLarge(m, "publish-worker-certificate", func(ctx context.Context, q workerCertPublish) ([]byte, error) {
+			return ws.PublishWorkerCertificate(ctx, q.ID, q.TokenHash, q.KeyHash, q.Certificate)
+		})
+		bind(m, "bind-worker-sign-key", func(ctx context.Context, q workerSignBind) (struct{}, error) {
+			return struct{}{}, ws.BindWorkerSignKey(ctx, q.ID, q.SignPub)
+		})
+		bind(m, "worker-sign-key", func(ctx context.Context, q lookup) ([]byte, error) {
+			return ws.WorkerSignKey(ctx, q.Key)
+		})
+	}
+	if envelopes, ok := s.(centerstore.Envelopes); ok {
+		// Opaque job envelopes: Unix / trusted Center only; never on NetworkHandler.
+		bindLarge(m, "put-envelope", func(ctx context.Context, q envelopePut) (struct{}, error) {
+			return struct{}{}, envelopes.PutEnvelope(ctx, q.JobID, q.Raw)
+		})
+		bindLarge(m, "get-envelope", func(ctx context.Context, q lookup) ([]byte, error) {
+			return envelopes.GetEnvelope(ctx, q.Key)
+		})
+	}
+	if list, ok := s.(interface {
+		ListJobsForUser(context.Context, centerpolicy.Subject) ([]centerstore.Job, error)
+	}); ok {
+		bind(m, "list-jobs-for-user", func(ctx context.Context, q jobsForUser) ([]centerstore.Job, error) {
+			return list.ListJobsForUser(ctx, q.User)
+		})
+	}
 	return m
 }
 
@@ -145,7 +185,7 @@ type chatWorkspaceCreate struct {
 	ID    string
 }
 type chatAgentCreate struct {
-	Owner                  centerpolicy.Subject
+	Owner                      centerpolicy.Subject
 	WorkspaceID, AgentID, Name string
 }
 type chatAgentList struct {
@@ -157,7 +197,7 @@ type chatAppend struct {
 	Message centerstore.ChatMessage
 }
 type chatMessageList struct {
-	Owner                  centerpolicy.Subject
+	Owner                centerpolicy.Subject
 	WorkspaceID, AgentID string
 	Limit                int
 }
@@ -165,6 +205,35 @@ type chatMessageList struct {
 type workerRegister struct {
 	ID      string
 	KeyHash [32]byte
+}
+type workerInviteCreate struct {
+	Actor string
+	Spec  centerstore.WorkerInvitationSpec
+}
+type workerInviteRedeem struct {
+	ID        string
+	TokenHash [32]byte
+	KeyHash   [32]byte
+	SignPub   ed25519.PublicKey
+}
+type workerCertPublish struct {
+	ID          string
+	TokenHash   [32]byte
+	KeyHash     [32]byte
+	Certificate []byte
+}
+type workerSignBind struct {
+	ID      string
+	SignPub ed25519.PublicKey
+}
+
+type envelopePut struct {
+	JobID string
+	Raw   []byte
+}
+
+type jobsForUser struct {
+	User centerpolicy.Subject
 }
 
 type callerKey struct{}

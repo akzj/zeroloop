@@ -132,6 +132,10 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		ExecutorCA: caPath, ExecutorDomain: "edge.fixture",
 		EnrollmentCA: caPath, EnrollmentCAKey: caKeyPath,
 		WebOrigin: "https://" + ports[0], OIDCIssuer: idp.URL, OIDCClientID: "fixture", OIDCSecretEnv: "ZEROLOOP_TEST_OIDC_SECRET",
+		Admins: []struct {
+			Issuer string `json:"issuer"`
+			ID     string `json:"id"`
+		}{{Issuer: idp.URL, ID: "user-a"}},
 	}
 	t.Setenv(cfg.OIDCSecretEnv, "fixture-only")
 	hostDone := make(chan error, 1)
@@ -259,14 +263,17 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	}
 
 	doJSON(client, http.MethodPost, cfg.WebOrigin+"/v1/admin/workers", `{"id":"worker-b"}`, http.StatusUnauthorized)
+	doJSON(otherClient, http.MethodPost, cfg.WebOrigin+"/v1/admin/workers", `{"id":"worker-b"}`, http.StatusForbidden)
 	issued := doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/admin/workers", `{"id":"worker-b"}`, http.StatusOK)
 	var workerCreds struct {
 		ID             string `json:"id"`
 		CertificatePEM string `json:"certificate_pem"`
 		KeyPEM         string `json:"key_pem"`
+		SignKeyPEM     string `json:"sign_key_pem"`
 	}
 	if json.Unmarshal(issued, &workerCreds) != nil || workerCreds.ID != "worker-b" ||
-		!strings.Contains(workerCreds.CertificatePEM, "CERTIFICATE") || !strings.Contains(workerCreds.KeyPEM, "PRIVATE KEY") {
+		!strings.Contains(workerCreds.CertificatePEM, "CERTIFICATE") || !strings.Contains(workerCreds.KeyPEM, "PRIVATE KEY") ||
+		!strings.Contains(workerCreds.SignKeyPEM, "PRIVATE KEY") {
 		t.Fatalf("admin worker issue: %s", issued)
 	}
 	doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/admin/workers", `{"id":"worker-b"}`, http.StatusConflict)

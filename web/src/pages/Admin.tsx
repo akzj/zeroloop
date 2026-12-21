@@ -1,23 +1,100 @@
 import { useState, type FormEvent } from 'react'
-import { createWorker, type WorkerCredentials } from '../api'
+import {
+  createExecutorInvite,
+  createWorker,
+  createWorkerInvite,
+  replacePolicy,
+  type InviteCredentials,
+  type WorkerCredentials,
+} from '../api'
 import styles from './Page.module.css'
 import chatStyles from './Chat.module.css'
 
+function isForbidden(err: unknown): boolean {
+  return err instanceof Error && (err.message === 'forbidden' || err.message.includes('403'))
+}
+
 export function Admin() {
-  const [id, setId] = useState('worker-a')
   const [error, setError] = useState<string | null>(null)
-  const [creds, setCreds] = useState<WorkerCredentials | null>(null)
   const [busy, setBusy] = useState(false)
 
-  async function onCreate(e: FormEvent) {
+  const [workerId, setWorkerId] = useState('worker-a')
+  const [creds, setCreds] = useState<WorkerCredentials | null>(null)
+
+  const [execId, setExecId] = useState('executor-a')
+  const [execName, setExecName] = useState('local')
+  const [execInvite, setExecInvite] = useState<InviteCredentials | null>(null)
+
+  const [inviteWorkerId, setInviteWorkerId] = useState('worker-b')
+  const [workerInvite, setWorkerInvite] = useState<InviteCredentials | null>(null)
+
+  const [policyJSON, setPolicyJSON] = useState('{"previous":0,"grants":[]}')
+  const [policyRev, setPolicyRev] = useState<number | null>(null)
+
+  function capture(err: unknown, fallback: string) {
+    if (isForbidden(err)) {
+      setError('Admin access required (403). Your account is not in the Center admins list.')
+      return
+    }
+    setError(err instanceof Error ? err.message : fallback)
+  }
+
+  async function onCreateWorker(e: FormEvent) {
     e.preventDefault()
     setBusy(true)
     setError(null)
     setCreds(null)
     try {
-      setCreds(await createWorker(id.trim()))
+      setCreds(await createWorker(workerId.trim()))
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'create failed')
+      capture(err, 'create failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function onExecutorInvite(e: FormEvent) {
+    e.preventDefault()
+    setBusy(true)
+    setError(null)
+    setExecInvite(null)
+    try {
+      setExecInvite(await createExecutorInvite(execId.trim(), execName.trim(), 300))
+    } catch (err: unknown) {
+      capture(err, 'invite failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function onWorkerInvite(e: FormEvent) {
+    e.preventDefault()
+    setBusy(true)
+    setError(null)
+    setWorkerInvite(null)
+    try {
+      setWorkerInvite(await createWorkerInvite(inviteWorkerId.trim(), 300))
+    } catch (err: unknown) {
+      capture(err, 'invite failed')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function onReplacePolicy(e: FormEvent) {
+    e.preventDefault()
+    setBusy(true)
+    setError(null)
+    setPolicyRev(null)
+    try {
+      const parsed = JSON.parse(policyJSON) as { previous?: number; grants?: unknown[] }
+      if (typeof parsed.previous !== 'number' || !Array.isArray(parsed.grants)) {
+        throw new Error('policy JSON needs previous (number) and grants (array)')
+      }
+      const res = await replacePolicy(parsed.previous, parsed.grants)
+      setPolicyRev(res.revision)
+    } catch (err: unknown) {
+      capture(err, 'policy failed')
     } finally {
       setBusy(false)
     }
@@ -27,18 +104,18 @@ export function Admin() {
     <section className={styles.page}>
       <h1 className={styles.title}>Admin</h1>
       <p className={styles.lead}>
-        Provision a Worker leaf for the Center Worker listener. Save the PEMs once; they are not stored
-        again. Enrollment CA must match the Worker listener trust (typical local config uses one CA).
+        Operator controls for Executor/Worker enrollment and policy. Requires a Center admin subject.
       </p>
       {error ? <p className={chatStyles.error}>{error}</p> : null}
 
-      <form className={chatStyles.form} onSubmit={(e) => void onCreate(e)}>
+      <h2 className={chatStyles.cardTitle}>Issue worker (dev)</h2>
+      <form className={chatStyles.form} onSubmit={(e) => void onCreateWorker(e)}>
         <label className={chatStyles.label}>
           Worker id
           <input
             className={chatStyles.input}
-            value={id}
-            onChange={(e) => setId(e.target.value)}
+            value={workerId}
+            onChange={(e) => setWorkerId(e.target.value)}
             required
             pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,127}"
             disabled={busy}
@@ -48,27 +125,99 @@ export function Admin() {
           Issue worker
         </button>
       </form>
-
       {creds ? (
         <div className={chatStyles.card}>
           <div className={chatStyles.cardTitle}>{creds.id}</div>
           <p className={styles.lead}>
-            Write these to files and run:{' '}
-            <code>
-              zeroloop-worker -url https://CENTER_WORKER -cert worker.pem -key worker-key.pem -ca
-              center-ca.pem -config worker.json
-            </code>
+            Write PEMs once and run with optional <code>-sign-key</code> / <code>-state-dir</code>.
           </p>
           <label className={chatStyles.label}>
             certificate_pem
-            <textarea className={chatStyles.input} rows={8} readOnly value={creds.certificate_pem} />
+            <textarea className={chatStyles.input} rows={6} readOnly value={creds.certificate_pem} />
           </label>
           <label className={chatStyles.label}>
             key_pem
-            <textarea className={chatStyles.input} rows={8} readOnly value={creds.key_pem} />
+            <textarea className={chatStyles.input} rows={6} readOnly value={creds.key_pem} />
+          </label>
+          <label className={chatStyles.label}>
+            sign_key_pem
+            <textarea className={chatStyles.input} rows={6} readOnly value={creds.sign_key_pem} />
           </label>
         </div>
       ) : null}
+
+      <h2 className={chatStyles.cardTitle}>Executor invite</h2>
+      <form className={chatStyles.form} onSubmit={(e) => void onExecutorInvite(e)}>
+        <label className={chatStyles.label}>
+          Executor id
+          <input className={chatStyles.input} value={execId} onChange={(e) => setExecId(e.target.value)} required disabled={busy} />
+        </label>
+        <label className={chatStyles.label}>
+          Name
+          <input className={chatStyles.input} value={execName} onChange={(e) => setExecName(e.target.value)} required disabled={busy} />
+        </label>
+        <button className={chatStyles.button} type="submit" disabled={busy}>
+          Create invite
+        </button>
+      </form>
+      {execInvite ? (
+        <div className={chatStyles.card}>
+          <p className={styles.lead}>
+            ID: <code>{execInvite.ID}</code>
+          </p>
+          <label className={chatStyles.label}>
+            Token
+            <textarea className={chatStyles.input} rows={2} readOnly value={execInvite.Token} />
+          </label>
+        </div>
+      ) : null}
+
+      <h2 className={chatStyles.cardTitle}>Worker invite</h2>
+      <form className={chatStyles.form} onSubmit={(e) => void onWorkerInvite(e)}>
+        <label className={chatStyles.label}>
+          Worker id
+          <input
+            className={chatStyles.input}
+            value={inviteWorkerId}
+            onChange={(e) => setInviteWorkerId(e.target.value)}
+            required
+            pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,127}"
+            disabled={busy}
+          />
+        </label>
+        <button className={chatStyles.button} type="submit" disabled={busy}>
+          Create invite
+        </button>
+      </form>
+      {workerInvite ? (
+        <div className={chatStyles.card}>
+          <p className={styles.lead}>
+            ID: <code>{workerInvite.ID}</code>
+          </p>
+          <label className={chatStyles.label}>
+            Token
+            <textarea className={chatStyles.input} rows={2} readOnly value={workerInvite.Token} />
+          </label>
+        </div>
+      ) : null}
+
+      <h2 className={chatStyles.cardTitle}>Replace policy</h2>
+      <form className={chatStyles.form} onSubmit={(e) => void onReplacePolicy(e)}>
+        <label className={chatStyles.label}>
+          Policy JSON
+          <textarea
+            className={chatStyles.input}
+            rows={8}
+            value={policyJSON}
+            onChange={(e) => setPolicyJSON(e.target.value)}
+            disabled={busy}
+          />
+        </label>
+        <button className={chatStyles.button} type="submit" disabled={busy}>
+          Replace policy
+        </button>
+      </form>
+      {policyRev != null ? <p className={styles.lead}>Revision {policyRev}</p> : null}
     </section>
   )
 }

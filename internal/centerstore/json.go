@@ -23,19 +23,22 @@ var (
 )
 
 type snapshot struct {
-	Version     int                      `json:"version"`
-	Executors   map[string]Executor      `json:"executors"`
-	Audit       []AuditEvent             `json:"audit"`
-	Sessions    map[string]Session       `json:"sessions,omitempty"`
-	Jobs        map[string]Job           `json:"jobs,omitempty"`
-	Invitations map[string]Invitation    `json:"invitations,omitempty"`
-	NodeKeys    map[string][32]byte      `json:"node_keys,omitempty"`
-	Policy      Policy                   `json:"policy,omitzero"`
-	Workspaces  map[string]Workspace     `json:"workspaces,omitempty"`
-	Agents      map[string]Agent         `json:"agents,omitempty"`
-	Messages    map[string][]ChatMessage `json:"messages,omitempty"`
-	Workers     map[string]Worker        `json:"workers,omitempty"`
-	WorkerKeys  map[string][32]byte      `json:"worker_keys,omitempty"`
+	Version     int                        `json:"version"`
+	Executors   map[string]Executor        `json:"executors"`
+	Audit       []AuditEvent               `json:"audit"`
+	Sessions    map[string]Session         `json:"sessions,omitempty"`
+	Jobs        map[string]Job             `json:"jobs,omitempty"`
+	Invitations map[string]Invitation      `json:"invitations,omitempty"`
+	NodeKeys    map[string][32]byte        `json:"node_keys,omitempty"`
+	Policy      Policy                     `json:"policy,omitzero"`
+	Workspaces  map[string]Workspace       `json:"workspaces,omitempty"`
+	Agents      map[string]Agent           `json:"agents,omitempty"`
+	Messages    map[string][]ChatMessage   `json:"messages,omitempty"`
+	Workers        map[string]Worker          `json:"workers,omitempty"`
+	WorkerKeys     map[string][32]byte        `json:"worker_keys,omitempty"`
+	WorkerSignKeys map[string][]byte          `json:"worker_sign_keys,omitempty"`
+	WorkerInvites  map[string]WorkerInvitation `json:"worker_invites,omitempty"`
+	Envelopes      map[string]json.RawMessage `json:"envelopes,omitempty"`
 }
 
 // JSON is a development Registry with exactly one owning instance per file.
@@ -121,7 +124,7 @@ func (s snapshot) valid() bool {
 		}
 		replayed[event.ExecutorID] = node
 	}
-	return maps.Equal(s.Executors, replayed) && s.validDispatch() && s.validEnrollment() && s.Policy.valid() && s.validChat() && s.validWorkers()
+	return maps.Equal(s.Executors, replayed) && s.validDispatch() && s.validEnrollment() && s.Policy.valid() && s.validChat() && s.validWorkers() && s.validEnvelopes()
 }
 
 func (j *JSON) check(ctx context.Context) error {

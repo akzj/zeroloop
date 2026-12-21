@@ -74,10 +74,9 @@ func TestJobsSubmitSignedAndFinishWithoutChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	sched := centerschedule.Scheduler{CenterID: "center-a", Store: s, Authority: s}
-	stash := newEnvelopeStash()
 
 	workerMux := http.NewServeMux()
-	mountWorkerJobs(workerMux, workerAuth, sched, stash)
+	mountWorkerJobs(workerMux, workerAuth, sched, s)
 	workerSrv := httptest.NewUnstartedServer(workerMux)
 	workerSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	workerSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: workerRoots}
@@ -85,7 +84,7 @@ func TestJobsSubmitSignedAndFinishWithoutChat(t *testing.T) {
 	defer workerSrv.Close()
 
 	execMux := http.NewServeMux()
-	mountExecutorJobs(execMux, execAuth, s, stash)
+	mountExecutorJobs(execMux, execAuth, s, s)
 	execMux.Handle("/", centerexecutor.Handler{Identity: execAuth, Scheduler: sched, ReconcileInterval: 10 * time.Millisecond})
 	execSrv := httptest.NewUnstartedServer(execMux)
 	execSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
@@ -194,10 +193,9 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 		t.Fatal(err)
 	}
 	sched := centerschedule.Scheduler{CenterID: "center-a", Store: s, Authority: s}
-	stash := newEnvelopeStash()
 
 	workerMux := http.NewServeMux()
-	mountWorkerJobs(workerMux, workerAuth, sched, stash)
+	mountWorkerJobs(workerMux, workerAuth, sched, s)
 	workerSrv := httptest.NewUnstartedServer(workerMux)
 	workerSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	workerSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: workerRoots}
@@ -205,7 +203,7 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 	defer workerSrv.Close()
 
 	execMux := http.NewServeMux()
-	mountExecutorJobs(execMux, execAuth, s, stash)
+	mountExecutorJobs(execMux, execAuth, s, s)
 	execSrv := httptest.NewUnstartedServer(execMux)
 	execSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	execSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: execRoots}
@@ -240,7 +238,13 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	stash.Put(centertask.NewEnvelope(payload, sig))
+	raw, err := centertask.MarshalEnvelope(centertask.NewEnvelope(payload, sig))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutEnvelope(ctx, "job-seed", raw); err != nil {
+		t.Fatal(err)
+	}
 
 	otherTr := execSrv.Client().Transport.(*http.Transport).Clone()
 	otherTr.TLSClientConfig.Certificates = []tls.Certificate{otherCert}
@@ -295,9 +299,8 @@ func TestJobsRejectTamperedEnvelope(t *testing.T) {
 		t.Fatal(err)
 	}
 	sched := centerschedule.Scheduler{CenterID: "center-a", Store: s, Authority: s}
-	stash := newEnvelopeStash()
 	mux := http.NewServeMux()
-	mountWorkerJobs(mux, workerAuth, sched, stash)
+	mountWorkerJobs(mux, workerAuth, sched, s)
 	srv := httptest.NewUnstartedServer(mux)
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: workerRoots}

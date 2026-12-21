@@ -1,11 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
-	"sync"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
@@ -14,27 +14,9 @@ import (
 	"github.com/akzj/zeroloop/internal/centertask"
 )
 
-// envelopeStash holds Worker-signed opaque job envelopes until Executor launch.
-type envelopeStash struct {
-	mu   sync.Mutex
-	byID map[string]centertask.Envelope
-}
-
-func newEnvelopeStash() *envelopeStash {
-	return &envelopeStash{byID: map[string]centertask.Envelope{}}
-}
-
-func (s *envelopeStash) Put(e centertask.Envelope) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.byID[e.JobID] = e
-}
-
-func (s *envelopeStash) Get(jobID string) (centertask.Envelope, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	e, ok := s.byID[jobID]
-	return e, ok
+type envelopeStore interface {
+	PutEnvelope(ctx context.Context, jobID string, raw []byte) error
+	GetEnvelope(ctx context.Context, jobID string) ([]byte, error)
 }
 
 type jobSubmitBody struct {
@@ -45,7 +27,7 @@ type jobSubmitBody struct {
 	Envelope      centertask.Envelope  `json:"envelope"`
 }
 
-func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedule.Scheduler, stash *envelopeStash) http.Handler {
+func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedule.Scheduler, envelopes envelopeStore) http.Handler {
 	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 		out.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -90,13 +72,21 @@ func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedu
 			}
 			return
 		}
-		stash.Put(env)
+		raw, err := centertask.MarshalEnvelope(env)
+		if err != nil {
+			http.Error(out, "job unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		if err := envelopes.PutEnvelope(r.Context(), job.Spec.ID, raw); err != nil {
+			http.Error(out, "job unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		out.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(out).Encode(map[string]string{"id": job.Spec.ID, "state": string(job.State)})
 	})
 }
 
-func jobSignedHandler(identity *centeridentity.Authenticator, st centerstore.Dispatch, stash *envelopeStash) http.Handler {
+func jobSignedHandler(identity *centeridentity.Authenticator, st centerstore.Dispatch, envelopes envelopeStore) http.Handler {
 	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 		out.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -126,13 +116,12 @@ func jobSignedHandler(identity *centeridentity.Authenticator, st centerstore.Dis
 			http.Error(out, "forbidden", http.StatusForbidden)
 			return
 		}
-		env, ok := stash.Get(id)
-		if !ok {
-			http.NotFound(out, r)
-			return
-		}
-		raw, err := centertask.MarshalEnvelope(env)
+		raw, err := envelopes.GetEnvelope(r.Context(), id)
 		if err != nil {
+			if errors.Is(err, centerstore.ErrNotFound) {
+				http.NotFound(out, r)
+				return
+			}
 			http.Error(out, "unavailable", http.StatusServiceUnavailable)
 			return
 		}
@@ -168,11 +157,11 @@ func jobStatusHandler(identity *centeridentity.Authenticator, st centerstore.Dis
 	})
 }
 
-func mountWorkerJobs(m *http.ServeMux, identity *centeridentity.Authenticator, sched centerschedule.Scheduler, stash *envelopeStash) {
-	m.Handle("POST /v1/jobs", jobSubmitHandler(identity, sched, stash))
+func mountWorkerJobs(m *http.ServeMux, identity *centeridentity.Authenticator, sched centerschedule.Scheduler, envelopes envelopeStore) {
+	m.Handle("POST /v1/jobs", jobSubmitHandler(identity, sched, envelopes))
 	m.Handle("GET /v1/jobs/{id}", jobStatusHandler(identity, sched.Store))
 }
 
-func mountExecutorJobs(m *http.ServeMux, identity *centeridentity.Authenticator, st centerstore.Dispatch, stash *envelopeStash) {
-	m.Handle("GET /v1/jobs/{id}/signed", jobSignedHandler(identity, st, stash))
+func mountExecutorJobs(m *http.ServeMux, identity *centeridentity.Authenticator, st centerstore.Dispatch, envelopes envelopeStore) {
+	m.Handle("GET /v1/jobs/{id}/signed", jobSignedHandler(identity, st, envelopes))
 }

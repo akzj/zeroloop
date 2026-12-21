@@ -130,13 +130,21 @@ func (s snapshot) validWorkers() bool {
 		if _, exists := s.Executors[id]; exists {
 			return false
 		}
+		if sign, ok := s.WorkerSignKeys[id]; ok && len(sign) != 32 {
+			return false
+		}
 	}
 	for id := range s.WorkerKeys {
 		if _, ok := s.Workers[id]; !ok {
 			return false
 		}
 	}
-	return true
+	for id := range s.WorkerSignKeys {
+		if _, ok := s.Workers[id]; !ok {
+			return false
+		}
+	}
+	return s.validWorkerInvites()
 }
 
 // Binding admits Executor via enrollment NodeKeys, or Worker via WorkerKeys.

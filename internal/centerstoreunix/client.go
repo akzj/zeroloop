@@ -3,6 +3,7 @@ package centerstoreunix
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -205,4 +206,40 @@ func (c *Client) RevokeWorker(ctx context.Context, id string) (centerstore.Worke
 
 func (c *Client) LookupWorker(ctx context.Context, id string) (centerstore.Worker, error) {
 	return call[centerstore.Worker](ctx, c, "lookup-worker", lookup{id})
+}
+
+func (c *Client) CreateWorkerInvite(ctx context.Context, actor string, spec centerstore.WorkerInvitationSpec) error {
+	_, err := call[struct{}](ctx, c, "create-worker-invite", workerInviteCreate{Actor: actor, Spec: spec})
+	return err
+}
+
+func (c *Client) RedeemWorkerInvite(ctx context.Context, id string, tokenHash, keyHash [32]byte, signPub ed25519.PublicKey) (centerstore.Worker, error) {
+	return call[centerstore.Worker](ctx, c, "redeem-worker-invite", workerInviteRedeem{ID: id, TokenHash: tokenHash, KeyHash: keyHash, SignPub: signPub})
+}
+
+func (c *Client) PublishWorkerCertificate(ctx context.Context, id string, tokenHash, keyHash [32]byte, cert []byte) ([]byte, error) {
+	return call[[]byte](ctx, c, "publish-worker-certificate", workerCertPublish{ID: id, TokenHash: tokenHash, KeyHash: keyHash, Certificate: cert})
+}
+
+func (c *Client) BindWorkerSignKey(ctx context.Context, id string, signPub ed25519.PublicKey) error {
+	_, err := call[struct{}](ctx, c, "bind-worker-sign-key", workerSignBind{ID: id, SignPub: signPub})
+	return err
+}
+
+func (c *Client) WorkerSignKey(ctx context.Context, id string) (ed25519.PublicKey, error) {
+	raw, err := call[[]byte](ctx, c, "worker-sign-key", lookup{id})
+	return ed25519.PublicKey(raw), err
+}
+
+func (c *Client) PutEnvelope(ctx context.Context, jobID string, raw []byte) error {
+	_, err := call[struct{}](ctx, c, "put-envelope", envelopePut{JobID: jobID, Raw: raw})
+	return err
+}
+
+func (c *Client) GetEnvelope(ctx context.Context, jobID string) ([]byte, error) {
+	return call[[]byte](ctx, c, "get-envelope", lookup{jobID})
+}
+
+func (c *Client) ListJobsForUser(ctx context.Context, user centerpolicy.Subject) ([]centerstore.Job, error) {
+	return call[[]centerstore.Job](ctx, c, "list-jobs-for-user", jobsForUser{User: user})
 }

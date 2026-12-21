@@ -15,6 +15,9 @@ import (
 // login or runtime Executor listener.
 const RedemptionPath = "/v1/executor/enrollment/redeem"
 
+// WorkerRedemptionPath is the Worker invite redeem route on the enrollment listener.
+const WorkerRedemptionPath = "/v1/worker/enrollment/redeem"
+
 // Allow the JSON/base64 representation of the 4096-byte CSR plus credentials.
 const maxRedemptionBody = 8 << 10
 
@@ -24,18 +27,26 @@ type redemptionRequest struct {
 	CSR          []byte `json:"csr_der"`
 }
 
+type workerRedemptionRequest struct {
+	InvitationID   string `json:"invitation_id"`
+	Token          string `json:"token"`
+	CSR            []byte `json:"csr_der"`
+	SignPublicKey  []byte `json:"sign_public_key"` // raw ed25519 public key (32 bytes)
+}
+
 type redemptionResponse struct {
 	Certificate []byte `json:"certificate_der"`
 }
 
-// RedemptionHandler exposes only invitation redemption, not administration or
-// a direct signing API. The HTTP server must terminate TLS itself and enforce
-// read/write deadlines. This adapter installs no listener or logging middleware.
+// RedemptionHandler exposes Executor and Worker invitation redemption only.
 func (i Issuer) RedemptionHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if r.URL.EscapedPath() != RedemptionPath {
+		path := r.URL.EscapedPath()
+		switch path {
+		case RedemptionPath, WorkerRedemptionPath:
+		default:
 			http.NotFound(w, r)
 			return
 		}
@@ -61,30 +72,31 @@ func (i Issuer) RedemptionHandler() http.Handler {
 		defer body.Close()
 		dec := json.NewDecoder(body)
 		dec.DisallowUnknownFields()
-		var req redemptionRequest
-		err = dec.Decode(&req)
-		if err == nil {
-			switch tail := dec.Decode(new(any)); tail {
-			case nil:
-				err = errors.New("trailing JSON")
-			case io.EOF:
-			default:
-				err = tail
+		var cert []byte
+		if path == WorkerRedemptionPath {
+			var req workerRedemptionRequest
+			err = dec.Decode(&req)
+			if err == nil {
+				err = requireEOF(dec)
 			}
-		}
-		if err != nil {
-			var tooLarge *http.MaxBytesError
-			if errors.As(err, &tooLarge) {
-				http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
+			if err != nil {
+				writeRedemptionDecodeError(w, err)
 				return
 			}
-			http.Error(w, "invalid enrollment request", http.StatusBadRequest)
-			return
+			cert, err = i.IssueWorker(r.Context(), Credentials{ID: req.InvitationID, Token: req.Token}, req.CSR, req.SignPublicKey)
+		} else {
+			var req redemptionRequest
+			err = dec.Decode(&req)
+			if err == nil {
+				err = requireEOF(dec)
+			}
+			if err != nil {
+				writeRedemptionDecodeError(w, err)
+				return
+			}
+			cert, err = i.Issue(r.Context(), Credentials{ID: req.InvitationID, Token: req.Token}, req.CSR)
 		}
-		cert, err := i.Issue(r.Context(), Credentials{ID: req.InvitationID, Token: req.Token}, req.CSR)
 		if err != nil {
-			// Do not disclose whether an invitation exists, which key owns it,
-			// or what the signer/Store reported.
 			switch {
 			case errors.Is(err, centerstore.ErrInvalid), errors.Is(err, centerstore.ErrNotFound),
 				errors.Is(err, centerstore.ErrFenced), errors.Is(err, centerstore.ErrConflict),
@@ -98,4 +110,24 @@ func (i Issuer) RedemptionHandler() http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(redemptionResponse{Certificate: cert})
 	})
+}
+
+func requireEOF(dec *json.Decoder) error {
+	switch err := dec.Decode(new(any)); err {
+	case nil:
+		return errors.New("trailing JSON")
+	case io.EOF:
+		return nil
+	default:
+		return err
+	}
+}
+
+func writeRedemptionDecodeError(w http.ResponseWriter, err error) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	http.Error(w, "invalid enrollment request", http.StatusBadRequest)
 }

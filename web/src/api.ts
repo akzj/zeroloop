@@ -103,6 +103,74 @@ export type WorkerCredentials = {
   id: string
   certificate_pem: string
   key_pem: string
+  sign_key_pem: string
+}
+
+export type InviteCredentials = {
+  ID: string
+  Token: string
+}
+
+export type Job = {
+  spec: {
+    id: string
+    executor_id: string
+    content_ref: string
+    authorization: {
+      User: Session
+      WorkspaceID: string
+      AgentID: string
+      ExecutorID: string
+      Operation: string
+    }
+  }
+  state: string
+  dispatch_id?: string
+  result: {
+    exit_code: number
+    logs_ref?: string
+  }
+  deadline?: string
+}
+
+export function listJobs(): Promise<Job[]> {
+  return api('/v1/jobs')
+}
+
+export function getJob(id: string): Promise<Job> {
+  return api(`/v1/jobs/${encodeURIComponent(id)}`)
+}
+
+export function createExecutorInvite(
+  executorId: string,
+  name: string,
+  expiresInSeconds: number,
+): Promise<InviteCredentials> {
+  return api('/v1/admin/executor/invites', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      executor_id: executorId,
+      name,
+      expires_in_seconds: expiresInSeconds,
+    }),
+  })
+}
+
+export function replacePolicy(previous: number, grants: unknown[]): Promise<{ revision: number }> {
+  return api('/v1/admin/policy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ previous, grants }),
+  })
+}
+
+export function createWorkerInvite(workerId: string, expiresInSeconds: number): Promise<InviteCredentials> {
+  return api('/v1/admin/worker/invites', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ worker_id: workerId, expires_in_seconds: expiresInSeconds }),
+  })
 }
 
 export function createWorker(id: string): Promise<WorkerCredentials> {

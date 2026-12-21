@@ -7,6 +7,8 @@ import (
 	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"flag"
@@ -15,11 +17,13 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerexecutor"
+	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centertask"
 	"github.com/akzj/zeroloop/internal/remoteexec"
 )
@@ -34,7 +38,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	flags := flag.NewFlagSet("zeroloop-executor", flag.ContinueOnError)
 	flags.SetOutput(log)
 	flags.Usage = func() {
-		fmt.Fprintln(log, "usage: zeroloop-executor -url URL -cert FILE -key FILE -ca FILE -worker-pub FILE -config FILE")
+		fmt.Fprintln(log, "usage: zeroloop-executor -url URL -cert FILE -key FILE -ca FILE -worker-pub FILE -config FILE [-replay-file FILE] [-seal-dir DIR -seal-master-env NAME -seal-recipient HEX]")
 	}
 	base := flags.String("url", "", "Center Executor HTTPS origin")
 	certFile := flags.String("cert", "", "Executor client certificate PEM")
@@ -42,6 +46,10 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	caFile := flags.String("ca", "", "Center server CA PEM")
 	workerPub := flags.String("worker-pub", "", "trusted Worker Ed25519 public key PEM")
 	config := flags.String("config", "", "operator-managed task registry")
+	replayFile := flags.String("replay-file", "", "optional durable replay guard path (default: in-memory)")
+	sealDir := flags.String("seal-dir", "", "optional directory for sealed task stdout")
+	sealMasterEnv := flags.String("seal-master-env", "", "env var holding seal master secret (>=32 bytes)")
+	sealRecipient := flags.String("seal-recipient", "", "32-byte recipient public key as hex")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -52,14 +60,26 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		flags.Usage()
 		return 2
 	}
-	if err := connect(ctx, *base, *certFile, *keyFile, *caFile, *workerPub, *config, log); err != nil && !errors.Is(err, context.Canceled) {
+	opts := connectOpts{
+		base: *base, certFile: *certFile, keyFile: *keyFile, caFile: *caFile,
+		workerPubPath: *workerPub, configPath: *config, replayFile: *replayFile,
+		sealDir: *sealDir, sealMasterEnv: *sealMasterEnv, sealRecipientHex: *sealRecipient,
+	}
+	if err := connect(ctx, opts, log); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(log, err)
 		return 1
 	}
 	return 0
 }
 
-func connect(ctx context.Context, base, certFile, keyFile, caFile, workerPubPath, configPath string, log io.Writer) error {
+type connectOpts struct {
+	base, certFile, keyFile, caFile, workerPubPath, configPath, replayFile string
+	sealDir, sealMasterEnv, sealRecipientHex                               string
+}
+
+func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
+	base, certFile, keyFile, caFile := opts.base, opts.certFile, opts.keyFile, opts.caFile
+	workerPubPath, configPath, replayFile := opts.workerPubPath, opts.configPath, opts.replayFile
 	registry, err := remoteexec.Load(configPath)
 	if err != nil {
 		return err
@@ -92,9 +112,17 @@ func connect(ctx context.Context, base, certFile, keyFile, caFile, workerPubPath
 	default:
 		return errors.New("Center Executor origin must be HTTPS or WSS")
 	}
+	var replay centertask.ReplayGuard
+	if replayFile != "" {
+		replay, err = centertask.OpenFileReplay(replayFile)
+		if err != nil {
+			return err
+		}
+	}
 	client := &centerexecutor.Client{
 		HTTP:    httpClient,
 		BaseURL: origin,
+		Replay:  replay,
 		Verify: func(p centertask.Payload, sig []byte) error {
 			return centertask.Verify(pub, p, sig, time.Now(), nil)
 		},
@@ -116,11 +144,55 @@ func connect(ctx context.Context, base, certFile, keyFile, caFile, workerPubPath
 			if res.ExitCode != nil {
 				code = *res.ExitCode
 			}
-			return code, "local-logs", nil
+			logsRef := "local-logs"
+			if opts.sealDir != "" {
+				ref, err := sealTaskOutput(opts, offer.JobID, res.Stdout)
+				if err != nil {
+					return 1, "", err
+				}
+				logsRef = ref
+			}
+			return code, logsRef, nil
 		},
 	}
 	fmt.Fprintln(log, "zeroloop-executor connected")
 	return client.Run(ctx)
+}
+
+func sealTaskOutput(opts connectOpts, jobID, stdout string) (string, error) {
+	if jobID == "" || opts.sealDir == "" || opts.sealMasterEnv == "" || opts.sealRecipientHex == "" {
+		return "", errors.New("seal-dir, seal-master-env and seal-recipient required together")
+	}
+	master := []byte(os.Getenv(opts.sealMasterEnv))
+	raw, err := hex.DecodeString(opts.sealRecipientHex)
+	if err != nil || len(raw) != 32 {
+		return "", errors.New("seal-recipient must be 32-byte hex")
+	}
+	var recipient [32]byte
+	copy(recipient[:], raw)
+	plain := []byte(stdout)
+	if len(plain) == 0 {
+		plain = []byte("(empty)")
+	}
+	env, err := centersecret.Seal(master, recipient, plain)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(opts.sealDir, 0o700); err != nil {
+		return "", err
+	}
+	path := filepath.Join(opts.sealDir, jobID+".sealed.json")
+	rawJSON, err := json.Marshal(env)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(path, rawJSON, 0o600); err != nil {
+		return "", err
+	}
+	if strings.Contains(string(rawJSON), stdout) && stdout != "" {
+		return "", errors.New("plaintext leaked into sealed blob")
+	}
+	return jobID, nil
 }
 
 func loadWorkerPub(path string) (ed25519.PublicKey, error) {

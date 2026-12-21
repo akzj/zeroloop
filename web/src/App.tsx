@@ -5,6 +5,7 @@ import { AppShell } from './layout/AppShell'
 import { Admin } from './pages/Admin'
 import { Chat } from './pages/Chat'
 import { Home } from './pages/Home'
+import { Jobs } from './pages/Jobs'
 import { Workspaces } from './pages/Workspaces'
 import styles from './App.module.css'
 
@@ -49,6 +50,7 @@ export default function App() {
         <Route index element={<Home session={session} />} />
         <Route path="workspaces" element={<Workspaces />} />
         <Route path="workspaces/:ws/agents/:agent" element={<Chat />} />
+        <Route path="jobs" element={<Jobs />} />
         <Route path="admin" element={<Admin />} />
       </Route>
       <Route path="*" element={<Navigate to="/app" replace />} />

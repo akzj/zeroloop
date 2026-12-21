@@ -25,9 +25,11 @@ import (
 	"github.com/akzj/zeroloop/internal/centerenroll"
 	"github.com/akzj/zeroloop/internal/centerexecutor"
 	"github.com/akzj/zeroloop/internal/centeridentity"
+	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centernotifyunix"
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centeroidc/statewire"
+	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerschedule"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centerstoreunix"
@@ -40,21 +42,35 @@ type listenerConfig struct {
 	Key         string `json:"key"`
 }
 type config struct {
-	CenterID         string         `json:"center_id"`
-	StoreSocket      string         `json:"store_socket"`
-	NotifySocket     string         `json:"notify_socket"`
-	Web              listenerConfig `json:"web"`
-	Executor         listenerConfig `json:"executor"`
-	Enrollment       listenerConfig `json:"enrollment"`
-	Worker           listenerConfig `json:"worker"`
-	ExecutorCA       string         `json:"executor_ca"`
-	ExecutorDomain   string         `json:"executor_domain"`
-	EnrollmentCA     string         `json:"enrollment_ca"`
-	EnrollmentCAKey  string         `json:"enrollment_ca_key"`
-	WebOrigin        string         `json:"web_origin"`
-	OIDCIssuer       string         `json:"oidc_issuer"`
-	OIDCClientID     string         `json:"oidc_client_id"`
-	OIDCSecretEnv    string         `json:"oidc_client_secret_env"`
+	CenterID        string         `json:"center_id"`
+	StoreSocket     string         `json:"store_socket"`
+	NotifySocket    string         `json:"notify_socket"`
+	Web             listenerConfig `json:"web"`
+	Executor        listenerConfig `json:"executor"`
+	Enrollment      listenerConfig `json:"enrollment"`
+	Worker          listenerConfig `json:"worker"`
+	ExecutorCA      string         `json:"executor_ca"`
+	ExecutorDomain  string         `json:"executor_domain"`
+	EnrollmentCA    string         `json:"enrollment_ca"`
+	EnrollmentCAKey string         `json:"enrollment_ca_key"`
+	WebOrigin       string         `json:"web_origin"`
+	OIDCIssuer      string         `json:"oidc_issuer"`
+	OIDCClientID    string         `json:"oidc_client_id"`
+	OIDCSecretEnv   string         `json:"oidc_client_secret_env"`
+	Admins []struct {
+		Issuer string `json:"issuer"`
+		ID     string `json:"id"`
+	} `json:"admins"`
+	IPRules []centerpolicy.IPRule `json:"ip_rules"`
+}
+
+func (c config) isAdmin(sub centerpolicy.Subject) bool {
+	for _, a := range c.Admins {
+		if a.Issuer == sub.Issuer && a.ID == sub.ID {
+			return true
+		}
+	}
+	return false
 }
 
 func main() {
@@ -181,12 +197,12 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 		executor.WatchHints = n.Watch
 	}
 	workers := &centerworker.Hub{Identity: workerIdentity, Store: st, Timeout: 60 * time.Second}
-	envelopes := newEnvelopeStash()
 	workerRoutes := http.NewServeMux()
-	mountWorkerJobs(workerRoutes, workerIdentity, scheduler, envelopes)
+	mountWorkerJobs(workerRoutes, workerIdentity, scheduler, st)
 	workerRoutes.Handle("/", workers)
 	executorRoutes := http.NewServeMux()
-	mountExecutorJobs(executorRoutes, identity, st, envelopes)
+	mountExecutorJobs(executorRoutes, identity, st, st)
+	mountExecutorSignPub(executorRoutes, identity, st)
 	executorRoutes.Handle("/", executor)
 	enrollment := centerenroll.Issuer{
 		Enrollment:  centerenroll.Service{Store: st},
@@ -194,6 +210,9 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 		Roots:       enrollRoots,
 		TrustDomain: c.ExecutorDomain,
 	}
+	keysvc := centerkeysvc.New(func(r centerkeysvc.Request) ([]byte, error) {
+		return append([]byte("wrap:"), r.RecipientPub[:]...), nil
+	})
 	webRoutes := http.NewServeMux()
 	webRoutes.Handle("/auth/", web.Routes())
 	webRoutes.HandleFunc("GET /v1/session", func(out http.ResponseWriter, r *http.Request) {
@@ -206,9 +225,14 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 		out.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(out).Encode(sub)
 	})
-	webRoutes.Handle("POST /v1/admin/executor/invites", adminInviteHandler(web, enrollment.Enrollment))
-	webRoutes.Handle("POST /v1/admin/policy", adminPolicyHandler(web, st))
-	webRoutes.Handle("POST /v1/admin/workers", adminCreateWorkerHandler(web, st, localCA))
+	admin := func(h http.Handler) http.Handler { return requireAdmin(web, c.isAdmin, h) }
+	webRoutes.Handle("POST /v1/admin/executor/invites", admin(adminInviteHandler(web, enrollment.Enrollment)))
+	webRoutes.Handle("POST /v1/admin/policy", admin(adminPolicyHandler(web, st)))
+	webRoutes.Handle("POST /v1/admin/workers", admin(adminCreateWorkerHandler(web, st, localCA)))
+	webRoutes.Handle("POST /v1/admin/worker/invites", admin(adminWorkerInviteHandler(web, enrollment.Enrollment)))
+	webRoutes.Handle("POST /v1/admin/keysvc/submit", admin(adminKeysvcSubmitHandler(web, keysvc)))
+	webRoutes.Handle("POST /v1/admin/keysvc/approve", admin(adminKeysvcApproveHandler(web, keysvc)))
+	mountJobsWebAPI(webRoutes, web, st)
 	mountChatAPI(webRoutes, web, st, workers.Reply)
 	spa, err := newSPA(ui.Dist, webDir, func(r *http.Request) bool {
 		_, err := web.User(r)
@@ -222,11 +246,12 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	nodeTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{nodeCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, SessionTicketsDisabled: true}
 	enrollTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{enrollCert}}
 	workerTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{workerCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, SessionTicketsDisabled: true}
+	ipGate := ipPolicyMiddleware(centerpolicy.IPPolicy{Rules: c.IPRules})
 	return serve(ctx, []endpoint{
 		{c.Web.Address, webTLS, webRoutes},
-		{c.Executor.Address, nodeTLS, executorRoutes},
+		{c.Executor.Address, nodeTLS, ipGate(executorRoutes)},
 		{c.Enrollment.Address, enrollTLS, enrollment.RedemptionHandler()},
-		{c.Worker.Address, workerTLS, workerRoutes},
+		{c.Worker.Address, workerTLS, ipGate(workerRoutes)},
 	}, scheduler)
 }
 
@@ -280,6 +305,40 @@ type inviteBody struct {
 	ExecutorID string `json:"executor_id"`
 	Name       string `json:"name"`
 	ExpiresIn  int    `json:"expires_in_seconds"`
+}
+
+func requireAdmin(web *centeroidc.Web, isAdmin func(centerpolicy.Subject) bool, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+		out.Header().Set("Cache-Control", "no-store")
+		out.Header().Set("X-Content-Type-Options", "nosniff")
+		sub, err := web.User(r)
+		if err != nil {
+			http.Error(out, "login required", http.StatusUnauthorized)
+			return
+		}
+		if !isAdmin(sub) {
+			http.Error(out, "forbidden", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(out, r)
+	})
+}
+
+func ipPolicyMiddleware(policy centerpolicy.IPPolicy) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+			host, _, err := net.SplitHostPort(r.RemoteAddr)
+			if err != nil {
+				host = r.RemoteAddr
+			}
+			addr, err := netip.ParseAddr(host)
+			if err == nil && policy.Evaluate(addr) == centerpolicy.IPReject {
+				http.Error(out, "forbidden", http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(out, r)
+		})
+	}
 }
 
 func adminInviteHandler(web *centeroidc.Web, svc centerenroll.Service) http.Handler {

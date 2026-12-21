@@ -14,12 +14,13 @@ import (
 
 // Client is the Center-facing Executor adapter for zeroloop.executor.v1.
 type Client struct {
-	HTTP     *http.Client
-	BaseURL  string // https://loopback-or-private/host:port
-	Verify   func(centertask.Payload, []byte) error
-	Launch   func(context.Context, Offer) (centertask.Payload, []byte, error)
-	Execute  func(context.Context, Offer, centertask.Payload) (int, string, error)
-	replay   centertask.ReplayGuard
+	HTTP    *http.Client
+	BaseURL string // https://loopback-or-private/host:port
+	Verify  func(centertask.Payload, []byte) error
+	Launch  func(context.Context, Offer) (centertask.Payload, []byte, error)
+	Execute func(context.Context, Offer, centertask.Payload) (int, string, error)
+	// Replay rejects relaunch of the same job ID. Nil defaults to an in-memory guard.
+	Replay centertask.ReplayGuard
 }
 
 type Offer struct {
@@ -32,8 +33,8 @@ func (c *Client) Run(ctx context.Context) error {
 	if c.HTTP == nil || c.BaseURL == "" || c.Verify == nil || c.Launch == nil || c.Execute == nil {
 		return errors.New("incomplete executor client")
 	}
-	if c.replay == nil {
-		c.replay = centertask.NewMemoryReplay()
+	if c.Replay == nil {
+		c.Replay = centertask.NewMemoryReplay()
 	}
 	conn, _, err := websocket.Dial(ctx, c.BaseURL+"/v1/executor", &websocket.DialOptions{
 		HTTPClient:   c.HTTP,
@@ -70,7 +71,7 @@ func (c *Client) Run(ctx context.Context) error {
 		if err := c.Verify(payload, sig); err != nil {
 			return err
 		}
-		if err := c.replay.Reserve(payload.JobID, payload.ExpiresAt); err != nil {
+		if err := c.Replay.Reserve(payload.JobID, payload.ExpiresAt); err != nil {
 			return err
 		}
 		if err := c.write(ctx, conn, map[string]string{"type": "launch", "job_id": offer.JobID, "dispatch_id": offer.DispatchID}); err != nil {

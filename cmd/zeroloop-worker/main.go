@@ -36,7 +36,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	flags := flag.NewFlagSet("zeroloop-worker", flag.ContinueOnError)
 	flags.SetOutput(log)
 	flags.Usage = func() {
-		fmt.Fprintln(log, "usage: zeroloop-worker -url URL -cert FILE -key FILE -ca FILE -config FILE [-sign-key FILE]")
+		fmt.Fprintln(log, "usage: zeroloop-worker -url URL -cert FILE -key FILE -ca FILE -config FILE [-sign-key FILE] [-state-dir DIR]")
 	}
 	base := flags.String("url", "", "Center Worker HTTPS origin")
 	certFile := flags.String("cert", "", "Worker client certificate PEM")
@@ -44,6 +44,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	caFile := flags.String("ca", "", "Center server CA PEM")
 	config := flags.String("config", "", "model configuration JSON")
 	signKeyFile := flags.String("sign-key", "", "optional Ed25519 private key PEM for run_registered_task")
+	stateDir := flags.String("state-dir", "", "optional durable session directory (default: in-memory)")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -59,6 +60,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		fmt.Fprintln(log, err)
 		return 2
 	}
+	cfg.StateDir = *stateDir
 
 	cert, err := tls.LoadX509KeyPair(*certFile, *keyFile)
 	if err != nil {

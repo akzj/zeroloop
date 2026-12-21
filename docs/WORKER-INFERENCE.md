@@ -14,21 +14,23 @@
 
 ## 本地闭环
 
-1. 起 `zeroloop-store`（Unix socket）与 `zeroloop-center`（Web / Executor / Enrollment / Worker 四口；本地配置里 Enrollment CA 与 Executor CA 用同一信任根，以便 Admin 签发的 Worker 叶可被 Worker 口接纳）。
-2. 浏览器打开 Web origin，OIDC 登录。
-3. **Admin → Issue worker**：`POST /v1/admin/workers` 生成密钥、签发叶证书并登记；页面展示一次性 `certificate_pem` / `key_pem`，自行落盘为 `worker.pem` / `worker-key.pem`。
+1. 起 `zeroloop-store`（Unix socket）与 `zeroloop-center`（Web / Executor / Enrollment / Worker 四口；本地配置里 Enrollment CA 与 Executor CA 用同一信任根，以便 Admin 签发的 Worker 叶可被 Worker 口接纳）。Center 配置 `admins` 列出可操作 `/v1/admin/*` 的 OIDC subject（issuer/id）。
+2. 浏览器打开 Web origin，OIDC 登录（须为 admin 才能用 Admin 页）。
+3. **Admin → Issue worker**：`POST /v1/admin/workers` 生成 TLS 密钥与任务签名密钥、签发叶证书、`RegisterWorker` + `BindWorkerSignKey`；页面展示一次性 `certificate_pem` / `key_pem` / `sign_key_pem`，自行落盘。正式路径可用 **Worker invite**（`POST /v1/admin/worker/invites`）在 Enrollment 口兑换。
 4. 起 Worker：
 
 ```sh
 ./zeroloop-worker \
   -url https://127.0.0.1:WORKER_PORT \
   -cert worker.pem -key worker-key.pem -ca center-ca.pem \
-  -config worker.json
+  -config worker.json \
+  -sign-key worker-sign-key.pem \
+  -state-dir ./worker-state
 ```
 
-可选 `-sign-key`（Ed25519 私钥 PEM）以启用 `run_registered_task` 并向 Center 提交签名任务。
+`-sign-key`（Ed25519 私钥 PEM）启用 `run_registered_task`；`-state-dir` 将引擎会话落到 `session.json`（省略则纯内存）。
 
-5. SPA：**Workspaces** 创建 workspace/agent → 打开 chat 发消息。无已连接 Worker 时发消息返回 503。
+5. SPA：**Workspaces** 创建 workspace/agent → 打开 chat 发消息；**Jobs** 只读查看本用户任务。无已连接 Worker 时发消息返回 503。
 
 mTLS 凭据走 CLI（或 Admin 下发的 PEM）；`worker.json` 的 `base_url` / `ca_file` 是**模型**信任，与 Center `-ca` 分开。
 
@@ -36,6 +38,6 @@ mTLS 凭据走 CLI（或 Admin 下发的 PEM）；`worker.json` 的 `base_url` /
 - 无 `-sign-key` 时模型只有 `wait`；有密钥时另有 `run_registered_task`（仅 `executor_id` + 登记任务名）。
 - `base_url` 指向模型上游，通常包含 `/v1`。可选 `ca_file` 指定私有 CA（相对路径以配置文件所在目录为准）；仍校验主机名，不跟随重定向。`api_key_env` 是环境变量名，不是密钥；无认证的模型可省略。不会回退到 SDK 的默认地址、密钥或全局请求头。
 - `timeout_seconds` 默认 60，范围 1–240。Center Hub 回合超时为 60s，需与模型超时匹配。
-- 对话由 Center `user_turn` 驱动 `Session.Turn`。同一进程、同一身份对才保留上下文；会话只驻内存，退出后丢弃。顺序处理，最多 64 轮；每轮用户文本上限 8 KiB、最多四次模型调用。失败不输出部分回复。
+- 对话由 Center `user_turn` 驱动 `Session.Turn`。同一进程、同一身份对才保留上下文；有 `-state-dir` 时跨重启保留。顺序处理，最多 64 轮；每轮用户文本上限 8 KiB、最多四次模型调用。失败不输出部分回复。
 
-远端任务执行走 `zeroloop-executor`（见 [Center 架构](CENTER-ARCHITECTURE.md)）。
+Executor 侧可用 `-replay-file` 持久化重放守卫，并从 Center `GET /v1/workers/{id}/sign-pub` 拉取 Worker 签名公钥。远端任务执行见 [Center 架构](CENTER-ARCHITECTURE.md)。

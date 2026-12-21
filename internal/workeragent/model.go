@@ -32,6 +32,7 @@ const (
 type Config struct {
 	Provider, BaseURL, Model, APIKeyEnv, CAFile string
 	Timeout                                     time.Duration
+	StateDir                                    string     // optional durable jsonstore path root; empty = memory
 	Jobs                                        *JobClient // optional Center job submitter for run_registered_task
 }
 

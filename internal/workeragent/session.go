@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync/atomic"
@@ -49,7 +51,11 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 		return nil, err
 	}
 	modelGuard := &guardedModel{Model: model}
-	st := jsonstore.NewMemory()
+	st, err := openSessionStore(c.StateDir)
+	if err != nil {
+		closeModel()
+		return nil, err
+	}
 	s := &Session{cfg: c, modelGuard: modelGuard, closeModel: closeModel, st: st}
 	s.owner.Store(centerpolicy.Subject{})
 	handler := taskTools{
@@ -97,6 +103,20 @@ func (s *Session) Turn(ctx context.Context, workspaceID, agentID, text string, o
 	}, n)
 }
 
+func openSessionStore(stateDir string) (*jsonstore.Store, error) {
+	if stateDir == "" {
+		return jsonstore.NewMemory(), nil
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return nil, errors.New("could not create worker state directory")
+	}
+	st, err := jsonstore.Open(filepath.Join(stateDir, "session.json"))
+	if err != nil {
+		return nil, errors.New("could not open worker session store")
+	}
+	return st, nil
+}
+
 // Close stops the engine and releases the model HTTP client.
 func (s *Session) Close(ctx context.Context) error {
 	if s == nil {
@@ -131,7 +151,7 @@ func reply(ctx context.Context, eng zeroloop.Engine, st *jsonstore.Store, req tu
 		return "", errors.New("could not read agent checkpoint")
 	}
 	payload, _ := json.Marshal(req.Text)
-	if _, err := eng.Post(ctx, ref, zeroloop.Event{ID: fmt.Sprint(n), Kind: zeroloop.UserMessage, Payload: payload}); err != nil {
+	if _, err := eng.Post(ctx, ref, zeroloop.Event{ID: fmt.Sprintf("%d-%d", time.Now().UnixNano(), n), Kind: zeroloop.UserMessage, Payload: payload}); err != nil {
 		return "", errors.New("could not post user message")
 	}
 	ticker := time.NewTicker(10 * time.Millisecond)

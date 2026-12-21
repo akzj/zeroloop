@@ -4,7 +4,6 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
@@ -84,14 +83,13 @@ func TestAgentJobToolsKeepScopeAndPersistState(t *testing.T) {
 	}
 }
 
-func TestPeerMessageIsIdempotentAndStaleClaimIsVisible(t *testing.T) {
+func TestChatDeliveryIsDurableOrderedAndBoundToWorker(t *testing.T) {
 	ctx := t.Context()
-	store, err := OpenJSON(filepath.Join(t.TempDir(), "store.json"))
+	path := filepath.Join(t.TempDir(), "store.json")
+	store, err := OpenJSON(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now().UTC()
-	store.now = func() time.Time { return now }
 	user := centerpolicy.Subject{Issuer: "https://fixture.test", ID: "owner"}
 	if _, err := store.CreateWorkspace(ctx, user, "ws"); err != nil {
 		t.Fatal(err)
@@ -100,22 +98,46 @@ func TestPeerMessageIsIdempotentAndStaleClaimIsVisible(t *testing.T) {
 		if _, err := store.CreateAgent(ctx, user, "ws", id, id); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := store.RegisterWorker(ctx, id, [32]byte{1}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	msg := ChatMessage{ID: "delivery", WorkspaceID: "ws", AgentID: "b", Kind: ChatUser, Text: "hello", FromAgent: "a", PeerDepth: 1}
+	ref := ChatRef{WorkspaceID: "ws", AgentID: "b"}
+	msg := ChatMessage{ID: "first", WorkspaceID: "ws", AgentID: "b", Kind: ChatUser, Text: "hello", FromAgent: "a", PeerDepth: 1}
 	for range 2 {
 		if _, err := store.AppendMessage(ctx, user, msg); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got, err := store.ClaimPeerMessage(ctx); err != nil || got.ID != msg.ID || got.PeerState != "claimed" {
-		t.Fatalf("claim: %+v %v", got, err)
+	msg.ID = "second"
+	if _, err := store.AppendMessage(ctx, user, msg); err != nil {
+		t.Fatal(err)
 	}
-	now = now.Add(2 * time.Minute)
-	if _, err := store.ClaimPeerMessage(ctx); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("uncertain claim replayed: %v", err)
+	for range 2 {
+		store, err = OpenJSON(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := store.NextChatMessage(ctx, "a")
+		if err != nil || got.ID != "first" {
+			t.Fatalf("replayed first: %+v %v", got, err)
+		}
 	}
-	messages, err := store.ListMessages(ctx, user, "ws", "b", 10)
-	if err != nil || len(messages) != 1 || messages[0].PeerState != "unknown" {
-		t.Fatalf("transcript: %+v %v", messages, err)
+	if _, err := store.ResolveAgentScope(ctx, ChatOrigin{ChatRef: ref, WorkerID: "b", EventID: "first"}); !errors.Is(err, ErrFenced) {
+		t.Fatalf("wrong worker scope: %v", err)
+	}
+	scope, err := store.ResolveAgentScope(ctx, ChatOrigin{ChatRef: ref, WorkerID: "a", EventID: "first"})
+	if err != nil || scope.User != user || scope.PeerDepth != 1 {
+		t.Fatalf("scope: %+v %v", scope, err)
+	}
+	receipt := ChatReceipt{ChatRef: ref, WorkerID: "a", MessageID: "first"}
+	for range 2 {
+		if _, err := store.AcknowledgeChatMessage(ctx, receipt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := store.NextChatMessage(ctx, "a")
+	if err != nil || got.ID != "second" {
+		t.Fatalf("second: %+v %v", got, err)
 	}
 }

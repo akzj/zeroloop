@@ -35,6 +35,7 @@ type JobSpec struct {
 	ExecutorID    string               `json:"executor_id"`
 	ContentRef    string               `json:"content_ref"`
 	Authorization centerpolicy.Request `json:"authorization,omitzero"`
+	SourceEventID string               `json:"source_event_id,omitempty"`
 }
 
 type Result struct {
@@ -43,14 +44,15 @@ type Result struct {
 }
 
 type Job struct {
-	Spec            JobSpec   `json:"spec"`
-	State           JobState  `json:"state"`
-	DispatchID      string    `json:"dispatch_id,omitempty"`
-	IssuedTo        Session   `json:"issued_to"`
-	Result          Result    `json:"result"`
-	Deadline        time.Time `json:"deadline,omitempty"`
-	CancelRequested bool      `json:"cancel_requested,omitempty"`
-	OutputBytes     int       `json:"output_bytes,omitempty"`
+	Spec                JobSpec   `json:"spec"`
+	State               JobState  `json:"state"`
+	DispatchID          string    `json:"dispatch_id,omitempty"`
+	IssuedTo            Session   `json:"issued_to"`
+	Result              Result    `json:"result"`
+	Deadline            time.Time `json:"deadline,omitempty"`
+	CancelRequested     bool      `json:"cancel_requested,omitempty"`
+	OutputBytes         int       `json:"output_bytes,omitempty"`
+	CompletionDelivered bool      `json:"completion_delivered,omitempty"`
 }
 
 // Dispatch is the storage contract beneath authenticated, authorized routes.

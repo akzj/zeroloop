@@ -11,94 +11,134 @@ import (
 	"github.com/akzj/zeroloop/modelcontext"
 )
 
-// dispatch only reserves agents. Checkpoint I/O and model/handler work happen
-// in the per-run goroutine so one blocked agent cannot stall other dispatches.
+// dispatch admits work only when a runtime slot is free. Readiness remains
+// on disk until the Agent parks, is stopped, or records a run failure.
 func (e *engine) dispatch() {
 	defer e.work.Done()
-	for e.ctx.Err() == nil {
-		ref, err := e.options.Wakeups.Next(e.ctx)
-		if err != nil {
+	recheck := time.NewTicker(time.Second)
+	defer recheck.Stop()
+	for {
+		select {
+		case <-e.ctx.Done():
 			return
+		case <-e.wake:
+		case <-recheck.C:
 		}
-		a, err := e.lookup(ref)
+		e.mu.Lock()
+		full := e.active >= e.options.MaxActive
+		e.mu.Unlock()
+		if full {
+			continue
+		}
+		refs, err := e.options.Store.ListRunnable(e.ctx, e.options.MaxActive)
 		if err != nil {
 			continue
 		}
-		a.dispatchMu.Lock()
-		if a.dispatched {
-			a.wakeOnRelease = true
-			a.dispatchMu.Unlock()
-			continue
+		for _, ref := range refs {
+			e.mu.Lock()
+			if e.closed || e.active >= e.options.MaxActive {
+				e.mu.Unlock()
+				break
+			}
+			a := e.borrowLocked(ref)
+			if a.dispatched {
+				e.releaseLocked(ref, a)
+				e.mu.Unlock()
+				continue
+			}
+			a.dispatched = true
+			e.active++
+			e.work.Add(1)
+			e.mu.Unlock()
+			go e.runDispatched(ref, a)
 		}
-		a.dispatched = true
-		a.dispatchMu.Unlock()
-		e.work.Add(1)
-		go e.runDispatched(ref, a)
 	}
 }
 
 func (e *engine) runDispatched(ref AgentRef, a *agent) {
 	defer e.work.Done()
+	recheck := false
 	defer func() {
-		a.dispatchMu.Lock()
+		e.mu.Lock()
 		a.dispatched = false
-		wake := a.wakeOnRelease
-		a.wakeOnRelease = false
-		a.dispatchMu.Unlock()
-		if wake && e.ctx.Err() == nil {
-			e.options.Wakeups.Notify(ref)
+		e.active--
+		e.releaseLocked(ref, a)
+		e.mu.Unlock()
+		if recheck {
+			e.notify()
 		}
 	}()
-
-	ctx := e.claim(ref, a)
+	ctx, healthy := e.claim(ref, a)
 	if ctx == nil {
+		recheck = healthy
 		return
 	}
 	err := e.run(ctx, ref, a)
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err != nil && ctx.Err() == nil {
-		e.failLocked(ref, a, err)
+		if errors.Is(err, ErrRetryDelivery) {
+			recheck = e.deferDelivery(ctx, ref) == nil
+		} else {
+			recheck = e.failLocked(ref, a, err)
+		}
+	} else {
+		recheck = true
 	}
 	a.cancel()
 	a.cancel = nil
 }
 
-// claim serializes ownership with mailbox append and lifecycle changes.
-func (e *engine) claim(ref AgentRef, a *agent) context.Context {
+// claim acquires ownership with the same lock used by mailbox and lifecycle operations.
+func (e *engine) claim(ref AgentRef, a *agent) (context.Context, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if e.ctx.Err() != nil || a.failure != "" {
-		return nil
+	if e.ctx.Err() != nil {
+		return nil, false
 	}
 	record, err := e.options.Store.Load(e.ctx, ref)
 	if err != nil {
-		e.failLocked(ref, a, fmt.Errorf("load agent: %w", err))
-		return nil
+		return nil, false
 	}
-	ready, err := e.runnable(e.ctx, ref, record.Checkpoint)
-	if err != nil {
-		e.failLocked(ref, a, fmt.Errorf("check readiness: %w", err))
-		return nil
+	cp := record.Checkpoint
+	if cp.State == Stopped || cp.Failure != "" {
+		return nil, true
 	}
-	if !ready {
-		return nil
+	if time.Now().Before(cp.RetryAfter) {
+		return nil, false
 	}
-	if record.Checkpoint.State != Running || record.Checkpoint.Failure != "" {
-		next := record.Checkpoint
-		next.State, next.ResumeRequested, next.Failure = Running, false, ""
-		if _, err := e.options.Store.Commit(e.ctx, ref, record.Revision, next, nil); err != nil {
-			e.failLocked(ref, a, fmt.Errorf("claim agent: %w", err))
-			return nil
+	if cp.State != Running {
+		pending, err := e.options.Store.PendingCount(e.ctx, ref, cp.ConsumedThrough)
+		if err != nil {
+			return nil, false
+		}
+		if !cp.ResumeRequested && pending == 0 {
+			return nil, true
+		}
+		cp.State, cp.ResumeRequested = Running, false
+		if _, err := e.options.Store.Commit(e.ctx, ref, record.Revision, cp, nil); err != nil {
+			return nil, e.failLocked(ref, a, fmt.Errorf("claim agent: %w", err))
 		}
 	}
 	ctx, cancel := context.WithCancel(e.ctx)
 	a.cancel = cancel
-	return ctx
+	return ctx, true
+}
+
+func (e *engine) deferDelivery(ctx context.Context, ref AgentRef) error {
+	record, err := e.running(ctx, ref)
+	if err != nil {
+		return err
+	}
+	next := record.Checkpoint
+	next.RetryAfter = time.Now().UTC().Add(time.Second)
+	_, err = e.options.Store.Commit(ctx, ref, record.Revision, next, nil)
+	return err
 }
 
 func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 	first := true
+	modelCalls := 0
 	for ctx.Err() == nil {
 		if err := e.deliver(ctx, ref, a); err != nil {
 			return fmt.Errorf("deliver output: %w", err)
@@ -115,6 +155,10 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if e.options.MaxModelCalls > 0 && modelCalls >= e.options.MaxModelCalls {
+			return fmt.Errorf("activation exceeded its model call limit")
+		}
+		modelCalls++
 		output, err := e.options.Model.Generate(ctx, input)
 		if traceErr := e.recordExchange(ctx, ref, a, output.Exchange); traceErr != nil && err == nil {
 			return fmt.Errorf("record model exchange: %w", traceErr)
@@ -180,7 +224,7 @@ func (e *engine) prepare(ctx context.Context, ref AgentRef, a *agent) (ModelInpu
 		return ModelInput{}, err
 	}
 	next := record.Checkpoint
-	events, err := e.options.Mailbox.ReadAfter(ctx, ref, next.ConsumedThrough)
+	events, err := e.options.Store.ReadAfter(ctx, ref, next.ConsumedThrough)
 	if err != nil {
 		return ModelInput{}, err
 	}
@@ -198,6 +242,11 @@ func (e *engine) prepare(ctx context.Context, ref AgentRef, a *agent) (ModelInpu
 				return ModelInput{}, fmt.Errorf("%w: unexpected result for tool call %q", ErrConflict, event.CallID)
 			}
 			next.ToolCalls[event.CallID] = event.ID
+		} else {
+			next.SourceEventID = event.ID
+			if event.OriginID != "" {
+				next.SourceEventID = event.OriginID
+			}
 		}
 		messages = append(messages, Message{
 			At:   event.ReceivedAt,
@@ -248,16 +297,6 @@ func (e *engine) accept(ctx context.Context, ref AgentRef, a *agent, output Mode
 		}
 	}
 	hasWait := endsWithWait(output.Messages)
-	// Stay Running while deliveries are outstanding so handlers can run.
-	if hasWait && len(next.Deliveries) == 0 && e.options.UpdateContext == nil {
-		events, err := e.options.Mailbox.ReadAfter(ctx, ref, next.ConsumedThrough)
-		if err != nil {
-			return false, err
-		}
-		if len(events) == 0 {
-			next.State = Waiting
-		}
-	}
 	_, err = e.options.Store.Commit(ctx, ref, record.Revision, next, output.Messages)
 	return hasWait, err
 }
@@ -269,23 +308,9 @@ func (e *engine) parkIfIdle(ctx context.Context, ref AgentRef, a *agent) (bool, 
 	defer a.mu.Unlock()
 	record, err := e.running(ctx, ref)
 	if err != nil {
-		// Already waiting from accept when there were no deliveries.
-		if errors.Is(err, ErrInvalidState) {
-			return true, nil
-		}
 		return false, err
 	}
-	events, err := e.options.Mailbox.ReadAfter(ctx, ref, record.Checkpoint.ConsumedThrough)
-	if err != nil {
-		return false, err
-	}
-	if len(events) != 0 || len(record.Checkpoint.Deliveries) != 0 {
-		return false, nil
-	}
-	next := record.Checkpoint
-	next.State = Waiting
-	_, err = e.options.Store.Commit(ctx, ref, record.Revision, next, nil)
-	return true, err
+	return e.options.Store.Park(ctx, ref, record.Revision)
 }
 
 func validateModelOutput(messages []Message) error {
@@ -355,7 +380,7 @@ func appendOutput(next *Checkpoint, message Message) error {
 	next.HistoryThrough++
 	if message.Kind != Wait {
 		next.Deliveries = append(next.Deliveries, Delivery{
-			ID: strconv.FormatUint(uint64(next.HistoryThrough), 10), Message: message,
+			ID: strconv.FormatUint(uint64(next.HistoryThrough), 10), Message: message, SourceEventID: next.SourceEventID,
 		})
 	}
 	return nil
@@ -404,19 +429,20 @@ func (e *engine) acknowledge(ctx context.Context, ref AgentRef, a *agent) error 
 	}
 	next := record.Checkpoint
 	next.Deliveries = next.Deliveries[1:]
+	next.RetryAfter = time.Time{}
 	_, err = e.options.Store.Commit(ctx, ref, record.Revision, next, nil)
 	return err
 }
 
-func (e *engine) failLocked(ref AgentRef, a *agent, failure error) {
+func (e *engine) failLocked(ref AgentRef, a *agent, failure error) bool {
 	if e.ctx.Err() != nil {
-		return
+		return false
 	}
 	message := failure.Error()
 	record, err := e.options.Store.Load(e.ctx, ref)
 	if err != nil {
 		a.failure = message
-		return
+		return false
 	}
 	// Keep the agent waiting so a restart or new event can continue without an
 	// explicit Stop. Only Stop() parks an agent in stopped.
@@ -424,7 +450,8 @@ func (e *engine) failLocked(ref AgentRef, a *agent, failure error) {
 	next.State, next.ResumeRequested, next.Failure = Waiting, false, message
 	if _, err := e.options.Store.Commit(e.ctx, ref, record.Revision, next, nil); err != nil {
 		a.failure = message
-		return
+		return false
 	}
 	a.failure = ""
+	return true
 }

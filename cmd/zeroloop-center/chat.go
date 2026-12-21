@@ -1,49 +1,29 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"regexp"
+	"strings"
 
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centerstoreunix"
-	"github.com/akzj/zeroloop/internal/centerworker"
 )
 
 var chatID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_:.\-]{0,127}$`)
 var chatName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
-// ReplyHook runs after a user message is persisted. Development uses an echo
-// stub; production will enqueue to a registered Worker instead.
-type ReplyHook func(ctx context.Context, owner centerpolicy.Subject, user centerstore.ChatMessage) error
-
-func echoReply(st *centerstoreunix.Client) ReplyHook {
-	return func(ctx context.Context, owner centerpolicy.Subject, user centerstore.ChatMessage) error {
-		_, err := st.AppendMessage(ctx, owner, centerstore.ChatMessage{
-			WorkspaceID: user.WorkspaceID,
-			AgentID:     user.AgentID,
-			Kind:        centerstore.ChatAssistant,
-			Text:        "echo: " + user.Text,
-		})
-		return err
-	}
-}
-
-func mountChatAPI(m *http.ServeMux, web *centeroidc.Web, st *centerstoreunix.Client, reply ReplyHook) {
-	if reply == nil {
-		reply = echoReply(st)
-	}
+func mountChatAPI(m *http.ServeMux, web *centeroidc.Web, st *centerstoreunix.Client) {
 	m.HandleFunc("GET /v1/workspaces", chatListWorkspaces(web, st))
 	m.HandleFunc("POST /v1/workspaces", chatCreateWorkspace(web, st))
 	m.HandleFunc("GET /v1/workspaces/{id}/agents", chatListAgents(web, st))
 	m.HandleFunc("POST /v1/workspaces/{id}/agents", chatCreateAgent(web, st))
 	m.HandleFunc("GET /v1/workspaces/{id}/agents/{aid}/messages", chatListMessages(web, st))
-	m.HandleFunc("POST /v1/workspaces/{id}/agents/{aid}/messages", chatPostMessage(web, st, reply))
+	m.HandleFunc("POST /v1/workspaces/{id}/agents/{aid}/messages", chatPostMessage(web, st))
 }
 
 func chatRequireUser(web *centeroidc.Web, out http.ResponseWriter, r *http.Request) (centerpolicy.Subject, bool) {
@@ -72,10 +52,6 @@ func chatWriteStoreErr(out http.ResponseWriter, err error) {
 		http.Error(out, "not found", http.StatusNotFound)
 	case errors.Is(err, centerstore.ErrConflict), errors.Is(err, centerstore.ErrInvalid):
 		http.Error(out, "request denied", http.StatusConflict)
-	case errors.Is(err, centerworker.ErrNoWorker):
-		http.Error(out, "worker unavailable", http.StatusServiceUnavailable)
-	case errors.Is(err, centerworker.ErrTurnFailed):
-		http.Error(out, "worker could not generate a reply", http.StatusServiceUnavailable)
 	default:
 		http.Error(out, "store unavailable", http.StatusServiceUnavailable)
 	}
@@ -195,7 +171,7 @@ func chatListMessages(web *centeroidc.Web, st *centerstoreunix.Client) http.Hand
 	}
 }
 
-func chatPostMessage(web *centeroidc.Web, st *centerstoreunix.Client, reply ReplyHook) http.HandlerFunc {
+func chatPostMessage(web *centeroidc.Web, st *centerstoreunix.Client) http.HandlerFunc {
 	return func(out http.ResponseWriter, r *http.Request) {
 		sub, ok := chatRequireUser(web, out, r)
 		if !ok {
@@ -203,36 +179,27 @@ func chatPostMessage(web *centeroidc.Web, st *centerstoreunix.Client, reply Repl
 		}
 		wsID, aid := r.PathValue("id"), r.PathValue("aid")
 		var body struct {
+			ID   string `json:"id"`
 			Text string `json:"text"`
 		}
 		dec := json.NewDecoder(io.LimitReader(r.Body, 64<<10))
 		dec.DisallowUnknownFields()
-		if dec.Decode(&body) != nil || !chatID.MatchString(wsID) || !chatID.MatchString(aid) || body.Text == "" {
+		if dec.Decode(&body) != nil || !chatID.MatchString(wsID) || !chatID.MatchString(aid) || strings.TrimSpace(body.Text) == "" || len(body.Text) > 8<<10 || (body.ID != "" && !chatID.MatchString(body.ID)) {
 			http.Error(out, "invalid message", http.StatusBadRequest)
 			return
 		}
 		user, err := st.AppendMessage(r.Context(), sub, centerstore.ChatMessage{
-			WorkspaceID: wsID,
-			AgentID:     aid,
-			Kind:        centerstore.ChatUser,
-			Text:        body.Text,
+			ID: body.ID, WorkspaceID: wsID,
+			AgentID: aid,
+			Kind:    centerstore.ChatUser,
+			Text:    body.Text,
 		})
 		if err != nil {
 			chatWriteStoreErr(out, err)
 			return
 		}
-		if err := reply(r.Context(), sub, user); err != nil {
-			chatWriteStoreErr(out, err)
-			return
-		}
-		list, err := st.ListMessages(r.Context(), sub, wsID, aid, 1000)
-		if err != nil {
-			chatWriteStoreErr(out, err)
-			return
-		}
-		if list == nil {
-			list = []centerstore.ChatMessage{}
-		}
-		chatWriteJSON(out, list)
+		out.Header().Set("Content-Type", "application/json")
+		out.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(out).Encode(user)
 	}
 }

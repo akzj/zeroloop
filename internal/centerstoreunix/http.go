@@ -176,12 +176,14 @@ func Handler(s Store) http.Handler {
 			return jobs.CancelAgentJob(ctx, q.Scope, q.ID)
 		})
 	}
-	if peer, ok := s.(centerstore.PeerDelivery); ok {
-		bind(m, "claim-peer-message", func(ctx context.Context, _ struct{}) (centerstore.ChatMessage, error) {
-			return peer.ClaimPeerMessage(ctx)
+	if chat, ok := s.(centerstore.InboxQueue); ok {
+		bind(m, "next-inbox", func(ctx context.Context, q lookup) (centerstore.InboxDelivery, error) {
+			return chat.NextInbox(ctx, q.Key)
 		})
-		bind(m, "finish-peer-message", peer.FinishPeerMessage)
+		bind(m, "acknowledge-inbox", chat.AcknowledgeInbox)
+		bind(m, "resolve-agent-scope", chat.ResolveAgentScope)
 	}
+
 	return m
 }
 

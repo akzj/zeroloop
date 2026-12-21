@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { listMessages, postMessage, type ChatMessage } from '../api'
 import styles from './Page.module.css'
@@ -10,6 +10,7 @@ export function Chat() {
   const [text, setText] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const sending = useRef<{ target: string; text: string; id: string } | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -44,8 +45,13 @@ export function Chat() {
     setBusy(true)
     setError(null)
     try {
-      const next = await postMessage(ws, agent, body)
-      setMessages(next)
+      const target = JSON.stringify([ws, agent])
+      if (sending.current?.target !== target || sending.current.text !== body) {
+        sending.current = { target, text: body, id: crypto.randomUUID() }
+      }
+      const next = await postMessage(ws, agent, sending.current.id, body)
+      sending.current = null
+      setMessages((current) => current.some((msg) => msg.id === next.id) ? current : [...current, next])
       setText('')
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'send failed')
@@ -61,7 +67,7 @@ export function Chat() {
         <span> / {ws} / {agent}</span>
       </p>
       <h1 className={styles.title}>Chat</h1>
-      <p className={styles.lead}>Replies come from a connected Center Worker running the local model engine.</p>
+      <p className={styles.lead}>Messages are delivered to the Agent’s inbox. Replies appear as the Agent sends them.</p>
       {error ? <p className={chatStyles.error}>{error}</p> : null}
 
       <div className={chatStyles.transcript} aria-live="polite">
@@ -72,7 +78,7 @@ export function Chat() {
             <article key={m.id} className={m.kind === 'user' ? chatStyles.user : chatStyles.assistant}>
               <header className={chatStyles.kind}>
                 {m.from_agent ? `Agent ${m.from_agent}` : m.kind}
-                {m.peer_state === 'failed' || m.peer_state === 'unknown' ? ` · ${m.peer_state}` : ''}
+                {m.delivery === 'pending' ? ' · queued' : ''}
               </header>
               <p className={chatStyles.text}>{m.text}</p>
             </article>

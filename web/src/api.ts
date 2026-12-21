@@ -25,7 +25,7 @@ export type ChatMessage = {
   at: string
   author?: Session
   from_agent?: string
-  peer_state?: 'pending' | 'claimed' | 'delivered' | 'failed' | 'unknown'
+  delivery?: 'pending' | 'delivered'
 }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -90,13 +90,13 @@ export function listMessages(workspaceId: string, agentId: string): Promise<Chat
   )
 }
 
-export function postMessage(workspaceId: string, agentId: string, text: string): Promise<ChatMessage[]> {
+export function postMessage(workspaceId: string, agentId: string, id: string, text: string): Promise<ChatMessage> {
   return api(
     `/v1/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}/messages`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({ id, text }),
     },
   )
 }

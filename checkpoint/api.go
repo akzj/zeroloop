@@ -4,8 +4,10 @@ package checkpoint
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/akzj/zeroloop/history"
+	"github.com/akzj/zeroloop/mailbox"
 	"github.com/akzj/zeroloop/modelcontext"
 	"github.com/akzj/zeroloop/protocol"
 )
@@ -34,8 +36,9 @@ type Status struct {
 
 // Delivery.ID is stable across retries and unique within an agent.
 type Delivery struct {
-	ID      string           `json:"id"`
-	Message protocol.Message `json:"message"`
+	ID            string           `json:"id"`
+	Message       protocol.Message `json:"message"`
+	SourceEventID string           `json:"source_event_id,omitempty"`
 }
 
 // ModelExchange retains the last provider request/response for debugging.
@@ -50,6 +53,8 @@ type Checkpoint struct {
 	Failure         string            `json:"failure,omitempty"`
 	HistoryThrough  history.Seq       `json:"history_through,omitempty"`
 	ConsumedThrough protocol.EventSeq `json:"consumed_through,omitempty"`
+	SourceEventID   string            `json:"source_event_id,omitempty"`
+	RetryAfter      time.Time         `json:"retry_after,omitzero"`
 	// ContextSummary is host-supplied working memory that replaces history
 	// before ContextFrom. Empty with ContextFrom zero means use full history.
 	ContextSummary string              `json:"context_summary,omitempty"`
@@ -82,9 +87,15 @@ type StatusReader interface {
 // preserves newer unread mailbox events and may remove consumed ones.
 type Store interface {
 	history.Reader
+	mailbox.Mailbox
+	mailbox.PendingCounter
 	CreateWorkspace(context.Context, protocol.WorkspaceID) error
 	CreateAgent(context.Context, protocol.AgentRef, Checkpoint) error
 	Load(context.Context, protocol.AgentRef) (AgentRecord, error)
 	Commit(context.Context, protocol.AgentRef, protocol.Revision, Checkpoint, []protocol.Message) (protocol.Revision, error)
-	ListAgents(context.Context) ([]protocol.AgentRef, error)
+	// Append updates mailbox and runnable state in the same transaction.
+	// ListRunnable includes interrupted Running agents, ordered by readiness.
+	ListRunnable(context.Context, int) ([]protocol.AgentRef, error)
+	// Park clears readiness only when the current mailbox and deliveries are empty.
+	Park(context.Context, protocol.AgentRef, protocol.Revision) (bool, error)
 }

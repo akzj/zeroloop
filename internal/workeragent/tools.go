@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -25,6 +26,7 @@ type toolClient struct {
 }
 
 type toolRequest struct {
+	centerstore.ChatRef
 	ExecutorID string `json:"executor_id"`
 	JobID      string `json:"job_id"`
 	Recipient  string `json:"id"`
@@ -53,9 +55,9 @@ func (e toolHTTPError) Error() string {
 	return fmt.Sprintf("Center tool request returned HTTP %d", int(e))
 }
 
-func (c *toolClient) call(ctx context.Context, turn, action string, q toolRequest, result any) error {
-	if c == nil || turn == "" {
-		return errors.New("no active Center turn")
+func (c *toolClient) call(ctx context.Context, source, action string, q toolRequest, result any) error {
+	if c == nil || source == "" {
+		return errors.New("no Center source event")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
@@ -68,7 +70,7 @@ func (c *toolClient) call(ctx context.Context, turn, action string, q toolReques
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Zeroloop-Turn", turn)
+	req.Header.Set("X-Zeroloop-Source-Event", source)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return err
@@ -81,14 +83,14 @@ func (c *toolClient) call(ctx context.Context, turn, action string, q toolReques
 }
 
 func (t taskTools) handleTool(ctx context.Context, ref zeroloop.AgentRef, delivery zeroloop.Delivery) error {
-	if t.control == nil || t.turnID == nil {
-		return errors.New("Center tools unavailable")
-	}
-	call := delivery.Message.ToolName
-	turn := t.turnID()
-	value, err := t.runTool(ctx, ref, delivery, turn)
+	value, err := t.runTool(ctx, ref, delivery)
 	if err != nil {
 		var code toolHTTPError
+		var network net.Error
+		effect := delivery.Message.ToolName == "send_to" || delivery.Message.ToolName == taskTool || delivery.Message.ToolName == "exec_command"
+		if effect && (errors.As(err, &network) || (errors.As(err, &code) && code >= 500)) {
+			return zeroloop.ErrRetryDelivery
+		}
 		message := "tool request failed"
 		if errors.As(err, &code) {
 			message = code.Error()
@@ -98,24 +100,19 @@ func (t taskTools) handleTool(ctx context.Context, ref zeroloop.AgentRef, delive
 		}
 		value = map[string]string{"error": message}
 	}
-	if receipt, ok := value.(map[string]string); call == "send_to" && err == nil && ok && receipt["id"] == "user" {
-		t.markDelivered()
-	}
 	return t.result(ctx, ref, delivery, value)
 }
 
 var errToolInput = errors.New("invalid tool arguments")
 
-func (t taskTools) runTool(ctx context.Context, ref zeroloop.AgentRef, d zeroloop.Delivery, turn string) (any, error) {
-	if t.control == nil {
-		return nil, errors.New("Center tools unavailable")
-	}
+func (t taskTools) runTool(ctx context.Context, ref zeroloop.AgentRef, d zeroloop.Delivery) (any, error) {
 	var args struct {
 		ExecutorID string `json:"executor_id"`
 		JobID      string `json:"job_id"`
 		Recipient  string `json:"id"`
 		Message    string `json:"message"`
 		Shell      string `json:"shell"`
+		Task       string `json:"task"`
 		Offset     int    `json:"offset"`
 		Size       int    `json:"size"`
 		Timeout    *int   `json:"timeout_sec"`
@@ -126,10 +123,20 @@ func (t taskTools) runTool(ctx context.Context, ref zeroloop.AgentRef, d zeroloo
 		return nil, errToolInput
 	}
 	action := d.Message.ToolName
-	q := toolRequest{ExecutorID: args.ExecutorID, JobID: args.JobID, Recipient: args.Recipient, Message: args.Message, DeliveryID: d.ID}
+	source := d.SourceEventID
+	q := toolRequest{ChatRef: centerstore.ChatRef{WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID)}, ExecutorID: args.ExecutorID, JobID: args.JobID, Recipient: args.Recipient, Message: args.Message, DeliveryID: d.ID}
+	if action == taskTool {
+		if t.jobs == nil || !idPattern.MatchString(q.ExecutorID) || !idPattern.MatchString(args.Task) {
+			return nil, errToolInput
+		}
+		return t.submitJob(ctx, d, q, args.Task, "task", "v1")
+	}
+	if t.control == nil {
+		return nil, errors.New("Center tools unavailable")
+	}
 	if action == "send_to" {
 		var result map[string]string
-		err := t.control.call(ctx, turn, action, q, &result)
+		err := t.control.call(ctx, source, action, q, &result)
 		return result, err
 	}
 	if t.jobs == nil {
@@ -141,11 +148,11 @@ func (t taskTools) runTool(ctx context.Context, ref zeroloop.AgentRef, d zeroloo
 	switch action {
 	case "list_executors":
 		var executors []centerstore.AvailableExecutor
-		err := t.control.call(ctx, turn, action, q, &executors)
+		err := t.control.call(ctx, source, action, q, &executors)
 		return map[string]any{"executors": executors}, err
 	case "jobs":
 		var jobs []centerstore.Job
-		err := t.control.call(ctx, turn, action, q, &jobs)
+		err := t.control.call(ctx, source, action, q, &jobs)
 		result := make([]jobStatus, 0, min(len(jobs), 100))
 		for _, job := range jobs[:min(len(jobs), 100)] {
 			result = append(result, status(job))
@@ -153,32 +160,20 @@ func (t taskTools) runTool(ctx context.Context, ref zeroloop.AgentRef, d zeroloo
 		return map[string]any{"jobs": result, "truncated": len(jobs) > 100}, err
 	case "cancel_job":
 		var job centerstore.Job
-		err := t.control.call(ctx, turn, action, q, &job)
+		err := t.control.call(ctx, source, action, q, &job)
 		return status(job), err
 	case "exec_command":
 		if strings.TrimSpace(args.Shell) == "" || len(args.Shell) > 4096 {
 			return nil, errToolInput
 		}
-		owner := t.owner()
-		identity, _ := json.Marshal([]string{owner.Issuer, owner.ID, string(ref.WorkspaceID), string(ref.AgentID), d.ID})
-		key := centertask.HashContent(identity)
-		q.JobID = hex.EncodeToString(key[:16])
-		var existing centerstore.JobRead
-		err := t.control.call(ctx, turn, "read_job", q, &existing)
-		if err != nil && !errors.Is(err, toolHTTPError(http.StatusNotFound)) {
+		job, err := t.submitJob(ctx, d, q, args.Shell, "shell", "shell-v1")
+		if err != nil {
 			return nil, err
 		}
+		q.JobID = job["job_id"]
+		result, err := t.readJob(ctx, source, q, 0, 2048, 5*time.Second, true)
 		if err != nil {
-			_, err = t.jobs.submit(ctx, owner, string(ref.WorkspaceID), string(ref.AgentID), q.ExecutorID, args.Shell, "shell", "shell-v1", turn, q.JobID)
-			if err != nil {
-				if check := t.control.call(ctx, turn, "read_job", q, &existing); check != nil {
-					return nil, err
-				}
-			}
-		}
-		result, err := t.readJob(ctx, turn, q, 0, 2048, 5*time.Second, true)
-		if err != nil {
-			return map[string]string{"job_id": q.JobID, "executor_id": q.ExecutorID, "status": "submitted", "message": "Use read_job to check the current state."}, nil
+			return job, nil
 		}
 		return result, nil
 	case "read_job":
@@ -189,16 +184,45 @@ func (t taskTools) runTool(ctx context.Context, ref zeroloop.AgentRef, d zeroloo
 		if !idPattern.MatchString(q.JobID) || args.Offset < 0 || args.Offset > 1<<20 || args.Size < 1 || args.Size > 8192 || timeout < 0 || timeout > 5 {
 			return nil, errToolInput
 		}
-		return t.readJob(ctx, turn, q, args.Offset, args.Size, time.Duration(timeout)*time.Second, false)
+		return t.readJob(ctx, source, q, args.Offset, args.Size, time.Duration(timeout)*time.Second, false)
 	}
 	return nil, errToolInput
 }
 
-func (t taskTools) readJob(ctx context.Context, turn string, q toolRequest, offset, size int, timeout time.Duration, waitForFinish bool) (any, error) {
+func (t taskTools) submitJob(ctx context.Context, d zeroloop.Delivery, q toolRequest, input, operation, version string) (map[string]string, error) {
+	// Delivery IDs are stable across crashes. A retry can discover its prior
+	// accepted job without obtaining a second execution ID.
+	identity, _ := json.Marshal([]string{q.WorkspaceID, q.AgentID, d.ID})
+	key := centertask.HashContent(identity)
+	q.JobID = hex.EncodeToString(key[:16])
+	result := map[string]string{"job_id": q.JobID, "executor_id": q.ExecutorID}
+	check := func() error {
+		var existing centerstore.JobRead
+		return t.control.call(ctx, d.SourceEventID, "read_job", q, &existing)
+	}
+	if t.control != nil {
+		err := check()
+		if err == nil {
+			return result, nil
+		}
+		if !errors.Is(err, toolHTTPError(http.StatusNotFound)) {
+			return nil, err
+		}
+	}
+	ref := zeroloop.AgentRef{WorkspaceID: zeroloop.WorkspaceID(q.WorkspaceID), AgentID: zeroloop.AgentID(q.AgentID)}
+	if _, err := t.jobs.submit(ctx, ref, q.ExecutorID, input, operation, version, d.SourceEventID, q.JobID); err != nil {
+		if t.control == nil || check() != nil {
+			return nil, err
+		}
+	}
+	return result, nil
+}
+
+func (t taskTools) readJob(ctx context.Context, source string, q toolRequest, offset, size int, timeout time.Duration, waitForFinish bool) (any, error) {
 	deadline := time.Now().Add(timeout)
 	for {
 		var read centerstore.JobRead
-		if err := t.control.call(ctx, turn, "read_job", q, &read); err != nil {
+		if err := t.control.call(ctx, source, "read_job", q, &read); err != nil {
 			return nil, err
 		}
 		var plain []byte

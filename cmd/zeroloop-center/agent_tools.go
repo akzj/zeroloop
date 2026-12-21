@@ -7,11 +7,10 @@ import (
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centerstoreunix"
-	"github.com/akzj/zeroloop/internal/centerworker"
 	"github.com/akzj/zeroloop/internal/servicehttp"
 )
 
-func agentToolsHandler(identity *centeridentity.Authenticator, hub *centerworker.Hub, st *centerstoreunix.Client) http.Handler {
+func agentToolsHandler(identity *centeridentity.Authenticator, st *centerstoreunix.Client) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -23,12 +22,8 @@ func agentToolsHandler(identity *centeridentity.Authenticator, hub *centerworker
 			http.Error(w, "node not admitted", http.StatusForbidden)
 			return
 		}
-		scope, ok := hub.Scope(p.Node().ID, r.Header.Get("X-Zeroloop-Turn"))
-		if !ok {
-			http.Error(w, "turn not active", http.StatusForbidden)
-			return
-		}
 		var q struct {
+			centerstore.ChatRef
 			ExecutorID string `json:"executor_id"`
 			JobID      string `json:"job_id"`
 			Recipient  string `json:"id"`
@@ -40,6 +35,13 @@ func agentToolsHandler(identity *centeridentity.Authenticator, hub *centerworker
 			return
 		}
 		ctx := r.Context()
+		scope, err := st.ResolveAgentScope(ctx, centerstore.ChatOrigin{
+			ChatRef: q.ChatRef, WorkerID: p.Node().ID, EventID: r.Header.Get("X-Zeroloop-Source-Event"),
+		})
+		if err != nil {
+			writeAgentToolError(w, err)
+			return
+		}
 		scope.ExecutorID = q.ExecutorID
 		var result any
 		switch r.PathValue("action") {
@@ -52,7 +54,7 @@ func agentToolsHandler(identity *centeridentity.Authenticator, hub *centerworker
 		case "read_job":
 			result, err = st.ReadAgentJob(ctx, centerstore.JobReadRequest{Scope: scope, ID: q.JobID})
 		case "send_to":
-			result, err = sendAgentMessage(ctx, st, hub, scope, q.Recipient, q.Message, q.DeliveryID)
+			result, err = sendAgentMessage(ctx, st, scope, q.Recipient, q.Message, q.DeliveryID)
 		default:
 			http.NotFound(w, r)
 			return

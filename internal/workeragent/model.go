@@ -3,13 +3,11 @@ package workeragent
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"os"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/akzj/zeroloop"
@@ -24,10 +22,9 @@ import (
 
 const (
 	waitTool        = "wait"
-	replyPrompt     = "Answer the latest user message with a nonempty plain-text reply, in the user's language. Call wait only after providing that reply. Never use wait as the entire answer."
-	prompt          = replyPrompt + " You cannot run commands, access tools or send messages elsewhere."
-	promptWithTasks = replyPrompt + " You may call run_registered_task with executor_id and task (registry name only). Do not invent argv or scripts."
-	continuePrompt  = "If you have already given a complete plain-text reply for this turn, call wait. Otherwise provide the reply before calling wait."
+	prompt          = "Process available messages and events. Call wait when there is no work left."
+	promptWithTasks = prompt + " You may call run_registered_task with executor_id and task (registry name only)."
+	continuePrompt  = "Continue processing the inbox and tool results. Call wait when idle."
 	maxProviderBody = 1 << 20
 )
 
@@ -36,7 +33,8 @@ type Config struct {
 	ReasoningEffort                             string
 	AutoCompactLimit                            int64
 	Timeout                                     time.Duration
-	StateDir                                    string     // optional durable jsonstore path root; empty = memory
+	StateDir                                    string
+	MaxActive                                   int
 	Jobs                                        *JobClient // optional Center job submitter for run_registered_task
 	ToolHTTP                                    *http.Client
 	ToolBaseURL                                 string
@@ -85,8 +83,8 @@ func directModel(c Config) (zeroloop.Model, zeroloop.UpdateContext, func(), erro
 		"additionalProperties": false,
 	}
 	instructions := prompt
-	chatTools := []chatcompletions.Tool{{Name: waitTool, Description: "Finish the turn.", Parameters: waitSchema}}
-	respTools := []openairesponses.Tool{{Name: waitTool, Description: "Finish the turn.", Parameters: waitSchema}}
+	chatTools := []chatcompletions.Tool{{Name: waitTool, Description: "Yield execution until new input arrives.", Parameters: waitSchema}}
+	respTools := []openairesponses.Tool{{Name: waitTool, Description: "Yield execution until new input arrives.", Parameters: waitSchema}}
 	if c.Jobs != nil {
 		instructions = promptWithTasks
 		chatTools = append(chatTools, chatcompletions.Tool{
@@ -97,7 +95,7 @@ func directModel(c Config) (zeroloop.Model, zeroloop.UpdateContext, func(), erro
 		})
 	}
 	if c.ToolHTTP != nil {
-		instructions += " Use send_to for explicit delivery to the user or to a peer Agent. If you already sent the answer to id=user, you may call wait without repeating it. Use list_executors to discover available operations before starting an Executor job."
+		instructions += " Use send_to to publish user-visible messages (id=user) or to message a peer Agent. You can send zero or more messages for any input. Use list_executors before starting an Executor job."
 	}
 	for _, tool := range agentToolDefinitions(c) {
 		chatTools = append(chatTools, chatcompletions.Tool{Name: tool.name, Description: tool.description, Parameters: tool.schema})
@@ -148,41 +146,13 @@ func (t boundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return res, nil
 }
 
-// One active turn at a time. Bound the number of model calls
-// and keep provider traces and unexpected tool payloads out of the checkpoint.
+// guardedModel validates provider output without sharing state between Agent runs.
 type guardedModel struct {
 	zeroloop.Model
-	calls   atomic.Int32
-	hasText atomic.Bool
-	budget  int32
 	allowed map[string]bool
 }
 
 func (m *guardedModel) Generate(ctx context.Context, in zeroloop.ModelInput) (zeroloop.ModelOutput, error) {
-	for m.calls.Add(1) <= m.budget {
-		out, err := m.generate(ctx, in)
-		if err != nil {
-			return zeroloop.ModelOutput{}, err
-		}
-		if len(out.Messages) == 1 && out.Messages[0].Kind == zeroloop.Wait && !m.hasText.Load() {
-			// Retry the same committed input without recording an empty turn.
-			if err := ctx.Err(); err != nil {
-				return zeroloop.ModelOutput{}, err
-			}
-			continue
-		}
-		for _, msg := range out.Messages {
-			var text string
-			if msg.Kind == zeroloop.AssistantMessage && json.Unmarshal(msg.Payload, &text) == nil && strings.TrimSpace(text) != "" {
-				m.hasText.Store(true)
-			}
-		}
-		return out, nil
-	}
-	return zeroloop.ModelOutput{}, errors.New("model did not finish within the turn budget")
-}
-
-func (m *guardedModel) generate(ctx context.Context, in zeroloop.ModelInput) (zeroloop.ModelOutput, error) {
 	out, err := m.Model.Generate(ctx, in)
 	if err != nil {
 		return zeroloop.ModelOutput{}, errors.New("model request failed")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerstore"
 )
 
 func TestSessionTurnReusesAndIsolatesAgents(t *testing.T) {
@@ -66,22 +69,22 @@ func TestSessionTurnReusesAndIsolatesAgents(t *testing.T) {
 	}
 	defer sess.Close(ctx)
 
-	got, err := sess.Turn(ctx, "ws", "a", "first", centerpolicy.Subject{})
+	got, err := sess.testMessage(ctx, "ws", "a", "first", centerpolicy.Subject{})
 	if err != nil || got != "one" {
 		t.Fatalf("turn1: %q %v", got, err)
 	}
-	got, err = sess.Turn(ctx, "ws", "b", "other", centerpolicy.Subject{})
+	got, err = sess.testMessage(ctx, "ws", "b", "other", centerpolicy.Subject{})
 	if err != nil || got != "two" {
 		t.Fatalf("turn2: %q %v", got, err)
 	}
-	got, err = sess.Turn(ctx, "ws", "a", "again", centerpolicy.Subject{})
+	got, err = sess.testMessage(ctx, "ws", "a", "again", centerpolicy.Subject{})
 	if err != nil || got != "three" {
 		t.Fatalf("turn3: %q %v", got, err)
 	}
 
 	cancelCtx, cancel := context.WithCancel(ctx)
 	cancel()
-	if _, err := sess.Turn(cancelCtx, "ws", "a", "nope", centerpolicy.Subject{}); err == nil {
+	if _, err := sess.testMessage(cancelCtx, "ws", "a", "nope", centerpolicy.Subject{}); err == nil {
 		t.Fatal("canceled turn succeeded")
 	}
 }
@@ -129,14 +132,14 @@ func TestSessionPersistsAcrossOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := sess.Turn(ctx, "ws", "a", "first", centerpolicy.Subject{})
+	got, err := sess.testMessage(ctx, "ws", "a", "first", centerpolicy.Subject{})
 	if err != nil || got != "one" {
 		t.Fatalf("turn1: %q %v", got, err)
 	}
 	if err := sess.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "session.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(dir, "runtime")); err != nil {
 		t.Fatalf("session file: %v", err)
 	}
 	sess, err = Open(ctx, cfg)
@@ -144,7 +147,7 @@ func TestSessionPersistsAcrossOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sess.Close(ctx)
-	got, err = sess.Turn(ctx, "ws", "a", "again", centerpolicy.Subject{})
+	got, err = sess.testMessage(ctx, "ws", "a", "again", centerpolicy.Subject{})
 	if err != nil || got != "two" {
 		t.Fatalf("turn2: %q %v", got, err)
 	}
@@ -152,4 +155,62 @@ func TestSessionPersistsAcrossOpen(t *testing.T) {
 
 func bytesContains(raw json.RawMessage, mark string) bool {
 	return strings.Contains(string(raw), mark)
+}
+
+var testMessageID atomic.Uint64
+
+// The fixture observes committed history after enqueueing, just as a separate
+// client would observe a conversation. The Worker intake never waits here.
+func (s *Session) testMessage(ctx context.Context, workspace, agent, text string, _ centerpolicy.Subject) (string, error) {
+	ref := zeroloop.AgentRef{WorkspaceID: zeroloop.WorkspaceID(workspace), AgentID: zeroloop.AgentID(agent)}
+	before, err := s.st.Load(ctx, ref)
+	if err != nil && !errors.Is(err, zeroloop.ErrNotFound) {
+		return "", err
+	}
+	msg := centerstore.ChatMessage{
+		ID: fmt.Sprintf("event-%d", testMessageID.Add(1)), WorkspaceID: workspace, AgentID: agent, Kind: centerstore.ChatUser, Text: text,
+	}
+	if err := s.Post(ctx, centerstore.ChatDelivery(msg)); err != nil {
+		return "", err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		status, err := s.eng.Status(ctx, ref)
+		if err != nil {
+			return "", err
+		}
+		if status.Failure != "" {
+			return "", errors.New(status.Failure)
+		}
+		if status.State == zeroloop.Waiting && status.Pending == 0 {
+			record, err := s.st.Load(ctx, ref)
+			if err != nil {
+				return "", err
+			}
+			entries, err := s.st.ReadHistory(ctx, ref, before.Checkpoint.HistoryThrough, record.Checkpoint.HistoryThrough)
+			if err != nil {
+				return "", err
+			}
+			var texts []string
+			for _, entry := range entries {
+				if entry.Kind != zeroloop.AssistantMessage {
+					continue
+				}
+				var text string
+				if err := json.Unmarshal(entry.Payload, &text); err != nil {
+					return "", err
+				}
+				texts = append(texts, text)
+			}
+			return strings.Join(texts, "\n"), nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-ticker.C:
+		}
+	}
 }

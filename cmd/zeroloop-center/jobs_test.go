@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"math/big"
@@ -20,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/internal/centerexecutor"
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
@@ -30,7 +32,7 @@ import (
 	"github.com/akzj/zeroloop/internal/workeragent"
 )
 
-func TestJobsSubmitSignedAndFinishWithoutChat(t *testing.T) {
+func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	storePath := filepath.Join(t.TempDir(), "store.json")
@@ -45,11 +47,6 @@ func TestJobsSubmitSignedAndFinishWithoutChat(t *testing.T) {
 	if _, err := s.CreateAgent(ctx, owner, "ws1", "agent", "bot"); err != nil {
 		t.Fatal(err)
 	}
-	before, err := s.ListMessages(ctx, owner, "ws1", "agent", 100)
-	if err != nil {
-		t.Fatal(err)
-	}
-
 	workerCert, workerLeaf := testNodeCert(t, "worker", "worker-a")
 	execCert, execLeaf := testNodeCert(t, "executor", "node-a")
 	if _, err := s.RegisterWorker(ctx, "worker-a", centeridentity.PublicKeyHash(workerLeaf)); err != nil {
@@ -80,7 +77,8 @@ func TestJobsSubmitSignedAndFinishWithoutChat(t *testing.T) {
 	sched := centerschedule.Scheduler{CenterID: "center-a", Store: s, Authority: s}
 
 	workerMux := http.NewServeMux()
-	mountWorkerJobs(workerMux, workerAuth, sched, s)
+	seedJobOrigin(ctx, t, s, owner)
+	workerMux.Handle("POST /v1/jobs", jobSubmitHandler(workerAuth, sched, s, s.ResolveAgentScope))
 	workerSrv := httptest.NewUnstartedServer(workerMux)
 	workerSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	workerSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: workerRoots}
@@ -110,7 +108,7 @@ func TestJobsSubmitSignedAndFinishWithoutChat(t *testing.T) {
 		HTTP: &http.Client{Transport: wTr}, BaseURL: workerSrv.URL, SignKey: signKey,
 		SealMaster: master, SealRecipient: recipient,
 	}
-	jobID, err := jobs.Submit(ctx, owner, "ws1", "agent", "node-a", "uptime")
+	jobID, err := jobs.SubmitRegistered(ctx, zeroloop.AgentRef{WorkspaceID: "ws1", AgentID: "agent"}, "node-a", "uptime", "event-1", "job-1")
 	if err != nil || jobID == "" {
 		t.Fatalf("submit: %q %v", jobID, err)
 	}
@@ -179,9 +177,25 @@ func TestJobsSubmitSignedAndFinishWithoutChat(t *testing.T) {
 	<-errCh
 
 	after, err := s.ListMessages(ctx, owner, "ws1", "agent", 100)
-	if err != nil || len(after) != len(before) {
-		t.Fatalf("chat polluted: before=%d after=%d err=%v", len(before), len(after), err)
+	if err != nil || len(after) != 1 || after[0].ID != "event-1" {
+		t.Fatalf("job result entered transcript: %+v %v", after, err)
 	}
+	next, err := s.NextInbox(ctx, "worker-a")
+	if err != nil || next.Event.ID != "job:"+jobID || next.Event.OriginID != "event-1" || !strings.Contains(string(next.Event.Payload), `"type":"job_finished"`) {
+		t.Fatalf("missing completion event: %+v %v", next, err)
+	}
+	receipt := centerstore.ChatReceipt{ChatRef: next.ChatRef, WorkerID: "worker-a", MessageID: next.Event.ID}
+	if _, err := s.AcknowledgeInbox(ctx, receipt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AcknowledgeInbox(ctx, receipt); err != nil {
+		t.Fatal("receipt replay", err)
+	}
+	next, err = s.NextInbox(ctx, "worker-a")
+	if err != nil || next.Event.ID != "chat:event-1" {
+		t.Fatalf("duplicate job event: %+v %v", next, err)
+	}
+
 }
 
 func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
@@ -224,7 +238,8 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 	sched := centerschedule.Scheduler{CenterID: "center-a", Store: s, Authority: s}
 
 	workerMux := http.NewServeMux()
-	mountWorkerJobs(workerMux, workerAuth, sched, s)
+	seedJobOrigin(ctx, t, s, owner)
+	workerMux.Handle("POST /v1/jobs", jobSubmitHandler(workerAuth, sched, s, s.ResolveAgentScope))
 	workerSrv := httptest.NewUnstartedServer(workerMux)
 	workerSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	workerSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: workerRoots}
@@ -251,7 +266,7 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 		HTTP: &http.Client{Transport: wTr}, BaseURL: workerSrv.URL, SignKey: signKey,
 		SealMaster: master, SealRecipient: recipient,
 	}
-	if _, err := jobs.Submit(ctx, owner, "ws1", "agent", "node-a", "uptime"); err == nil {
+	if _, err := jobs.SubmitRegistered(ctx, zeroloop.AgentRef{WorkspaceID: "ws1", AgentID: "agent"}, "node-a", "uptime", "event-1", "job-1"); err == nil {
 		t.Fatal("policy deny expected")
 	}
 
@@ -333,7 +348,8 @@ func TestJobsRejectTamperedEnvelope(t *testing.T) {
 	}
 	sched := centerschedule.Scheduler{CenterID: "center-a", Store: s, Authority: s}
 	mux := http.NewServeMux()
-	mountWorkerJobs(mux, workerAuth, sched, s)
+	seedJobOrigin(ctx, t, s, owner)
+	mux.Handle("POST /v1/jobs", jobSubmitHandler(workerAuth, sched, s, s.ResolveAgentScope))
 	srv := httptest.NewUnstartedServer(mux)
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: workerRoots}
@@ -367,7 +383,12 @@ func TestJobsRejectTamperedEnvelope(t *testing.T) {
 	tr := srv.Client().Transport.(*http.Transport).Clone()
 	tr.TLSClientConfig.Certificates = []tls.Certificate{workerCert}
 	defer tr.CloseIdleConnections()
-	res, err := (&http.Client{Transport: tr}).Post(srv.URL+"/v1/jobs", "application/json", bytes.NewReader(body))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/v1/jobs", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpReq.Header.Set("X-Zeroloop-Source-Event", "event-1")
+	res, err := (&http.Client{Transport: tr}).Do(httpReq)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -494,4 +515,20 @@ func testNodeCert(t *testing.T, role, id string) (tls.Certificate, *x509.Certifi
 		t.Fatal(err)
 	}
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, c
+}
+
+func seedJobOrigin(ctx context.Context, t *testing.T, s *centerstore.JSON, owner centerpolicy.Subject) {
+	t.Helper()
+	if _, err := s.CreateWorkspace(ctx, owner, "ws1"); err != nil && !errors.Is(err, centerstore.ErrConflict) {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateAgent(ctx, owner, "ws1", "agent", "agent"); err != nil && !errors.Is(err, centerstore.ErrConflict) {
+		t.Fatal(err)
+	}
+	if _, err := s.AppendMessage(ctx, owner, centerstore.ChatMessage{ID: "event-1", WorkspaceID: "ws1", AgentID: "agent", Kind: centerstore.ChatUser, Text: "fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.NextChatMessage(ctx, "worker-a"); err != nil {
+		t.Fatal(err)
+	}
 }

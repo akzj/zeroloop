@@ -78,3 +78,5 @@
 - 审批 UI（开发宿主）：`centerkeysvc` 持久化到 Store 同目录 `keysvc.json`；`Pending`/`RetryRelease`；Web `GET /v1/admin/keysvc/pending`、`POST …/approve`、`POST …/retry`（admin 闸门）。Submit 要求对应密封日志对象存在；Approve 发放 Store 中密封信封的 `wrapped_key`（不 `Open` 明文）。Admin SPA 队列展示 ticket/job/node/recipient 指纹与 Approve；响应无明文日志。仍为进程内 stand-in，非独立 Key Service / Vault。
 - Worker 邀请兑换 CLI：`zeroloop-worker redeem -enroll-url -ca -invite-id -token -out-dir` 生成 TLS 密钥/CSR 与 Ed25519 签名密钥，`POST` Enrollment `WorkerRedemptionPath`，落盘 `certificate.pem`/`key.pem`/`sign-key.pem`；同邀请换钥拒绝。Admin 一次性签发仍可用。
 - 告警 UI：`internal/centeralert` 持久化 `alerts.json`；IP 中间件对 reject/suspend 记账，有规则时对 unknown 记 alert，绝不因 IP 自动撤销；`GET /v1/admin/alerts` + SPA `/app/alerts`。suspend 仅记录，派发围栏仍走显式撤销。
+
+- 事件化开发版本已替换同步对话桥接。Web 持久接收后返回 202，Center 和 Worker 使用消息 ID 关联邮箱写入 ACK。Center 的聊天和待投递目录以及 Worker 每个 Agent 的运行状态都使用 JSON。Worker 按 Agent 独立调度并释放等待中的 goroutine 和运行记录。开发环境从空数据目录启动，旧回合协议和单文件 Agent 数据不迁移。

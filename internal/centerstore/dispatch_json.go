@@ -49,7 +49,7 @@ func (s snapshot) validDispatch() bool {
 }
 
 func (s JobSpec) valid() bool {
-	return validID.MatchString(s.ID) && validID.MatchString(s.ExecutorID) && validID.MatchString(s.ContentRef) &&
+	return validID.MatchString(s.ID) && validID.MatchString(s.ExecutorID) && validID.MatchString(s.ContentRef) && (s.SourceEventID == "" || (validID.MatchString(s.SourceEventID) && s.Authorization.Valid())) &&
 		(s.Authorization == (centerpolicy.Request{}) || (s.Authorization.Valid() && s.Authorization.ExecutorID == s.ExecutorID))
 }
 
@@ -307,6 +307,9 @@ func (j *JSON) checkSession(ctx context.Context, s Session) error {
 }
 
 func (j *JSON) writeJob(job Job) (Job, error) {
+	if err := j.prepareJobCompletion(job); err != nil {
+		return Job{}, err
+	}
 	next := j.state
 	next.Jobs = cloneMap(next.Jobs)
 	next.Jobs[job.Spec.ID] = job

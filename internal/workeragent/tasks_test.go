@@ -86,7 +86,7 @@ func TestSessionRunRegisteredTaskReturnsJobID(t *testing.T) {
 	defer sess.Close(ctx)
 
 	owner := centerpolicy.Subject{Issuer: "https://idp.fixture", ID: "user-a"}
-	got, err := sess.Turn(ctx, "ws1", "agent", "run uptime", owner)
+	got, err := sess.testMessage(ctx, "ws1", "agent", "run uptime", owner)
 	if err != nil || !strings.Contains(got, "done") {
 		t.Fatalf("turn: %q %v", got, err)
 	}

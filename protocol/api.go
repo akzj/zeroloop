@@ -35,6 +35,8 @@ type Event struct {
 	Kind    MessageKind     `json:"kind"`
 	CallID  string          `json:"call_id,omitempty"`
 	Payload json.RawMessage `json:"payload,omitempty"`
+	// OriginID identifies the authenticated input underlying a derived event.
+	OriginID string `json:"origin_id,omitempty"`
 }
 
 type QueuedEvent struct {

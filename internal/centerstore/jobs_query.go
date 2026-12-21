@@ -14,8 +14,7 @@ type JobScope struct {
 	WorkspaceID string               `json:"workspace_id"`
 	AgentID     string               `json:"agent_id"`
 	ExecutorID  string               `json:"executor_id,omitempty"`
-	TurnID      string               `json:"-"`
-	PeerDepth   int                  `json:"-"`
+	PeerDepth   int                  `json:"peer_depth,omitempty"`
 }
 
 func (s JobScope) Owns(job Job) bool {

@@ -13,7 +13,6 @@ import (
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centertask"
-	"github.com/akzj/zeroloop/internal/centerworker"
 )
 
 type envelopeStore interface {
@@ -35,7 +34,7 @@ type jobSubmitBody struct {
 	Sealed        centersecret.Envelope `json:"sealed"`
 }
 
-func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedule.Scheduler, store centerstore.SealedJobSubmitter, hub *centerworker.Hub) http.Handler {
+func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedule.Scheduler, store centerstore.SealedJobSubmitter, resolve func(context.Context, centerstore.ChatOrigin) (centerstore.JobScope, error)) http.Handler {
 	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 		out.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -61,17 +60,16 @@ func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedu
 		env := body.Envelope
 		sealedEnv := body.Sealed
 		operation := spec.Authorization.Operation
-		if operation == "shell" {
-			if hub == nil {
-				http.Error(out, "job denied", http.StatusForbidden)
-				return
-			}
-			scope, ok := hub.Scope(principal.Node().ID, r.Header.Get("X-Zeroloop-Turn"))
-			if !ok || !scope.Owns(centerstore.Job{Spec: spec}) {
-				http.Error(out, "job denied", http.StatusForbidden)
-				return
-			}
+		scope, err := resolve(r.Context(), centerstore.ChatOrigin{
+			ChatRef:  centerstore.ChatRef{WorkspaceID: spec.Authorization.WorkspaceID, AgentID: spec.Authorization.AgentID},
+			WorkerID: principal.Node().ID, EventID: r.Header.Get("X-Zeroloop-Source-Event"),
+		})
+		if err != nil {
+			writeAgentToolError(out, err)
+			return
 		}
+		spec.Authorization.User = scope.User
+		spec.SourceEventID = r.Header.Get("X-Zeroloop-Source-Event")
 		if spec.ID == "" || spec.ExecutorID == "" || spec.ContentRef == "" ||
 			len(sealedEnv.Ciphertext) == 0 || len(sealedEnv.Nonce) == 0 || len(sealedEnv.WrappedKey) == 0 ||
 			env.JobID != spec.ID || env.TargetID != spec.ExecutorID ||
@@ -256,38 +254,6 @@ func jobLogsHandler(identity *centeridentity.Authenticator, st centerstore.Dispa
 		out.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(out).Encode(map[string]string{"logs_ref": logsRef})
 	})
-}
-
-func jobStatusHandler(identity *centeridentity.Authenticator, st centerstore.Dispatch) http.Handler {
-	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
-		out.Header().Set("Cache-Control", "no-store")
-		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
-			http.Error(out, "HTTPS and a query-free URL required", http.StatusBadRequest)
-			return
-		}
-		principal, err := identity.Verify(r.Context(), *r.TLS)
-		if err != nil || principal.Node().Role != centeridentity.Worker {
-			http.Error(out, "node not admitted", http.StatusForbidden)
-			return
-		}
-		id := r.PathValue("id")
-		job, err := st.Job(r.Context(), id)
-		if err != nil {
-			if errors.Is(err, centerstore.ErrNotFound) {
-				http.NotFound(out, r)
-				return
-			}
-			http.Error(out, "unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		out.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(out).Encode(job)
-	})
-}
-
-func mountWorkerJobs(m *http.ServeMux, identity *centeridentity.Authenticator, sched centerschedule.Scheduler, store centerstore.SealedJobSubmitter) {
-	m.Handle("POST /v1/jobs", jobSubmitHandler(identity, sched, store, nil))
-	m.Handle("GET /v1/jobs/{id}", jobStatusHandler(identity, sched.Store))
 }
 
 func mountExecutorJobs(m *http.ServeMux, identity *centeridentity.Authenticator, st centerstore.Dispatch, envelopes envelopeStore, sealed sealedStore) {

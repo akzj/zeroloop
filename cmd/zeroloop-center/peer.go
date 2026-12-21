@@ -14,7 +14,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centerworker"
 )
 
-func sendAgentMessage(ctx context.Context, st *centerstoreunix.Client, hub *centerworker.Hub, scope centerstore.JobScope, recipient, text, deliveryID string) (map[string]string, error) {
+func sendAgentMessage(ctx context.Context, st *centerstoreunix.Client, scope centerstore.JobScope, recipient, text, deliveryID string) (map[string]string, error) {
 	if deliveryID == "" || len(deliveryID) > 512 || strings.TrimSpace(text) == "" || len(text) > 8<<10 ||
 		!chatID.MatchString(recipient) || (recipient != "user" && recipient == scope.AgentID) {
 		return nil, centerstore.ErrInvalid
@@ -33,38 +33,42 @@ func sendAgentMessage(ctx context.Context, st *centerstoreunix.Client, hub *cent
 	if err != nil {
 		return nil, err
 	}
-	if recipient == "user" {
-		hub.MarkDelivered(scope.TurnID)
-	}
 	return map[string]string{"id": recipient, "message_id": saved.ID, "status": status}, nil
 }
 
-func relayPeerMessages(ctx context.Context, st *centerstoreunix.Client, hub *centerworker.Hub) {
-	ticker := time.NewTicker(300 * time.Millisecond)
-	defer ticker.Stop()
-	for {
+func relayChat(ctx context.Context, st *centerstoreunix.Client, hub *centerworker.Hub) {
+	for ctx.Err() == nil {
+		err := relayNext(ctx, st, hub)
+		if err == nil {
+			continue
+		}
+		if !errors.Is(err, centerstore.ErrNotFound) && !errors.Is(err, centerworker.ErrNoWorker) && ctx.Err() == nil {
+			log.Print("chat delivery will be retried: ", err)
+		}
+		timer := time.NewTimer(300 * time.Millisecond)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-ticker.C:
-		}
-		if !hub.Ready() {
-			continue
-		}
-		msg, err := st.ClaimPeerMessage(ctx)
-		if err != nil {
-			if !errors.Is(err, centerstore.ErrNotFound) && ctx.Err() == nil {
-				log.Print("peer delivery claim failed")
-			}
-			continue
-		}
-		turnCtx, cancel := context.WithTimeout(ctx, 65*time.Second)
-		err = hub.Reply(turnCtx, *msg.Author, msg)
-		cancel()
-		if _, finishErr := st.FinishPeerMessage(ctx, centerstore.PeerResult{
-			WorkspaceID: msg.WorkspaceID, AgentID: msg.AgentID, ID: msg.ID, Delivered: err == nil,
-		}); finishErr != nil && ctx.Err() == nil {
-			log.Print("peer delivery result could not be recorded")
+		case <-timer.C:
 		}
 	}
+}
+
+func relayNext(ctx context.Context, st *centerstoreunix.Client, hub *centerworker.Hub) error {
+	worker := hub.Worker()
+	if worker == "" {
+		return centerworker.ErrNoWorker
+	}
+	msg, err := st.NextInbox(ctx, worker)
+	if err != nil {
+		return err
+	}
+	if err := hub.Deliver(ctx, worker, msg); err != nil {
+		return err
+	}
+	_, err = st.AcknowledgeInbox(ctx, centerstore.ChatReceipt{
+		ChatRef: centerstore.ChatRef{WorkspaceID: msg.WorkspaceID, AgentID: msg.AgentID}, WorkerID: worker, MessageID: msg.Event.ID,
+	})
+	return err
 }

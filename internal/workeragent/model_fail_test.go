@@ -67,7 +67,7 @@ func TestSessionFailsClosedOnBadModel(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer sess.Close(t.Context())
-			_, turnErr := sess.Turn(t.Context(), "x", "y", "secret prompt marker", centerpolicy.Subject{})
+			_, turnErr := sess.testMessage(t.Context(), "x", "y", "secret prompt marker", centerpolicy.Subject{})
 			if turnErr == nil || calls.Load()-before != tc.count {
 				t.Fatalf("did not fail closed: err=%v calls=%d want=%d", turnErr, calls.Load()-before, tc.count)
 			}
@@ -106,14 +106,14 @@ func TestSessionRejectsAmbientSDKRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sess.Close(t.Context())
-	got, err := sess.Turn(t.Context(), "ws", "a", "hi", centerpolicy.Subject{})
+	got, err := sess.testMessage(t.Context(), "ws", "a", "hi", centerpolicy.Subject{})
 	if err != nil || got != "ok" || !saw.Load() {
 		raw, _ := json.Marshal(got)
 		t.Fatalf("turn: %s %v", raw, err)
 	}
 }
 
-func TestSessionRetriesWaitWithoutText(t *testing.T) {
+func TestWaitWithoutTextParksAndNextEventRestarts(t *testing.T) {
 	var calls atomic.Int32
 	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := calls.Add(1)
@@ -123,8 +123,8 @@ func TestSessionRetriesWaitWithoutText(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Error(err)
 		}
-		if n == 2 && strings.Contains(string(body.Input), "early_wait") {
-			t.Error("the first wait was replayed as a completed turn")
+		if n == 2 && !strings.Contains(string(body.Input), "next-event") {
+			t.Error("the new event did not wake the Agent")
 		}
 		output := `{"type":"function_call","call_id":"early_wait","name":"wait","arguments":"{}"}`
 		if n == 2 {
@@ -144,7 +144,11 @@ func TestSessionRetriesWaitWithoutText(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sess.Close(ctx)
-	text, err := sess.Turn(ctx, "ws", "agent", "你好", centerpolicy.Subject{})
+	text, err := sess.testMessage(ctx, "ws", "agent", "你好", centerpolicy.Subject{})
+	if err != nil || text != "" || calls.Load() != 1 {
+		t.Fatalf("wait=%q err=%v calls=%d", text, err, calls.Load())
+	}
+	text, err = sess.testMessage(ctx, "ws", "agent", "next-event", centerpolicy.Subject{})
 	if err != nil || text != "你好" || calls.Load() != 2 {
 		t.Fatalf("reply=%q err=%v calls=%d", text, err, calls.Load())
 	}

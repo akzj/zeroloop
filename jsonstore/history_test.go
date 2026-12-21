@@ -1,10 +1,7 @@
 package jsonstore_test
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -59,35 +56,6 @@ func TestHistoryAndCheckpointCommitTogether(t *testing.T) {
 	check(t, err)
 	if record.Checkpoint.ConsumedThrough != 1 || len(suffix) != 1 || suffix[0].Seq != 2 || suffix[0].Kind != protocol.Wait {
 		t.Fatalf("incorrect durable state: %+v, %+v", record, suffix)
-	}
-}
-
-func TestOpenMigratesVersionOneHistory(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "state.json")
-	legacy := `{"version":1,"workspaces":{"w":{"a":{"revision":7,"checkpoint":{"state":"running","consumed_through":1,"messages":[{"kind":"user","event_id":"u","event_seq":1},{"kind":"assistant","payload":"hello"}],"model_state":{"response_id":"old","cursor":2},"deliveries":[{"id":"2","message":{"kind":"assistant","payload":"hello"}}]},"last_sequence":1}}}}`
-	check(t, os.WriteFile(path, []byte(legacy), 0600))
-	ref := protocol.AgentRef{WorkspaceID: "w", AgentID: "a"}
-	for range 2 {
-		store, err := jsonstore.Open(path)
-		check(t, err)
-		record, err := store.Load(t.Context(), ref)
-		check(t, err)
-		cp := record.Checkpoint
-		entries, err := store.ReadHistory(t.Context(), ref, 0, cp.HistoryThrough)
-		check(t, err)
-		var state struct {
-			Cursor     int
-			ResponseID string `json:"response_id"`
-		}
-		check(t, json.Unmarshal(cp.ModelState, &state))
-		if record.Revision != 7 || cp.HistoryThrough != 2 || len(cp.Deliveries) != 1 || cp.Deliveries[0].ID != "2" || state.Cursor != 2 || state.ResponseID != "old" || len(entries) != 2 || entries[1].Seq != 2 {
-			t.Fatalf("migration lost state: %+v %+v %+v", record, entries, state)
-		}
-	}
-	raw, err := os.ReadFile(path)
-	check(t, err)
-	if bytes.Contains(raw, []byte(`"messages"`)) || !bytes.Contains(raw, []byte(`"version": 2`)) {
-		t.Fatalf("unexpected persisted migration: %s", raw)
 	}
 }
 

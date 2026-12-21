@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
-	"errors"
 	"io"
 	"log"
 	"math/big"
@@ -19,11 +18,10 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
-	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerstore"
 )
 
-func TestWorkerTurnReplacesEchoPath(t *testing.T) {
+func TestWorkerDeliveryAcknowledgesMailboxWrite(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
 	store, err := centerstore.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
@@ -40,7 +38,7 @@ func TestWorkerTurnReplacesEchoPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hub := &Hub{Identity: auth, Store: store, Timeout: 3 * time.Second}
+	hub := &Hub{Identity: auth}
 	server := httptest.NewUnstartedServer(hub)
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)
 	roots := x509.NewCertPool()
@@ -61,72 +59,42 @@ func TestWorkerTurnReplacesEchoPath(t *testing.T) {
 		return &http.Client{Transport: tr}
 	}
 
-	if err := (&Client{HTTP: dial(execCert), BaseURL: base, Turn: StubTurn}).Run(ctx); err == nil {
+	if err := (&Client{HTTP: dial(execCert), BaseURL: base, Post: func(context.Context, centerstore.InboxDelivery) error { return nil }}).Run(ctx); err == nil {
 		t.Fatal("executor cert admitted")
 	}
-	if err := (&Client{HTTP: dial(badCert), BaseURL: base, Turn: StubTurn}).Run(ctx); err == nil {
+	if err := (&Client{HTTP: dial(badCert), BaseURL: base, Post: func(context.Context, centerstore.InboxDelivery) error { return nil }}).Run(ctx); err == nil {
 		t.Fatal("unregistered worker admitted")
 	}
 
-	owner := centerpolicy.Subject{Issuer: "https://idp.fixture", ID: "user-a"}
-	if _, err := store.CreateWorkspace(ctx, owner, "ws1"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.CreateAgent(ctx, owner, "ws1", "agent", "bot"); err != nil {
-		t.Fatal(err)
-	}
-	user, err := store.AppendMessage(ctx, owner, centerstore.ChatMessage{
-		WorkspaceID: "ws1", AgentID: "agent", Kind: centerstore.ChatUser, Text: "hello",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-
+	delivered := make(chan centerstore.InboxDelivery, 2)
+	clientCtx, stop := context.WithCancel(ctx)
+	defer stop()
 	clientDone := make(chan error, 1)
 	go func() {
-		clientDone <- (&Client{HTTP: dial(cert), BaseURL: base, Turn: func(ctx context.Context, ws, agent, text string, owner centerpolicy.Subject) (string, error) {
-			if text == "fails" {
-				return "", errors.New("fixture model failure")
-			}
-			return StubTurn(ctx, ws, agent, text, owner)
-		}}).Run(ctx)
+		clientDone <- (&Client{HTTP: dial(cert), BaseURL: base, Post: func(_ context.Context, msg centerstore.InboxDelivery) error {
+			delivered <- msg
+			return nil
+		}}).Run(clientCtx)
 	}()
-
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		if err := hub.Reply(ctx, owner, user); err == nil {
-			break
-		} else if time.Now().After(deadline) {
-			t.Fatalf("reply never succeeded: %v", err)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	msgs, err := store.ListMessages(ctx, owner, "ws1", "agent", 100)
-	if err != nil || len(msgs) != 2 || msgs[1].Text != "worker: hello" || strings.HasPrefix(msgs[1].Text, "echo:") {
-		t.Fatalf("transcript: %+v %v", msgs, err)
-	}
-
-	for _, text := range []string{"fails", "again"} {
-		user, err := store.AppendMessage(ctx, owner, centerstore.ChatMessage{
-			WorkspaceID: "ws1", AgentID: "agent", Kind: centerstore.ChatUser, Text: text,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		err = hub.Reply(ctx, owner, user)
-		if (text == "fails" && !errors.Is(err, ErrTurnFailed)) || (text == "again" && err != nil) {
-			t.Fatalf("%q: unexpected turn result %v", text, err)
+	for hub.Worker() == "" {
+		select {
+		case <-ctx.Done():
+			t.Fatal("worker did not attach")
+		case <-time.After(time.Millisecond):
 		}
 	}
-	msgs, err = store.ListMessages(ctx, owner, "ws1", "agent", 100)
-	if err != nil || len(msgs) != 5 || msgs[4].Text != "worker: again" {
-		t.Fatalf("transcript after model failure: %+v %v", msgs, err)
+	user := centerstore.ChatMessage{ID: "event-1", Kind: centerstore.ChatUser, WorkspaceID: "ws1", AgentID: "agent", Text: "hello"}
+	if err := hub.Deliver(ctx, "worker-a", centerstore.ChatDelivery(user)); err != nil {
+		t.Fatal(err)
+	}
+	if got := <-delivered; got.Event.ID != "chat:"+user.ID {
+		t.Fatalf("delivered %v", got)
 	}
 
 	if _, err := store.RevokeWorker(ctx, "worker-a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := hub.Reply(ctx, owner, user); err == nil {
+	if err := hub.Deliver(ctx, "worker-a", centerstore.ChatDelivery(user)); err == nil {
 		t.Fatal("reply succeeded after revoke")
 	}
 	select {

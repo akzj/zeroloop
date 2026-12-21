@@ -1,4 +1,5 @@
-// Package jsonstore implements both zeroloop storage interfaces with one file.
+// Package jsonstore persists one checkpoint, mailbox and history per Agent.
+// A Store has one owning Engine process. No idle Agent is held in memory.
 package jsonstore
 
 import (
@@ -8,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -16,26 +18,17 @@ import (
 
 	"github.com/akzj/zeroloop/checkpoint"
 	"github.com/akzj/zeroloop/history"
-	"github.com/akzj/zeroloop/mailbox"
+	"github.com/akzj/zeroloop/internal/jsonfile"
 	"github.com/akzj/zeroloop/protocol"
 )
 
-const formatVersion = 2
-
-// Store owns one JSON snapshot. Use one instance and one writer process per file.
 type Store struct {
-	path   string
-	memory []byte // used instead of a file when path is empty
-	mu     sync.Mutex
-	status statusIndex
-}
-
-type database struct {
-	Version    int                                                   `json:"version"`
-	Workspaces map[protocol.WorkspaceID]map[protocol.AgentID]*record `json:"workspaces"`
+	root string
+	mu   sync.Mutex
 }
 
 type record struct {
+	Ref protocol.AgentRef `json:"ref"`
 	checkpoint.AgentRecord
 	History      []history.Entry        `json:"history,omitempty"`
 	LastSequence protocol.EventSeq      `json:"last_sequence"`
@@ -48,291 +41,333 @@ type receipt struct {
 	Fingerprint string            `json:"fingerprint"`
 }
 
-var (
-	_ checkpoint.Store = (*Store)(nil)
-	_ mailbox.Mailbox  = (*Store)(nil)
-)
+var _ checkpoint.Store = (*Store)(nil)
 
-// NewMemory uses the same checkpoint and mailbox contracts without opening
-// or writing files. The snapshot is isolated to this Store and is not durable.
-func NewMemory() *Store {
-	return &Store{memory: fmt.Appendf(nil, `{"version":%d,"workspaces":{}}`, formatVersion)}
-}
-
-// Open validates an existing data file or creates an empty one. Its directory
-// must already exist. Invalid data is returned as an error.
-func Open(path string) (*Store, error) {
-	if path == "" {
-		return nil, fmt.Errorf("%w: empty JSON path", protocol.ErrInvalid)
+func Open(root string) (*Store, error) {
+	if root == "" {
+		return nil, protocol.ErrInvalid
 	}
-	absolute, err := filepath.Abs(path)
+	path, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
 	}
-	store := &Store{path: absolute}
-	data, err := store.read()
-	if errors.Is(err, os.ErrNotExist) {
-		data = &database{
-			Version:    formatVersion,
-			Workspaces: make(map[protocol.WorkspaceID]map[protocol.AgentID]*record),
-		}
-		err = store.write(data)
-	}
-	if err != nil {
+	if err := os.MkdirAll(path, 0700); err != nil {
 		return nil, err
 	}
-	for _, workspace := range data.Workspaces {
-		if workspace == nil {
-			return nil, fmt.Errorf("invalid workspace in %s", absolute)
-		}
-		for _, agent := range workspace {
-			if !validRecord(agent) {
-				return nil, fmt.Errorf("invalid agent in %s", absolute)
-			}
-		}
-	}
-	if data.Version != formatVersion {
-		data.Version = formatVersion
-		if err := store.write(data); err != nil {
+	for _, name := range []string{"workspaces", "ready"} {
+		if err := jsonfile.MakeDir(filepath.Join(path, name)); err != nil {
 			return nil, err
 		}
 	}
-	return store, nil
+	return &Store{root: path}, nil
 }
 
-func validRecord(agent *record) bool {
-	if agent == nil || agent.Revision == 0 || agent.Checkpoint.ConsumedThrough > agent.LastSequence ||
-		agent.Checkpoint.HistoryThrough != history.Seq(len(agent.History)) {
-		return false
-	}
-	if protocol.EventSeq(len(agent.Pending)) != agent.LastSequence-agent.Checkpoint.ConsumedThrough {
-		return false
-	}
-	for i, item := range agent.History {
-		if item.Seq != history.Seq(i)+1 {
-			return false
-		}
-	}
-	for i, event := range agent.Pending {
-		if event.Seq != agent.Checkpoint.ConsumedThrough+protocol.EventSeq(i)+1 ||
-			agent.Seen[event.ID].Sequence != event.Seq {
-			return false
-		}
-	}
-	return true
+func fileKey(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *Store) workspace(id protocol.WorkspaceID) string {
+	return filepath.Join(s.root, "workspaces", fileKey(string(id)))
+}
+
+func (s *Store) agentPath(ref protocol.AgentRef) string {
+	return filepath.Join(s.workspace(ref.WorkspaceID), fileKey(string(ref.AgentID))+".json")
+}
+
+func (s *Store) readyPath(ref protocol.AgentRef) string {
+	key := fileKey(string(ref.WorkspaceID)) + fileKey(string(ref.AgentID))
+	return filepath.Join(s.root, "ready", key+".json")
 }
 
 func (s *Store) CreateWorkspace(ctx context.Context, id protocol.WorkspaceID) error {
-	return s.change(ctx, func(data *database) error {
-		if _, exists := data.Workspaces[id]; exists {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	path := s.workspace(id)
+	if err := os.Mkdir(path, 0700); err != nil {
+		if errors.Is(err, os.ErrExist) {
 			return protocol.ErrExists
 		}
-		data.Workspaces[id] = make(map[protocol.AgentID]*record)
-		return nil
-	})
+		return err
+	}
+	return jsonfile.SyncDir(filepath.Dir(path))
 }
 
 func (s *Store) CreateAgent(ctx context.Context, ref protocol.AgentRef, initial checkpoint.Checkpoint) error {
-	if initial.HistoryThrough != 0 || initial.ConsumedThrough != 0 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if (initial.State != checkpoint.Waiting && initial.State != checkpoint.Stopped) || initial.HistoryThrough != 0 || initial.ConsumedThrough != 0 ||
+		initial.ResumeRequested || initial.Failure != "" || len(initial.Deliveries) != 0 {
 		return protocol.ErrInvalid
 	}
-	return s.change(ctx, func(data *database) error {
-		workspace, ok := data.Workspaces[ref.WorkspaceID]
-		if !ok {
-			return protocol.ErrNotFound
-		}
-		if _, exists := workspace[ref.AgentID]; exists {
-			return protocol.ErrExists
-		}
-		workspace[ref.AgentID] = &record{AgentRecord: checkpoint.AgentRecord{
-			Revision: 1, Checkpoint: initial,
-		}}
-		return nil
-	})
+	if _, err := os.Stat(s.workspace(ref.WorkspaceID)); err != nil {
+		return storeError(err)
+	}
+	path := s.agentPath(ref)
+	if _, err := os.Stat(path); err == nil {
+		return protocol.ErrExists
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return jsonfile.Write(path, &record{Ref: ref, AgentRecord: checkpoint.AgentRecord{Revision: 1, Checkpoint: initial}})
+}
+
+func storeError(err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return protocol.ErrNotFound
+	}
+	return err
+}
+
+func (s *Store) read(ref protocol.AgentRef) (*record, error) {
+	var r record
+	if err := jsonfile.Read(s.agentPath(ref), &r); err != nil {
+		return nil, storeError(err)
+	}
+	if r.Ref != ref || r.Revision == 0 || r.Checkpoint.ConsumedThrough > r.LastSequence ||
+		r.Checkpoint.HistoryThrough != history.Seq(len(r.History)) ||
+		protocol.EventSeq(len(r.Pending)) != r.LastSequence-r.Checkpoint.ConsumedThrough {
+		return nil, fmt.Errorf("invalid record for %v", ref)
+	}
+	return &r, nil
+}
+
+func (s *Store) load(ctx context.Context, ref protocol.AgentRef) (*record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return s.read(ref)
 }
 
 func (s *Store) Load(ctx context.Context, ref protocol.AgentRef) (checkpoint.AgentRecord, error) {
-	data, err := s.load(ctx)
+	r, err := s.load(ctx, ref)
 	if err != nil {
 		return checkpoint.AgentRecord{}, err
 	}
-	agent, err := data.agent(ref)
-	if err != nil {
-		return checkpoint.AgentRecord{}, err
+	return r.AgentRecord, nil
+}
+
+func runnable(r *record) bool {
+	cp := r.Checkpoint
+	return cp.State == checkpoint.Running || (cp.State == checkpoint.Waiting && cp.Failure == "" &&
+		(cp.ResumeRequested || len(r.Pending) != 0))
+}
+
+// The record is authoritative. Publish the durable hint before making work
+// visible, and remove it after the record becomes idle. A crash can leave an
+// extra hint but cannot leave a runnable record without one.
+func (s *Store) save(r *record) error {
+	path := s.readyPath(r.Ref)
+	ready := runnable(r)
+	if ready {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			if err := jsonfile.Write(path, r.Ref); err != nil {
+				return err
+			}
+		} else if err != nil {
+			return err
+		} else if err := jsonfile.SyncDir(filepath.Dir(path)); err != nil {
+			return err
+		}
 	}
-	return agent.AgentRecord, nil
+	if err := jsonfile.Write(s.agentPath(r.Ref), r); err != nil {
+		return err
+	}
+	if !ready {
+		// An obsolete hint is harmless and will be repaired by ListRunnable.
+		_ = os.Remove(path)
+	}
+	return nil
 }
 
 func (s *Store) Commit(ctx context.Context, ref protocol.AgentRef, expected protocol.Revision, next checkpoint.Checkpoint, messages []protocol.Message) (protocol.Revision, error) {
-	var revision protocol.Revision
-	err := s.change(ctx, func(data *database) error {
-		agent, err := data.agent(ref)
-		if err != nil {
-			return err
-		}
-		if agent.Revision != expected || next.ConsumedThrough < agent.Checkpoint.ConsumedThrough ||
-			next.ConsumedThrough > agent.LastSequence ||
-			next.HistoryThrough != history.Seq(len(agent.History))+history.Seq(len(messages)) {
-			return protocol.ErrConflict
-		}
-		for _, message := range messages {
-			agent.History = append(agent.History, history.Entry{Seq: history.Seq(len(agent.History)) + 1, Message: message})
-		}
-		agent.Checkpoint = next
-		revision = expected + 1
-		agent.Revision = revision
-		firstUnread := 0
-		for firstUnread < len(agent.Pending) && agent.Pending[firstUnread].Seq <= next.ConsumedThrough {
-			firstUnread++
-		}
-		agent.Pending = agent.Pending[firstUnread:]
-		return nil
-	})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	r, err := s.read(ref)
 	if err != nil {
 		return 0, err
 	}
-	return revision, nil
+	if r.Revision != expected || next.ConsumedThrough < r.Checkpoint.ConsumedThrough ||
+		next.ConsumedThrough > r.LastSequence || next.HistoryThrough != r.Checkpoint.HistoryThrough+history.Seq(len(messages)) {
+		return 0, protocol.ErrConflict
+	}
+	for _, message := range messages {
+		r.History = append(r.History, history.Entry{Seq: history.Seq(len(r.History)) + 1, Message: message})
+	}
+	r.Pending = r.Pending[next.ConsumedThrough-r.Checkpoint.ConsumedThrough:]
+	r.Checkpoint = next
+	r.Revision++
+	if err := s.save(r); err != nil {
+		return 0, err
+	}
+	return r.Revision, nil
 }
 
-func (s *Store) ListAgents(ctx context.Context) ([]protocol.AgentRef, error) {
-	data, err := s.load(ctx)
+func (s *Store) Park(ctx context.Context, ref protocol.AgentRef, expected protocol.Revision) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	r, err := s.read(ref)
+	if err != nil {
+		return false, err
+	}
+	if r.Revision != expected || r.Checkpoint.State != checkpoint.Running {
+		return false, protocol.ErrConflict
+	}
+	if len(r.Pending) != 0 || len(r.Checkpoint.Deliveries) != 0 {
+		return false, nil
+	}
+	r.Checkpoint.State = checkpoint.Waiting
+	r.Revision++
+	if err := s.save(r); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *Store) Append(ctx context.Context, ref protocol.AgentRef, event protocol.Event) (protocol.EventSeq, error) {
+	raw, err := json.Marshal(event)
+	if err != nil {
+		return 0, err
+	}
+	fingerprint := fileKey(string(raw))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	r, err := s.read(ref)
+	if err != nil {
+		return 0, err
+	}
+	if prior, ok := r.Seen[event.ID]; ok {
+		if prior.Fingerprint != fingerprint {
+			return 0, protocol.ErrConflict
+		}
+		return prior.Sequence, nil
+	}
+	if event.Kind == protocol.ToolResult {
+		result, ok := r.Checkpoint.ToolCalls[event.CallID]
+		if !ok {
+			return 0, protocol.ErrNotFound
+		}
+		if result != "" {
+			return 0, protocol.ErrConflict
+		}
+		for _, pending := range r.Pending {
+			if pending.Kind == protocol.ToolResult && pending.CallID == event.CallID {
+				return 0, protocol.ErrConflict
+			}
+		}
+	}
+	if (event.Kind == protocol.UserMessage || event.Kind == protocol.ExternalEvent) &&
+		r.Checkpoint.State != checkpoint.Stopped && r.Checkpoint.Failure != "" {
+		r.Checkpoint.Failure = ""
+		r.Revision++
+	}
+	r.LastSequence++
+	r.Pending = append(r.Pending, protocol.QueuedEvent{Seq: r.LastSequence, ReceivedAt: time.Now().UTC(), Event: event})
+	if r.Seen == nil {
+		r.Seen = map[string]receipt{}
+	}
+	r.Seen[event.ID] = receipt{Sequence: r.LastSequence, Fingerprint: fingerprint}
+	if err := s.save(r); err != nil {
+		return 0, err
+	}
+	return r.LastSequence, nil
+}
+
+func (s *Store) ListRunnable(ctx context.Context, limit int) ([]protocol.AgentRef, error) {
+	if limit < 1 {
+		return nil, protocol.ErrInvalid
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	dir, err := os.Open(filepath.Join(s.root, "ready"))
 	if err != nil {
 		return nil, err
 	}
+	defer dir.Close()
 	var refs []protocol.AgentRef
-	for workspace, agents := range data.Workspaces {
-		for id := range agents {
-			refs = append(refs, protocol.AgentRef{WorkspaceID: workspace, AgentID: id})
+	for len(refs) < limit {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		names, err := dir.Readdirnames(limit - len(refs))
+		if err != nil && !errors.Is(err, io.EOF) {
+			return nil, err
+		}
+		for _, name := range names {
+			if len(name) != 133 || filepath.Ext(name) != ".json" {
+				continue
+			}
+			path := filepath.Join(dir.Name(), name)
+			var ref protocol.AgentRef
+			if err := jsonfile.Read(path, &ref); err != nil {
+				return nil, err
+			}
+			if s.readyPath(ref) != path {
+				return nil, fmt.Errorf("invalid ready record %q", name)
+			}
+			r, err := s.read(ref)
+			if errors.Is(err, protocol.ErrNotFound) || (err == nil && !runnable(r)) {
+				if err := os.Remove(path); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if time.Now().Before(r.Checkpoint.RetryAfter) {
+				continue
+			}
+			refs = append(refs, ref)
+		}
+		if len(names) == 0 {
+			break
 		}
 	}
 	return refs, nil
 }
 
-func (s *Store) Append(ctx context.Context, ref protocol.AgentRef, event protocol.Event) (protocol.EventSeq, error) {
-	encoded, err := json.Marshal(event)
+func (s *Store) ReadAfter(ctx context.Context, ref protocol.AgentRef, after protocol.EventSeq) ([]protocol.QueuedEvent, error) {
+	r, err := s.load(ctx, ref)
+	if err != nil {
+		return nil, err
+	}
+	first := min(max(after, r.Checkpoint.ConsumedThrough), r.LastSequence) - r.Checkpoint.ConsumedThrough
+	return r.Pending[first:], nil
+}
+
+func (s *Store) PendingCount(ctx context.Context, ref protocol.AgentRef, after protocol.EventSeq) (int, error) {
+	r, err := s.load(ctx, ref)
 	if err != nil {
 		return 0, err
 	}
-	hash := sha256.Sum256(encoded)
-	fingerprint := hex.EncodeToString(hash[:])
-	var sequence protocol.EventSeq
-	err = s.change(ctx, func(data *database) error {
-		agent, err := data.agent(ref)
-		if err != nil {
-			return err
-		}
-		if previous, exists := agent.Seen[event.ID]; exists {
-			if previous.Fingerprint != fingerprint {
-				return protocol.ErrConflict
-			}
-			sequence = previous.Sequence
-			return errUnchanged
-		}
-		agent.LastSequence++
-		sequence = agent.LastSequence
-		agent.Pending = append(agent.Pending, protocol.QueuedEvent{Seq: sequence, ReceivedAt: time.Now().UTC(), Event: event})
-		if agent.Seen == nil {
-			agent.Seen = make(map[string]receipt)
-		}
-		agent.Seen[event.ID] = receipt{Sequence: sequence, Fingerprint: fingerprint}
-		return nil
-	})
-	if err != nil {
-		return 0, err
-	}
-	return sequence, nil
-}
-
-func (s *Store) ReadAfter(ctx context.Context, ref protocol.AgentRef, consumed protocol.EventSeq) ([]protocol.QueuedEvent, error) {
-	data, err := s.load(ctx)
-	if err != nil {
-		return nil, err
-	}
-	agent, err := data.agent(ref)
-	if err != nil {
-		return nil, err
-	}
-	index, found := slices.BinarySearchFunc(agent.Pending, consumed, compareSequence)
-	if found {
-		index++
-	}
-	return agent.Pending[index:], nil
-}
-
-func compareSequence(event protocol.QueuedEvent, seq protocol.EventSeq) int {
-	if event.Seq < seq {
-		return -1
-	}
-	if event.Seq > seq {
-		return 1
-	}
-	return 0
-}
-
-func (data *database) agent(ref protocol.AgentRef) (*record, error) {
-	agent := data.Workspaces[ref.WorkspaceID][ref.AgentID]
-	if agent == nil {
-		return nil, protocol.ErrNotFound
-	}
-	return agent, nil
-}
-
-func (s *Store) load(ctx context.Context) (*database, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return s.read()
-}
-
-var errUnchanged = errors.New("data unchanged")
-
-func (s *Store) change(ctx context.Context, mutate func(*database) error) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	data, err := s.read()
-	if err != nil {
-		return err
-	}
-	if err := mutate(data); errors.Is(err, errUnchanged) {
-		return nil
-	} else if err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	s.status = statusIndex{}
-	if err := s.write(data); err != nil {
-		return err
-	}
-	if s.path == "" {
-		s.status = buildStatusIndex(nil, data)
-		return nil
-	}
-	// Use the just-persisted data to refresh the polling view. If stat
-	// fails, leave it invalid; the next read will check the file again.
-	if info, err := os.Stat(s.path); err == nil {
-		s.status = buildStatusIndex(info, data)
-	}
-	return nil
+	return int(r.LastSequence - min(max(after, r.Checkpoint.ConsumedThrough), r.LastSequence)), nil
 }
 
 func (s *Store) ReadHistory(ctx context.Context, ref protocol.AgentRef, after, through history.Seq) ([]history.Entry, error) {
-	data, err := s.load(ctx)
+	r, err := s.load(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
-	agent, err := data.agent(ref)
-	if err != nil {
-		return nil, err
-	}
-	if after > through || through > agent.Checkpoint.HistoryThrough {
+	if after > through || through > r.Checkpoint.HistoryThrough {
 		return nil, protocol.ErrInvalid
 	}
-	return slices.Clone(agent.History[after:through]), nil
+	return slices.Clone(r.History[after:through]), nil
 }

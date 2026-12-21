@@ -3,13 +3,17 @@ package zeroloop
 
 import (
 	"context"
+	"errors"
 
 	"github.com/akzj/zeroloop/checkpoint"
 	"github.com/akzj/zeroloop/history"
-	"github.com/akzj/zeroloop/mailbox"
 	"github.com/akzj/zeroloop/modelcontext"
 	"github.com/akzj/zeroloop/protocol"
 )
+
+// ErrRetryDelivery keeps a committed delivery pending and releases the runner
+// until a later retry. Use it when the external receiver may be unavailable.
+var ErrRetryDelivery = errors.New("retry pending delivery")
 
 var (
 	ErrClosed        = protocol.ErrClosed
@@ -82,16 +86,6 @@ type Handler interface {
 	Handle(context.Context, AgentRef, Delivery) error
 }
 
-type Mailbox = mailbox.Mailbox
-
-// Wakeups carries ready-to-check hints. Notify must be nonblocking with respect
-// to consumers and may coalesce unread hints. Next returns an error only when
-// its context is cancelled.
-type Wakeups interface {
-	Notify(AgentRef)
-	Next(context.Context) (AgentRef, error)
-}
-
 // UpdateContext is an optional host hook at a model boundary. The hook may
 // synchronously apply a new active context using apply, or leave it unchanged.
 // The engine does not choose when or how to compact. Apply is scoped to this
@@ -99,12 +93,11 @@ type Wakeups interface {
 type UpdateContext func(ctx context.Context, input ModelInput, usage *modelcontext.Usage, apply func(summary string, from history.Seq) error)
 
 type Options struct {
-	// Deprecated: runs are dispatched to per-agent goroutines. Workers is ignored.
-	Workers       int
+	// MaxActive bounds resident runs. Zero uses 32.
+	MaxActive     int
+	MaxModelCalls int // per activation; zero leaves the limit to the host
 	Model         Model
 	Handler       Handler
 	Store         Store
-	Mailbox       Mailbox
-	Wakeups       Wakeups
 	UpdateContext UpdateContext
 }

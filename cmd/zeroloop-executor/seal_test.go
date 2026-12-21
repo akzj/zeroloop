@@ -22,7 +22,7 @@ func TestSealTaskOutputOmitsPlaintext(t *testing.T) {
 	if _, err := rand.Read(master); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("ZEROLOOP_TEST_SEAL_MASTER", string(master))
+	t.Setenv("ZEROLOOP_TEST_SEAL_MASTER", hex.EncodeToString(master))
 	marker := "SECRET-STDOUT-MARKER-42"
 	opts := connectOpts{
 		sealDir: dir, sealMasterEnv: "ZEROLOOP_TEST_SEAL_MASTER",

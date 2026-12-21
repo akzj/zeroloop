@@ -211,10 +211,10 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 		defer n.CloseIdleConnections()
 		executor.WatchHints = n.Watch
 	}
-	workers := &centerworker.Hub{Identity: workerIdentity, Store: st, Timeout: 60 * time.Second}
+	workers := &centerworker.Hub{Identity: workerIdentity}
 	workerRoutes := http.NewServeMux()
-	workerRoutes.Handle("POST /v1/jobs", jobSubmitHandler(workerIdentity, scheduler, st, workers))
-	workerRoutes.Handle("POST /v1/agent-tools/{action}", agentToolsHandler(workerIdentity, workers, st))
+	workerRoutes.Handle("POST /v1/jobs", jobSubmitHandler(workerIdentity, scheduler, st, st.ResolveAgentScope))
+	workerRoutes.Handle("POST /v1/agent-tools/{action}", agentToolsHandler(workerIdentity, st))
 	workerRoutes.Handle("/", workers)
 	executorRoutes := http.NewServeMux()
 	mountExecutorJobs(executorRoutes, identity, st, st, st)
@@ -260,7 +260,7 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	webRoutes.Handle("POST /v1/admin/keysvc/retry", admin(adminKeysvcRetryHandler(web, keysvc)))
 	webRoutes.Handle("GET /v1/admin/alerts", admin(adminAlertsHandler(web, alerts)))
 	mountJobsWebAPI(webRoutes, web, st)
-	mountChatAPI(webRoutes, web, st, workers.Reply)
+	mountChatAPI(webRoutes, web, st)
 	spa, err := newSPA(ui.Dist, webDir, func(r *http.Request) bool {
 		_, err := web.User(r)
 		return err == nil
@@ -270,8 +270,9 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	}
 	webRoutes.Handle("/", spa)
 	relayCtx, stopRelay := context.WithCancel(ctx)
-	defer stopRelay()
-	go relayPeerMessages(relayCtx, st, workers)
+	relayDone := make(chan struct{})
+	go func() { defer close(relayDone); relayChat(relayCtx, st, workers) }()
+	defer func() { stopRelay(); <-relayDone }()
 	webTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{webCert}}
 	nodeTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{nodeCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, SessionTicketsDisabled: true}
 	enrollTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{enrollCert}}

@@ -81,7 +81,7 @@ func TestResponsesSessionCompactsAtThreshold(t *testing.T) {
 	}
 	defer session.Close(ctx)
 	for _, text := range []string{"old-turn", "recent-turn", "next-turn"} {
-		if reply, err := session.Turn(ctx, "ws", "agent", text, centerpolicy.Subject{}); err != nil || reply != "answer" {
+		if reply, err := session.testMessage(ctx, "ws", "agent", text, centerpolicy.Subject{}); err != nil || reply != "answer" {
 			t.Fatalf("%s: reply=%q err=%v", text, reply, err)
 		}
 	}

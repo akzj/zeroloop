@@ -12,7 +12,6 @@ import (
 
 	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/jsonstore"
-	"github.com/akzj/zeroloop/wakequeue"
 )
 
 type modelInput struct {
@@ -166,54 +165,27 @@ func TestStartupRecoversPendingBeforeNotificationAndKeepsStoppedAgent(t *testing
 	}
 }
 
-type observedWakeups struct {
-	zeroloop.Wakeups
-	notify func(zeroloop.AgentRef)
-}
-
-func (w observedWakeups) Notify(ref zeroloop.AgentRef) {
-	w.notify(ref)
-	w.Wakeups.Notify(ref)
-}
-
-func TestPostNotifiesOnlyAfterWritingToJSON(t *testing.T) {
+func TestPostPersistsRunnableAgentAndRejectsConflictingEvent(t *testing.T) {
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "data.json")
+	path := filepath.Join(t.TempDir(), "agents")
 	store := openStore(t, path)
-	notifications := make(chan error, 2)
-	options := optionsFor(store, func(context.Context, modelInput) (zeroloop.ModelOutput, error) {
-		return wait(), nil
-	})
-	options.Wakeups = observedWakeups{Wakeups: options.Wakeups, notify: func(ref zeroloop.AgentRef) {
-		reopened, err := jsonstore.Open(path)
-		if err == nil {
-			var pending []zeroloop.QueuedEvent
-			pending, err = reopened.ReadAfter(ctx, ref, 0)
-			if err == nil && (len(pending) != 1 || pending[0].ID != "committed") {
-				err = errors.New("notification preceded the pending message")
-			}
-		}
-		notifications <- err
-	}}
-	engine := newEngine(t, options)
-	createAgent(t, engine, agent)
-	must(t, engine.Stop(ctx, agent))
-	post(t, engine, agent, zeroloop.Event{ID: "committed", Kind: zeroloop.UserMessage})
-	must(t, receive(t, notifications))
-	_, err := engine.Post(ctx, agent, zeroloop.Event{
-		ID: "committed", Kind: zeroloop.UserMessage, Payload: json.RawMessage(`"different"`),
-	})
+	must(t, store.CreateWorkspace(ctx, agent.WorkspaceID))
+	must(t, store.CreateAgent(ctx, agent, zeroloop.Checkpoint{State: zeroloop.Waiting}))
+	_, err := store.Append(ctx, agent, zeroloop.Event{ID: "committed", Kind: zeroloop.UserMessage})
+	must(t, err)
+	reopened := openStore(t, path)
+	ready, err := reopened.ListRunnable(ctx, 4)
+	must(t, err)
+	if !reflect.DeepEqual(ready, []zeroloop.AgentRef{agent}) {
+		t.Fatalf("durable readiness: %v", ready)
+	}
+	_, err = reopened.Append(ctx, agent, zeroloop.Event{ID: "committed", Kind: zeroloop.UserMessage, Payload: json.RawMessage(`"different"`)})
 	if !errors.Is(err, zeroloop.ErrConflict) {
 		t.Fatalf("expected conflicting event, got %v", err)
 	}
-	select {
-	case <-notifications:
-		t.Fatal("failed append triggered a notification")
-	default:
-	}
 }
 
-func TestCloseParksCleanRunningCheckpoint(t *testing.T) {
+func TestCloseKeepsInterruptedRunRecoverable(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "data.json")
 	store := openStore(t, path)
@@ -241,8 +213,8 @@ func TestCloseParksCleanRunningCheckpoint(t *testing.T) {
 
 	record, err := openStore(t, path).Load(ctx, agent)
 	must(t, err)
-	if record.Checkpoint.State != zeroloop.Waiting {
-		t.Fatalf("shutdown checkpoint state = %q, want waiting", record.Checkpoint.State)
+	if record.Checkpoint.State != zeroloop.Running {
+		t.Fatalf("shutdown checkpoint state = %q, want running", record.Checkpoint.State)
 	}
 	if len(record.Checkpoint.Deliveries) != 0 {
 		t.Fatalf("unexpected deliveries after clean shutdown: %+v", record.Checkpoint.Deliveries)
@@ -465,7 +437,7 @@ func assertExchange(t *testing.T, got *zeroloop.ModelExchange, wantRequest, want
 
 func optionsFor(store *jsonstore.Store, model modelFunc) zeroloop.Options {
 	return zeroloop.Options{
-		Model: model, Store: store, Mailbox: store, Wakeups: wakequeue.New(),
+		Model: model, Store: store,
 		Handler: handlerFunc(func(context.Context, zeroloop.AgentRef, zeroloop.Delivery) error { return nil }),
 	}
 }

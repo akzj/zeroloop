@@ -219,13 +219,20 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	workerHTTP := &http.Client{Transport: &http.Transport{TLSClientConfig: workerTLS}, Timeout: 5 * time.Second}
 	defer workerHTTP.CloseIdleConnections()
 	workerDone := make(chan error, 1)
+	startWorker := make(chan struct{})
+	inbox := make(chan centerstore.InboxDelivery, 1)
 	go func() {
+		select {
+		case <-startWorker:
+		case <-ctx.Done():
+			workerDone <- ctx.Err()
+			return
+		}
 		workerDone <- (&centerworker.Client{
-			HTTP: workerHTTP, BaseURL: "https://" + cfg.Worker.Address, Turn: centerworker.StubTurn,
+			HTTP: workerHTTP, BaseURL: "https://" + cfg.Worker.Address, Post: func(_ context.Context, msg centerstore.InboxDelivery) error { inbox <- msg; return nil },
 		}).Run(ctx)
 	}()
-	defer func() { <-workerDone }()
-	time.Sleep(50 * time.Millisecond)
+	defer func() { cancel(); <-workerDone }()
 
 	authed := func(cookie string) *http.Client {
 		return &http.Client{
@@ -282,13 +289,41 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces/ws1/agents", `{"id":"agent","name":"bot"}`, http.StatusOK)
 	doJSON(otherClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces/ws1/agents", `{"id":"x","name":"x"}`, http.StatusNotFound)
 
-	raw := doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces/ws1/agents/agent/messages", `{"text":"hello"}`, http.StatusOK)
-	var msgs []centerstore.ChatMessage
-	if json.Unmarshal(raw, &msgs) != nil || len(msgs) != 2 || msgs[0].Kind != centerstore.ChatUser || msgs[1].Kind != centerstore.ChatAssistant {
-		t.Fatalf("transcript: %s", raw)
+	chatURL := cfg.WebOrigin + "/v1/workspaces/ws1/agents/agent/messages"
+	raw := doJSON(ownerClient, http.MethodPost, chatURL, `{"id":"event-1","text":"hello"}`, http.StatusAccepted)
+	var queued centerstore.ChatMessage
+	if json.Unmarshal(raw, &queued) != nil || queued.ID != "event-1" || queued.Delivery != "pending" {
+		t.Fatalf("receipt: %s", raw)
 	}
-	if msgs[1].Text != "worker: hello" || strings.HasPrefix(msgs[1].Text, "echo:") {
-		t.Fatalf("worker reply: %q", msgs[1].Text)
+	close(startWorker)
+	select {
+	case msg := <-inbox:
+		if msg.Event.ID != "chat:"+queued.ID || string(msg.Event.Payload) != `"hello"` {
+			t.Fatalf("worker inbox: %+v", msg)
+		}
+	case <-ctx.Done():
+		t.Fatal("pending event was not delivered")
+	}
+
+	send, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+cfg.Worker.Address+"/v1/agent-tools/send_to",
+		strings.NewReader(`{"workspace_id":"ws1","agent_id":"agent","id":"user","message":"worker: hello","delivery_id":"1"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	send.Header.Set("X-Zeroloop-Source-Event", queued.ID)
+	res, err = workerHTTP.Do(send)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("send_to status: %d", res.StatusCode)
+	}
+	raw = doJSON(ownerClient, http.MethodGet, chatURL, "", http.StatusOK)
+	var msgs []centerstore.ChatMessage
+	if json.Unmarshal(raw, &msgs) != nil || len(msgs) != 2 || msgs[0].Kind != centerstore.ChatUser ||
+		msgs[1].Kind != centerstore.ChatAssistant || msgs[1].Text != "worker: hello" {
+		t.Fatalf("transcript: %s", raw)
 	}
 	doJSON(otherClient, http.MethodGet, cfg.WebOrigin+"/v1/workspaces/ws1/agents/agent/messages", "", http.StatusNotFound)
 
@@ -305,5 +340,7 @@ func cookieJar(origin, secret string) http.CookieJar {
 	return jar{u.URL.Host: {{Name: "__Host-zl-session", Value: secret, Path: "/", Secure: true, HttpOnly: true}}}
 }
 
-func (j jar) SetCookies(u *url.URL, cookies []*http.Cookie) { j[u.Host] = append(j[u.Host], cookies...) }
-func (j jar) Cookies(u *url.URL) []*http.Cookie             { return j[u.Host] }
+func (j jar) SetCookies(u *url.URL, cookies []*http.Cookie) {
+	j[u.Host] = append(j[u.Host], cookies...)
+}
+func (j jar) Cookies(u *url.URL) []*http.Cookie { return j[u.Host] }

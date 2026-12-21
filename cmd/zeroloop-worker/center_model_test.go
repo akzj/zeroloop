@@ -17,28 +17,53 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
-	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centerworker"
 	"github.com/akzj/zeroloop/internal/workeragent"
 )
 
-func TestCenterTurnUsesModelSession(t *testing.T) {
+func TestWorkerAcceptsOtherAgentsWhileModelIsBusy(t *testing.T) {
 	t.Setenv("OPENAI_BASE_URL", "https://ambient.invalid/v1")
 	t.Setenv("OPENAI_API_KEY", "ambient")
+	slow := make(chan struct{})
+	release := make(chan struct{})
+	var unblock sync.Once
+	defer unblock.Do(func() { close(release) })
+	fast := make(chan struct{})
 	model := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
 			http.Error(w, "path", 404)
 			return
 		}
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "slow input") {
+			select {
+			case <-slow:
+			default:
+				close(slow)
+			}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+		} else {
+			select {
+			case <-fast:
+			default:
+				close(fast)
+			}
+		}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"model-ok","tool_calls":[{"type":"function","id":"call_1","function":{"name":"wait","arguments":"{}"}}]}}]}`)
 	}))
 	defer model.Close()
+	defer unblock.Do(func() { close(release) })
 	modelCA := filepath.Join(t.TempDir(), "model-ca.pem")
 	if err := os.WriteFile(modelCA, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: model.Certificate().Raw}), 0600); err != nil {
 		t.Fatal(err)
@@ -58,7 +83,7 @@ func TestCenterTurnUsesModelSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hub := &centerworker.Hub{Identity: auth, Store: store, Timeout: 10 * time.Second}
+	hub := &centerworker.Hub{Identity: auth}
 	server := httptest.NewUnstartedServer(hub)
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)
 	roots := x509.NewCertPool()
@@ -84,41 +109,39 @@ func TestCenterTurnUsesModelSession(t *testing.T) {
 	go func() {
 		done <- (&centerworker.Client{
 			HTTP: &http.Client{Transport: tr}, BaseURL: base,
-			Turn: func(ctx context.Context, ws, agent, text string, owner centerpolicy.Subject) (string, error) {
-				return sess.Turn(ctx, ws, agent, text, owner)
-			},
+			Post: sess.Post,
 		}).Run(ctx)
 	}()
 
-	owner := centerpolicy.Subject{Issuer: "https://idp.fixture", ID: "user-a"}
-	if _, err := store.CreateWorkspace(ctx, owner, "ws1"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.CreateAgent(ctx, owner, "ws1", "agent", "bot"); err != nil {
-		t.Fatal(err)
-	}
-	user, err := store.AppendMessage(ctx, owner, centerstore.ChatMessage{
-		WorkspaceID: "ws1", AgentID: "agent", Kind: centerstore.ChatUser, Text: "hello",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if err := hub.Reply(ctx, owner, user); err == nil {
-			break
-		} else if time.Now().After(deadline) {
-			t.Fatalf("reply: %v", err)
+	for hub.Worker() == "" {
+		select {
+		case <-ctx.Done():
+			t.Fatal("worker did not attach")
+		case <-time.After(time.Millisecond):
 		}
-		time.Sleep(20 * time.Millisecond)
 	}
-	msgs, err := store.ListMessages(ctx, owner, "ws1", "agent", 100)
-	if err != nil || len(msgs) != 2 || msgs[1].Text != "model-ok" {
-		t.Fatalf("transcript: %+v %v", msgs, err)
+	post := func(msg centerstore.ChatMessage) {
+		postCtx, stop := context.WithTimeout(ctx, time.Second)
+		defer stop()
+		if err := hub.Deliver(postCtx, "worker-a", centerstore.ChatDelivery(msg)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if strings.HasPrefix(msgs[1].Text, "worker:") || strings.HasPrefix(msgs[1].Text, "echo:") {
-		t.Fatalf("stub leaked: %q", msgs[1].Text)
+	post(centerstore.ChatMessage{ID: "event-a", WorkspaceID: "ws1", AgentID: "slow", Kind: centerstore.ChatUser, Text: "slow input"})
+	select {
+	case <-slow:
+	case <-ctx.Done():
+		t.Fatal("slow Agent did not start")
 	}
+	post(centerstore.ChatMessage{ID: "event-b", WorkspaceID: "ws1", AgentID: "fast", Kind: centerstore.ChatUser, Text: "fast input", FromAgent: "peer"})
+
+	select {
+	case <-fast:
+	case <-ctx.Done():
+		t.Fatal("fast Agent waited for slow Agent")
+	}
+	unblock.Do(func() { close(release) })
+
 	cancel()
 	<-done
 }

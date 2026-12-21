@@ -21,7 +21,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerworker"
 	"github.com/akzj/zeroloop/internal/servicehttp"
 	"github.com/akzj/zeroloop/internal/workeragent"
@@ -40,7 +39,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	flags := flag.NewFlagSet("zeroloop-worker", flag.ContinueOnError)
 	flags.SetOutput(log)
 	flags.Usage = func() {
-		fmt.Fprintln(log, "usage: zeroloop-worker -url URL -cert FILE -key FILE -ca FILE -config FILE [-sign-key FILE -seal-master-env NAME -seal-recipient HEX] [-state-dir DIR]")
+		fmt.Fprintln(log, "usage: zeroloop-worker -url URL -cert FILE -key FILE -ca FILE -config FILE [-sign-key FILE -seal-master-env NAME -seal-recipient HEX] -state-dir DIR [-max-active N]")
 		fmt.Fprintln(log, "       zeroloop-worker redeem -enroll-url URL -ca FILE -invite-id ID -token TOKEN -out-dir DIR")
 	}
 	base := flags.String("url", "", "Center Worker HTTPS origin")
@@ -51,14 +50,15 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	signKeyFile := flags.String("sign-key", "", "optional Ed25519 private key PEM for run_registered_task")
 	sealMasterEnv := flags.String("seal-master-env", "", "env var holding seal master secret (>=32 bytes); required with -sign-key")
 	sealRecipient := flags.String("seal-recipient", "", "32-byte recipient public key as hex; required with -sign-key")
-	stateDir := flags.String("state-dir", "", "optional durable session directory (default: in-memory)")
+	stateDir := flags.String("state-dir", "", "required durable Agent directory")
+	maxActive := flags.Int("max-active", 32, "maximum Agent runs in flight")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
 	}
-	if *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || *config == "" || flags.NArg() != 0 {
+	if *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || *config == "" || *stateDir == "" || *maxActive < 1 || flags.NArg() != 0 {
 		flags.Usage()
 		return 2
 	}
@@ -67,7 +67,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		fmt.Fprintln(log, err)
 		return 2
 	}
-	cfg.StateDir = *stateDir
+	cfg.StateDir, cfg.MaxActive = *stateDir, *maxActive
 
 	cert, err := tls.LoadX509KeyPair(*certFile, *keyFile)
 	if err != nil {
@@ -134,9 +134,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	client := &centerworker.Client{
 		HTTP:    httpClient,
 		BaseURL: centerBase,
-		Turn: func(ctx context.Context, workspaceID, agentID, text string, owner centerpolicy.Subject) (string, error) {
-			return sess.Turn(ctx, workspaceID, agentID, text, owner)
-		},
+		Post:    sess.Post,
 	}
 	if err := client.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(log, err)

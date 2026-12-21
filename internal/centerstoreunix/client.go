@@ -128,12 +128,16 @@ func (c *Client) PublishJobOutput(ctx context.Context, q centerstore.JobOutputUp
 func (c *Client) ReadAgentJob(ctx context.Context, q centerstore.JobReadRequest) (centerstore.JobRead, error) {
 	return call[centerstore.JobRead](ctx, c, "read-agent-job", q)
 }
-func (c *Client) ClaimPeerMessage(ctx context.Context) (centerstore.ChatMessage, error) {
-	return call[centerstore.ChatMessage](ctx, c, "claim-peer-message", struct{}{})
+func (c *Client) NextInbox(ctx context.Context, worker string) (centerstore.InboxDelivery, error) {
+	return call[centerstore.InboxDelivery](ctx, c, "next-inbox", lookup{worker})
 }
-func (c *Client) FinishPeerMessage(ctx context.Context, q centerstore.PeerResult) (struct{}, error) {
-	return call[struct{}](ctx, c, "finish-peer-message", q)
+func (c *Client) AcknowledgeInbox(ctx context.Context, q centerstore.ChatReceipt) (struct{}, error) {
+	return call[struct{}](ctx, c, "acknowledge-inbox", q)
 }
+func (c *Client) ResolveAgentScope(ctx context.Context, q centerstore.ChatOrigin) (centerstore.JobScope, error) {
+	return call[centerstore.JobScope](ctx, c, "resolve-agent-scope", q)
+}
+
 func (c *Client) PendingFor(ctx context.Context, s centerstore.Session, limit int) ([]centerstore.Job, error) {
 	return call[[]centerstore.Job](ctx, c, "pending", pending{s, limit})
 }

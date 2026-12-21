@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -32,11 +31,11 @@ type JobClient struct {
 	SealRecipient [32]byte
 }
 
-func (c *JobClient) Submit(ctx context.Context, owner centerpolicy.Subject, workspaceID, agentID, executorID, task string) (string, error) {
-	return c.submit(ctx, owner, workspaceID, agentID, executorID, task, "task", "v1", "", "")
+func (c *JobClient) SubmitRegistered(ctx context.Context, ref zeroloop.AgentRef, executorID, task, sourceID, jobID string) (string, error) {
+	return c.submit(ctx, ref, executorID, task, "task", "v1", sourceID, jobID)
 }
 
-func (c *JobClient) submit(ctx context.Context, owner centerpolicy.Subject, workspaceID, agentID, executorID, input, operation, version, turnID, stableID string) (string, error) {
+func (c *JobClient) submit(ctx context.Context, ref zeroloop.AgentRef, executorID, input, operation, version, sourceID, jobID string) (string, error) {
 	if c == nil || c.HTTP == nil || c.BaseURL == "" || len(c.SignKey) == 0 {
 		return "", errors.New("job client unavailable")
 	}
@@ -45,17 +44,10 @@ func (c *JobClient) submit(ctx context.Context, owner centerpolicy.Subject, work
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if !idPattern.MatchString(workspaceID) || !idPattern.MatchString(agentID) ||
+	if !idPattern.MatchString(string(ref.WorkspaceID)) || !idPattern.MatchString(string(ref.AgentID)) ||
 		!idPattern.MatchString(executorID) || (operation == "task" && !idPattern.MatchString(input)) ||
 		(operation == "shell" && (strings.TrimSpace(input) == "" || len(input) > 4096)) {
 		return "", errors.New("invalid task request")
-	}
-	jobID, err := newJobID()
-	if err != nil {
-		return "", err
-	}
-	if stableID != "" {
-		jobID = stableID
 	}
 	contentRef, err := newJobID()
 	if err != nil {
@@ -81,7 +73,7 @@ func (c *JobClient) submit(ctx context.Context, owner centerpolicy.Subject, work
 	body, err := json.Marshal(map[string]any{
 		"id": jobID, "executor_id": executorID, "content_ref": contentRef,
 		"authorization": centerpolicy.Request{
-			User: owner, WorkspaceID: workspaceID, AgentID: agentID,
+			WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID),
 			ExecutorID: executorID, Operation: operation,
 		},
 		"envelope": centertask.NewEnvelope(payload, sig),
@@ -95,7 +87,7 @@ func (c *JobClient) submit(ctx context.Context, owner centerpolicy.Subject, work
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Zeroloop-Turn", turnID)
+	req.Header.Set("X-Zeroloop-Source-Event", sourceID)
 	res, err := c.HTTP.Do(req)
 	if err != nil {
 		return "", err
@@ -103,7 +95,7 @@ func (c *JobClient) submit(ctx context.Context, owner centerpolicy.Subject, work
 	defer res.Body.Close()
 	raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("job submit %d: %s", res.StatusCode, raw)
+		return "", toolHTTPError(res.StatusCode)
 	}
 	var out struct {
 		ID string `json:"id"`
@@ -123,47 +115,19 @@ func newJobID() (string, error) {
 }
 
 type taskTools struct {
-	jobs          *JobClient
-	post          func(context.Context, zeroloop.AgentRef, zeroloop.Event) (zeroloop.EventSeq, error)
-	owner         func() centerpolicy.Subject
-	control       *toolClient
-	turnID        func() string
-	markDelivered func()
+	jobs    *JobClient
+	post    func(context.Context, zeroloop.AgentRef, zeroloop.Event) (zeroloop.EventSeq, error)
+	control *toolClient
 }
 
-func (t taskTools) Handle(ctx context.Context, ref zeroloop.AgentRef, out zeroloop.Delivery) error {
-	switch out.Message.Kind {
+func (t taskTools) Handle(ctx context.Context, ref zeroloop.AgentRef, d zeroloop.Delivery) error {
+	switch d.Message.Kind {
 	case zeroloop.AssistantMessage:
-		return nil
-	case zeroloop.Wait:
-		if out.Message.ToolName != waitTool {
-			return errors.New("unsupported wait tool")
-		}
-		return nil
+		return nil // user-visible messages are explicit send_to effects
 	case zeroloop.ToolCall:
-		if out.Message.CallID == "" {
-			return errors.New("unsupported tool")
-		}
-		if out.Message.ToolName != taskTool {
-			return t.handleTool(ctx, ref, out)
-		}
-		var args struct {
-			ExecutorID string `json:"executor_id"`
-			Task       string `json:"task"`
-		}
-		if json.Unmarshal(out.Message.Payload, &args) != nil || args.ExecutorID == "" || args.Task == "" {
-			return errors.New("invalid task tool arguments")
-		}
-		if t.jobs == nil || t.post == nil || t.owner == nil {
-			return errors.New("task submit unavailable")
-		}
-		jobID, err := t.jobs.Submit(ctx, t.owner(), string(ref.WorkspaceID), string(ref.AgentID), args.ExecutorID, args.Task)
-		if err != nil {
-			return err
-		}
-		return t.result(ctx, ref, out, map[string]string{"job_id": jobID})
+		return t.handleTool(ctx, ref, d)
 	default:
-		return errors.New("only assistant text and registered task tools may be delivered")
+		return errors.New("unsupported Agent delivery")
 	}
 }
 

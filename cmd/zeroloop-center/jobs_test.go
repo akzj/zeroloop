@@ -1,0 +1,413 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"io"
+	"log"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/akzj/zeroloop/internal/centerexecutor"
+	"github.com/akzj/zeroloop/internal/centeridentity"
+	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerschedule"
+	"github.com/akzj/zeroloop/internal/centerstore"
+	"github.com/akzj/zeroloop/internal/centertask"
+	"github.com/akzj/zeroloop/internal/workeragent"
+)
+
+func TestJobsSubmitSignedAndFinishWithoutChat(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	s, err := centerstore.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := centerpolicy.Subject{Issuer: "https://idp.fixture", ID: "user-a"}
+	if _, err := s.CreateWorkspace(ctx, owner, "ws1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateAgent(ctx, owner, "ws1", "agent", "bot"); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.ListMessages(ctx, owner, "ws1", "agent", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	workerCert, workerLeaf := testNodeCert(t, "worker", "worker-a")
+	execCert, execLeaf := testNodeCert(t, "executor", "node-a")
+	if _, err := s.RegisterWorker(ctx, "worker-a", centeridentity.PublicKeyHash(workerLeaf)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RegisterExecutor(ctx, "operator", "node-a", "node-a"); err != nil {
+		t.Fatal(err)
+	}
+	req := centerpolicy.Request{
+		User: owner, WorkspaceID: "ws1", AgentID: "agent", ExecutorID: "node-a", Operation: "task",
+	}
+	if _, err := s.ReplacePolicy(ctx, 0, []centerstore.Grant{{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
+		t.Fatal(err)
+	}
+
+	workerRoots := x509.NewCertPool()
+	workerRoots.AddCert(workerLeaf)
+	execRoots := x509.NewCertPool()
+	execRoots.AddCert(execLeaf)
+	workerAuth, err := centeridentity.New(s, centeridentity.Worker, "edge.fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	execAuth, err := centeridentity.New(jobsExecPins{s: s, pins: map[string][32]byte{"node-a": centeridentity.PublicKeyHash(execLeaf)}}, centeridentity.Executor, "edge.fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sched := centerschedule.Scheduler{CenterID: "center-a", Store: s, Authority: s}
+	stash := newEnvelopeStash()
+
+	workerMux := http.NewServeMux()
+	mountWorkerJobs(workerMux, workerAuth, sched, stash)
+	workerSrv := httptest.NewUnstartedServer(workerMux)
+	workerSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	workerSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: workerRoots}
+	workerSrv.StartTLS()
+	defer workerSrv.Close()
+
+	execMux := http.NewServeMux()
+	mountExecutorJobs(execMux, execAuth, s, stash)
+	execMux.Handle("/", centerexecutor.Handler{Identity: execAuth, Scheduler: sched, ReconcileInterval: 10 * time.Millisecond})
+	execSrv := httptest.NewUnstartedServer(execMux)
+	execSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	execSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: execRoots}
+	execSrv.StartTLS()
+	defer execSrv.Close()
+
+	_, signKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signPub := signKey.Public().(ed25519.PublicKey)
+
+	wTr := workerSrv.Client().Transport.(*http.Transport).Clone()
+	wTr.TLSClientConfig.Certificates = []tls.Certificate{workerCert}
+	defer wTr.CloseIdleConnections()
+	jobs := &workeragent.JobClient{
+		HTTP: &http.Client{Transport: wTr}, BaseURL: workerSrv.URL, SignKey: signKey,
+	}
+	jobID, err := jobs.Submit(ctx, owner, "ws1", "agent", "node-a", "uptime")
+	if err != nil || jobID == "" {
+		t.Fatalf("submit: %q %v", jobID, err)
+	}
+
+	eTr := execSrv.Client().Transport.(*http.Transport).Clone()
+	eTr.TLSClientConfig.Certificates = []tls.Certificate{execCert}
+	defer eTr.CloseIdleConnections()
+	httpClient := &http.Client{Transport: eTr}
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- (&centerexecutor.Client{
+			HTTP: httpClient, BaseURL: "wss" + execSrv.URL[len("https"):],
+			Verify: func(p centertask.Payload, sig []byte) error {
+				return centertask.Verify(signPub, p, sig, time.Now(), nil)
+			},
+			Launch: func(ctx context.Context, offer centerexecutor.Offer) (centertask.Payload, []byte, error) {
+				return loadSignedOffer(ctx, httpClient, execSrv.URL, offer)
+			},
+			Execute: func(_ context.Context, offer centerexecutor.Offer, p centertask.Payload) (int, string, error) {
+				if p.JobID != offer.JobID || p.Permission != "uptime" {
+					return 0, "", centertask.ErrInvalid
+				}
+				return 0, "local-logs", nil
+			},
+		}).Run(runCtx)
+	}()
+
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		job, err := s.Job(ctx, jobID)
+		if err == nil && job.State == centerstore.Finished && job.Result.ExitCode == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			stop()
+			t.Fatalf("job not finished: %+v %v client=%v", job, err, <-errCh)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	stop()
+	<-errCh
+
+	after, err := s.ListMessages(ctx, owner, "ws1", "agent", 100)
+	if err != nil || len(after) != len(before) {
+		t.Fatalf("chat polluted: before=%d after=%d err=%v", len(before), len(after), err)
+	}
+}
+
+func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	s, err := centerstore.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := centerpolicy.Subject{Issuer: "https://idp.fixture", ID: "user-a"}
+	workerCert, workerLeaf := testNodeCert(t, "worker", "worker-a")
+	execCert, execLeaf := testNodeCert(t, "executor", "node-a")
+	otherCert, otherLeaf := testNodeCert(t, "executor", "node-b")
+	if _, err := s.RegisterWorker(ctx, "worker-a", centeridentity.PublicKeyHash(workerLeaf)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RegisterExecutor(ctx, "operator", "node-a", "node-a"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RegisterExecutor(ctx, "operator", "node-b", "node-b"); err != nil {
+		t.Fatal(err)
+	}
+	// No policy grant — submit must conflict.
+	workerRoots := x509.NewCertPool()
+	workerRoots.AddCert(workerLeaf)
+	execRoots := x509.NewCertPool()
+	execRoots.AddCert(execLeaf)
+	execRoots.AddCert(otherLeaf)
+	workerAuth, err := centeridentity.New(s, centeridentity.Worker, "edge.fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	execAuth, err := centeridentity.New(jobsExecPins{s: s, pins: map[string][32]byte{
+		"node-a": centeridentity.PublicKeyHash(execLeaf),
+		"node-b": centeridentity.PublicKeyHash(otherLeaf),
+	}}, centeridentity.Executor, "edge.fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sched := centerschedule.Scheduler{CenterID: "center-a", Store: s, Authority: s}
+	stash := newEnvelopeStash()
+
+	workerMux := http.NewServeMux()
+	mountWorkerJobs(workerMux, workerAuth, sched, stash)
+	workerSrv := httptest.NewUnstartedServer(workerMux)
+	workerSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	workerSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: workerRoots}
+	workerSrv.StartTLS()
+	defer workerSrv.Close()
+
+	execMux := http.NewServeMux()
+	mountExecutorJobs(execMux, execAuth, s, stash)
+	execSrv := httptest.NewUnstartedServer(execMux)
+	execSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	execSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: execRoots}
+	execSrv.StartTLS()
+	defer execSrv.Close()
+
+	_, signKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wTr := workerSrv.Client().Transport.(*http.Transport).Clone()
+	wTr.TLSClientConfig.Certificates = []tls.Certificate{workerCert}
+	defer wTr.CloseIdleConnections()
+	jobs := &workeragent.JobClient{HTTP: &http.Client{Transport: wTr}, BaseURL: workerSrv.URL, SignKey: signKey}
+	if _, err := jobs.Submit(ctx, owner, "ws1", "agent", "node-a", "uptime"); err == nil {
+		t.Fatal("policy deny expected")
+	}
+
+	// Seed a job + envelope directly, then wrong executor must not fetch signed.
+	payload := centertask.Payload{
+		Purpose: "uptime", Version: "v1", ContentHash: centertask.HashContent([]byte("uptime")),
+		Permission: "uptime", TargetID: "node-a", JobID: "job-seed",
+		ExpiresAt: time.Now().Add(time.Minute).UTC().Truncate(time.Second),
+	}
+	sig, err := centertask.Sign(signKey, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Submit(ctx, centerstore.JobSpec{
+		ID: "job-seed", ExecutorID: "node-a", ContentRef: "uptime",
+		Authorization: centerpolicy.Request{User: owner, WorkspaceID: "ws1", AgentID: "agent", ExecutorID: "node-a", Operation: "task"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stash.Put(centertask.NewEnvelope(payload, sig))
+
+	otherTr := execSrv.Client().Transport.(*http.Transport).Clone()
+	otherTr.TLSClientConfig.Certificates = []tls.Certificate{otherCert}
+	defer otherTr.CloseIdleConnections()
+	res, err := (&http.Client{Transport: otherTr}).Get(execSrv.URL + "/v1/jobs/job-seed/signed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusForbidden {
+		t.Fatalf("wrong executor signed: %d", res.StatusCode)
+	}
+
+	targetTr := execSrv.Client().Transport.(*http.Transport).Clone()
+	targetTr.TLSClientConfig.Certificates = []tls.Certificate{execCert}
+	defer targetTr.CloseIdleConnections()
+	ok, err := (&http.Client{Transport: targetTr}).Get(execSrv.URL + "/v1/jobs/job-seed/signed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ok.Body.Close()
+	if ok.StatusCode != http.StatusOK {
+		t.Fatalf("target signed: %d", ok.StatusCode)
+	}
+}
+
+func TestJobsRejectTamperedEnvelope(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	s, err := centerstore.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := centerpolicy.Subject{Issuer: "https://idp.fixture", ID: "user-a"}
+	workerCert, workerLeaf := testNodeCert(t, "worker", "worker-a")
+	if _, err := s.RegisterWorker(ctx, "worker-a", centeridentity.PublicKeyHash(workerLeaf)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RegisterExecutor(ctx, "operator", "node-a", "node-a"); err != nil {
+		t.Fatal(err)
+	}
+	req := centerpolicy.Request{
+		User: owner, WorkspaceID: "ws1", AgentID: "agent", ExecutorID: "node-a", Operation: "task",
+	}
+	if _, err := s.ReplacePolicy(ctx, 0, []centerstore.Grant{{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
+		t.Fatal(err)
+	}
+	workerRoots := x509.NewCertPool()
+	workerRoots.AddCert(workerLeaf)
+	workerAuth, err := centeridentity.New(s, centeridentity.Worker, "edge.fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sched := centerschedule.Scheduler{CenterID: "center-a", Store: s, Authority: s}
+	stash := newEnvelopeStash()
+	mux := http.NewServeMux()
+	mountWorkerJobs(mux, workerAuth, sched, stash)
+	srv := httptest.NewUnstartedServer(mux)
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: workerRoots}
+	srv.StartTLS()
+	defer srv.Close()
+
+	_, signKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := centertask.Payload{
+		Purpose: "uptime", Version: "v1", ContentHash: centertask.HashContent([]byte("uptime")),
+		Permission: "uptime", TargetID: "node-a", JobID: "job-tamper",
+		ExpiresAt: time.Now().Add(time.Minute).UTC().Truncate(time.Second),
+	}
+	sig, err := centertask.Sign(signKey, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := centertask.NewEnvelope(payload, sig)
+	env.Purpose = "evil" // mismatch vs ContentRef / hash checks
+	body, _ := json.Marshal(map[string]any{
+		"id": "job-tamper", "executor_id": "node-a", "content_ref": "uptime",
+		"authorization": req, "envelope": env,
+	})
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.TLSClientConfig.Certificates = []tls.Certificate{workerCert}
+	defer tr.CloseIdleConnections()
+	res, err := (&http.Client{Transport: tr}).Post(srv.URL+"/v1/jobs", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusConflict {
+		t.Fatalf("tampered submit: %d", res.StatusCode)
+	}
+
+	replay := centertask.NewMemoryReplay()
+	good := payload
+	if err := centertask.Verify(signKey.Public().(ed25519.PublicKey), good, sig, time.Now(), replay); err != nil {
+		t.Fatal(err)
+	}
+	if err := centertask.Verify(signKey.Public().(ed25519.PublicKey), good, sig, time.Now(), replay); err != centertask.ErrReplay {
+		t.Fatalf("replay: %v", err)
+	}
+}
+
+// loadSignedOffer is duplicated from zeroloop-executor for Center-side fixtures.
+func loadSignedOffer(ctx context.Context, client *http.Client, httpsOrigin string, offer centerexecutor.Offer) (centertask.Payload, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, httpsOrigin+"/v1/jobs/"+offer.JobID+"/signed", nil)
+	if err != nil {
+		return centertask.Payload{}, nil, err
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return centertask.Payload{}, nil, err
+	}
+	defer res.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+	if err != nil {
+		return centertask.Payload{}, nil, err
+	}
+	if res.StatusCode != http.StatusOK {
+		return centertask.Payload{}, nil, centertask.ErrInvalid
+	}
+	env, err := centertask.UnmarshalEnvelope(raw)
+	if err != nil {
+		return centertask.Payload{}, nil, err
+	}
+	p := env.Payload()
+	if p.JobID != offer.JobID || p.Permission != offer.ContentRef ||
+		p.ContentHash != centertask.HashContent([]byte(offer.ContentRef)) {
+		return centertask.Payload{}, nil, centertask.ErrInvalid
+	}
+	return p, append([]byte(nil), env.Signature...), nil
+}
+
+type jobsExecPins struct {
+	s    *centerstore.JSON
+	pins map[string][32]byte
+}
+
+func (r jobsExecPins) Binding(ctx context.Context, n centeridentity.Node) (centeridentity.Binding, error) {
+	row, err := r.s.LookupExecutor(ctx, n.ID)
+	return centeridentity.Binding{Node: n, PublicKeyHash: r.pins[n.ID], Enabled: row.State == centerstore.Active}, err
+}
+
+func testNodeCert(t *testing.T, role, id string) (tls.Certificate, *x509.Certificate) {
+	t.Helper()
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse("spiffe://edge.fixture/" + role + "/" + id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	templ := &x509.Certificate{
+		SerialNumber: big.NewInt(1), NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Minute),
+		URIs: []*url.URL{u}, KeyUsage: x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, templ, templ, pub, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, c
+}

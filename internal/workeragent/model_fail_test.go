@@ -1,0 +1,114 @@
+package workeragent
+
+import (
+	"encoding/json"
+	"encoding/pem"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/akzj/zeroloop/internal/centerpolicy"
+)
+
+func TestSessionFailsClosedOnBadModel(t *testing.T) {
+	var calls atomic.Int32
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		switch r.URL.Path {
+		case "/unexpected/chat/completions":
+			id := "call_1"
+			fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"x","tool_calls":[{"type":"function","id":%q,"function":{"name":"run_task","arguments":"{}"}}]}}]}`, id)
+		case "/large/chat/completions":
+			_, _ = io.WriteString(w, strings.Repeat("x", (1<<20)+1))
+		case "/redirect/chat/completions":
+			http.Redirect(w, r, "/never/chat/completions", http.StatusTemporaryRedirect)
+		case "/no-wait/chat/completions":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"c","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"unfinished"}}]}`)
+		default:
+			http.Error(w, "private upstream detail", 500)
+		}
+	}))
+	defer s.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZEROLOOP_TEST_EMPTY_MODEL_KEY", "")
+	for _, tc := range []struct {
+		name, base, key string
+		count           int32
+	}{
+		{"missing key", s.URL + "/unexpected", "ZEROLOOP_TEST_EMPTY_MODEL_KEY", 0},
+		{"plaintext", strings.Replace(s.URL, "https:", "http:", 1) + "/unexpected", "", 0},
+		{"undeclared tool", s.URL + "/unexpected", "", 1},
+		{"oversized reply", s.URL + "/large", "", 1},
+		{"redirect", s.URL + "/redirect", "", 1},
+		{"no wait", s.URL + "/no-wait", "", 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := calls.Load()
+			cfg := Config{Provider: "chat", BaseURL: tc.base, Model: "fixture", CAFile: ca, APIKeyEnv: tc.key, Timeout: 3 * time.Second}
+			sess, err := Open(t.Context(), cfg)
+			if tc.name == "missing key" || tc.name == "plaintext" {
+				if err == nil {
+					t.Fatal("Open should fail")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sess.Close(t.Context())
+			_, turnErr := sess.Turn(t.Context(), "x", "y", "secret prompt marker", centerpolicy.Subject{})
+			if turnErr == nil || calls.Load()-before != tc.count {
+				t.Fatalf("did not fail closed: err=%v calls=%d want=%d", turnErr, calls.Load()-before, tc.count)
+			}
+			if strings.Contains(fmt.Sprint(turnErr), "secret prompt marker") || strings.Contains(fmt.Sprint(turnErr), "private upstream detail") {
+				t.Fatalf("leaked detail: %v", turnErr)
+			}
+		})
+	}
+}
+
+func TestSessionRejectsAmbientSDKRouting(t *testing.T) {
+	t.Setenv("OPENAI_BASE_URL", "https://ambient.invalid/v1")
+	t.Setenv("OPENAI_API_KEY", "ambient")
+	t.Setenv("OPENAI_CUSTOM_HEADERS", "X-Ambient: leak")
+	var saw atomic.Bool
+	s := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Ambient") != "" || r.Header.Get("Authorization") == "Bearer ambient" {
+			t.Error("ambient SDK credentials leaked")
+		}
+		saw.Store(true)
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"ok","tool_calls":[{"type":"function","id":"call_1","function":{"name":"wait","arguments":"{}"}}]}}]}`)
+	}))
+	defer s.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZEROLOOP_TEST_DIRECT_MODEL_KEY", "fixture-direct-model-key")
+	cfg := Config{
+		Provider: "chat", BaseURL: s.URL + "/v1", Model: "fixture", CAFile: ca,
+		APIKeyEnv: "ZEROLOOP_TEST_DIRECT_MODEL_KEY", Timeout: 5 * time.Second,
+	}
+	sess, err := Open(t.Context(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sess.Close(t.Context())
+	got, err := sess.Turn(t.Context(), "ws", "a", "hi", centerpolicy.Subject{})
+	if err != nil || got != "ok" || !saw.Load() {
+		raw, _ := json.Marshal(got)
+		t.Fatalf("turn: %s %v", raw, err)
+	}
+}

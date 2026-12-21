@@ -153,19 +153,6 @@ func certificateMatches(der []byte, key [32]byte) bool {
 	return err == nil && !c.IsCA && sha256.Sum256(c.RawSubjectPublicKeyInfo) == key
 }
 
-func (j *JSON) Binding(ctx context.Context, node centeridentity.Node) (centeridentity.Binding, error) {
-	if node.Role != centeridentity.Executor {
-		return centeridentity.Binding{Node: node}, nil
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if err := j.check(ctx); err != nil {
-		return centeridentity.Binding{}, err
-	}
-	key, ok := j.state.NodeKeys[node.ID]
-	return centeridentity.Binding{Node: node, PublicKeyHash: key, Enabled: ok && j.state.Executors[node.ID].State == Active}, nil
-}
-
 // IDs reserved by expired invitations are never reused; human names may be
 // reused after expiry or, for a redeemed invitation, node deregistration.
 func (j *JSON) reserved(id, name string, now time.Time) bool {

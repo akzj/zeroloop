@@ -9,11 +9,21 @@ import (
 	"time"
 )
 
-func TestWorkerOnlyAcceptsConfig(t *testing.T) {
-	for _, args := range [][]string{{}, {"infer", "-config", "unused"}, {"connect"}, {"serve"}, {"run"}, {"-base-url", "https://unused.test"}} {
-		var stdout, stderr bytes.Buffer
-		if code := run(t.Context(), args, strings.NewReader(""), &stdout, &stderr); code != 2 || stdout.Len() != 0 {
-			t.Fatalf("unexpected arguments accepted: %v, exit %d", args, code)
+func TestWorkerRejectsLegacyModes(t *testing.T) {
+	for _, args := range [][]string{
+		{},
+		{"center"},
+		{"-config", "unused"},
+		{"infer", "-config", "unused"},
+		{"connect"},
+		{"serve"},
+		{"run"},
+		{"-base-url", "https://unused.test"},
+		{"-url", "https://x", "-cert", "a", "-key", "b", "-ca", "c"},
+	} {
+		var stderr bytes.Buffer
+		if code := run(t.Context(), args, &stderr); code != 2 {
+			t.Fatalf("unexpected arguments accepted: %v, exit %d stderr=%q", args, code, stderr.String())
 		}
 	}
 }

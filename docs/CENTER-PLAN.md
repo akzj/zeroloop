@@ -11,7 +11,7 @@
 | 2c. 跨主机服务边界 | 独立服务 mTLS；按服务权限接入 Store／Notify，不开放本机管理协议 | 两服务真实 mTLS 接线，无证书或错误角色不得接入；网络客户端不能修改管理态 | 完成 |
 | 3a. 节点证书验证 | Worker / Executor 分角色身份、不可复用节点 ID 与公钥绑定、状态复查 | 有效 CA 证书也不能冒用其他节点/角色；撤销或登记不可用时拒绝 | 完成（组件） |
 | 3b. 接入与授权 | 内外监听、WSS/JSON、OIDC、注册邀请/CSR、用户与 Agent 授权和撤销 | 并发兑换；用户/节点撤销拦截排队操作；有效 Executor 无法向 Agent 投递 | 完成（开发宿主） |
-| 4. Worker 与受控执行 | Worker Agent 循环、模型夹具、签名与隔离执行；CLI/Web UI 接线 | Center 不能伪造或篡改任务；目标不符或重放拒绝；只用隔离运行时和固定本地夹具验收 | 完成（签名/客户端夹具）；产品 Web UI/CLI 接线未做 |
+| 4. Worker 与受控执行 | Worker Agent 循环、模型夹具、签名与隔离执行；CLI/Web UI 接线 | Center 不能伪造或篡改任务；目标不符或重放拒绝；只用隔离运行时和固定本地夹具验收 | 完成（签名/客户端夹具）；产品对话经 Worker mTLS + Session.Turn 接模型；落盘会话/邀请兑换未做 |
 | 5. 密文、审批与预警 | 异步日志和任务内容保护、独立密钥审批、IP 策略、审计与告警 UI | 磁盘镜像没有可读历史；Center 无法代批；换公钥请求失败；预警误判不导致未认证外部人封禁合法节点 | 完成（组件夹具）；告警 UI 未做 |
 
 每阶段使用隔离临时目录、端口与假身份；禁止接触生产、部署、重启或写入 `.zeroloop`。先针对变更跑契约、竞态/故障测试，再做全量回归；未验证的能力不得对外开放。安全验收以已失陷身份为测试前提，采用固定防御性断言，不创建自主入侵流程。
@@ -64,4 +64,12 @@
 - 阶段 3b 开发宿主验收：`go test ./cmd/zeroloop-center ./internal/center...` 通过。阶段 3b 表项标为完成（开发宿主）；生产 IdP、公网入口与完整管理 UI 仍不开放。
 - 阶段 4 签名与 Center 客户端：`internal/centertask` Worker 签名/验签/重放；`centerexecutor.Client` 走 accept→launch→result；`zeroloop-executor center` 子命令与旧 Hub/SSH 分离。夹具验证篡改与重放拒绝、客户端完整收尾。直连推理组件仍独立；产品 Web UI/CLI 路由与隔离运行时生产接线未做。
 - 阶段 5 组件夹具：`internal/centersecret` 落盘信封加密（换接收公钥失败）；`internal/centerkeysvc` 独立审批与同钥重试（Center 无代批路径）；`centerpolicy.IPPolicy` 未知地址默认告警而非撤销。告警/审批 UI 与生产 Key Service 部署未做。
-- 下一项（产品化）：Worker 进程接入 Center 身份与路由、密封内容引用的真实存储、审批 UI；以及 CLI/Web UI 产品路由。仍禁止接触生产与 `.zeroloop`。
+- 下一项（产品化）：密封内容引用的真实存储；审批 UI 完善；正式 Worker 邀请兑换（Admin 一次性签发仍为开发路径）；会话落盘。仍禁止接触生产。
+- 旧部署拆除：删除 `docs/REMOTE-WORKER.md`、`docs/DISTRIBUTED.md`、`zeroloop-inference`、`zeroloop-task`、`internal/workerhub`、`internal/inference`；`zeroloop-executor` 仅保留 `center`；`remoteexec` 保留任务注册表供 Executor 使用。
+- 拆除过渡宿主 `cmd/agent-cli`（含 apphost/webui/bashrunner/cliconfig）；不做会话或配置兼容。
+- 单一接入模式：`zeroloop-worker` / `zeroloop-executor` 直接连 Center（无 `center` 子命令、无 stdin 本地推理旁路）。
+- 产品 Web UI：仓库 `web/`（Vite + React + TypeScript），构建产物 embed 为 `cmd/zeroloop-center/ui/dist`，由 Web TLS 口同域托管。未登录 `GET /` 与深链接回退到 `/auth/login`；登录后壳调用 `GET /v1/session`、`POST /auth/logout`；路由 `/app`、`/app/workspaces`、`/app/workspaces/:ws/agents/:agent`、`/app/admin`。开发可用 `-web-dir` 覆盖嵌入资源。agent-cli WebUI 不恢复。
+- 对话竖切：Store 持久化 workspace/agent/message（owner 鉴权）；Web chat API；Unix chat/worker ops 不进跨主机 NetworkHandler。
+- Worker 对话桥接：Center 第四口 Worker mTLS WSS；`ReplyHook` 转发 `user_turn` 并回写 assistant。`zeroloop-worker` 必填 `-url/-cert/-key/-ca/-config`，`TurnHandler` → `workeragent.Session.Turn`；Hub 回合超时 60s。
+- 开发登记：登录后 `POST /v1/admin/workers`（Admin SPA）签发 Worker 叶并 `RegisterWorker`，返回一次性 PEM；闭环步骤见 [Worker 直连模型](WORKER-INFERENCE.md)。
+- Worker→Executor 任务路由竖切：受控工具 `run_registered_task`（仅 `executor_id` + 登记任务名）→ Worker ed25519 签名信封 → Center `POST /v1/jobs`（Worker mTLS）策略检查后 `Scheduler.Submit` 并内存暂存信封 → Executor `GET /v1/jobs/{id}/signed` 拉取验签 → `remoteexec` 执行。工具回 `{job_id}`；退出码/日志只进 `Store.Job`，**不**写入聊天 transcript。夹具覆盖成功收尾、无 chat 污染、策略拒绝、错节点拉信封、篡改信封与重放拒绝。完整 Jobs UI / 内容加密未做。

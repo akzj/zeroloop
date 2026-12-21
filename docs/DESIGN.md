@@ -226,100 +226,19 @@ Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、�
 
 设计定稿后先写 Go 契约和接口验收场景。第一版使用单文件 JSON 后端、进程内唤醒队列及脚本模型，先验证消息提交、唤醒和重启恢复，再接真实模型适配器。
 
-## Bash agent CLI
+## 宿主与部署面
 
-`agent-cli` 是宿主应用。启动入口在 `cmd/agent-cli`；共享运行时在 `cmd/agent-cli/internal/apphost`（Engine 组装、多 agent/LLM 路由、事件 Bus、session meta），宿主工具与会话在 `internal/{agentcli,bashrunner,cliconfig}`，观察面在 `internal/webui`（HTML + WebSocket）。CLI 与 WebUI 共用同一 `apphost.App`；模型适配器由 `provider` 选择：`openairesponses` 或 `chatcompletions`。
+过渡用的 `agent-cli`（本地 Bash CLI/Web UI）已拆除，不做会话或配置兼容。当前可运行入口：
 
-- 宿主声明异步 `run_bash`，参数为 JSON 对象 `{"name":"...","command":"..."}`。`name` 是给用户看的短标签（例如 `read-config`、`start-server`）。命令立即启动；在 `-bash-sync-wait`（默认 3s）内结束则直接以 ToolResult 返回 stdout/stderr/exit（`sync=true`），否则先回传 `job_id`（`async=true`，状态 `running`），结束后再投递 `job_finished` 外部事件。完整输出仍可用 `read_job` 按 offset/size 读取。
-- 同步工具 `list_jobs` / `read_job` 查询内存中的任务表。交互命令 `/jobs`、`/job <id> [stdout_offset] [stdout_size]` 供用户直接查看。
-- 消息协议（对称）：出站唯一通道是工具 `send_to(to, text)`，入站是 `recv_from(from, text)`。`user` 与 `<agent_id>` 共用同一 id 空间。人类输入以 `UserMessage` + `recv_from{from:"user"}` 入邮箱；`send_to(to=<agent_id>)` 向对方投递 `ExternalEvent` + `recv_from{from:<sender>}`。`send_to(to="user")` 写 CLI stdout / WebUI 人机面。裸 `AssistantMessage` / 模型自由文本**不会**发给用户或其它 agent。History 是工具/事件 stream；WebUI 过滤 `recv_from(from=user)` 与 `send_to(to=user)` 做人机列，其它工具走 activity。
-- `wait` 是普通工具。Responses 适配器可保存 response ID、已发送的会话位置和未回复的 wait ID；Chat 适配器始终从本地历史回放。只发文本或发出异步请求且没有新事件时，用宿主定义的续接指令发起下一次请求。
-- CLI 使用一个工作目录。退出后，已有 JSON 会话可以恢复。恢复时对仍没有结果的旧工具调用返回中断结果，避免自动重跑可能已有副作用的命令。Engine 的重放仍使用原交付 ID。进程内的 job 表不跨重启保留。
+| 命令 | 作用 |
+|---|---|
+| `zeroloop-center` | Center 开发宿主（OIDC、同域 React SPA、Executor/Worker WSS、enrollment） |
+| `zeroloop-store` / `zeroloop-notify` | 权威状态与提示 |
+| `zeroloop-worker` | 接入 Center Worker 口；本进程直连模型并跑 Agent |
+| `zeroloop-executor` | 接入 Center Executor 口并跑预登记任务 |
 
-### 运行 CLI
+信任边界与进度见 [Center 架构](CENTER-ARCHITECTURE.md)、[开发计划](CENTER-PLAN.md)；Worker 用法见 [Worker 直连模型](WORKER-INFERENCE.md)。
 
-Responses（默认）先设置 `OPENAI_API_KEY`。默认模型是 `gpt-6-astra`，可用 `OPENAI_MODEL` 或 `-model` 覆盖。
+引擎库仍提供可选 `compact/`（两阶段 IGC）及 `chatcompletions` / `openairesponses` 适配器，由宿主自行接线。
 
-Chat / DeepSeek 示例：设置 `provider = "chat"`，并配置 `[chat]` 段与 `DEEPSEEK_API_KEY`。
-
-```sh
-go run ./cmd/agent-cli -dir /path/to/workspace
-go run ./cmd/agent-cli cli -dir /path/to/workspace -prompt '运行 pwd 并报告结果'
-go run ./cmd/agent-cli webui -dir /path/to/workspace -addr 127.0.0.1:8787
-```
-
-子命令：默认/`cli` 为终端；`webui` 提供嵌入式 HTML 页面与 `/ws`。WebSocket 为消息驱动（`event` 推送 agent/tool/status/jobs）；浏览器侧用 `{id,type:"req",method,params}` / `{id,type:"res",ok,result|error}` 做 req-resp。输入框以 `/` 打开命令列表（与 CLI 的 `/status`、`/jobs`、`/use` 等对齐），便于开发交互。主栏从已提交 `history` 做 stream 投影（`snapshot`/`history`，切换 agent 时重载）；实时以 `recv_from(from=user)` + `send_to(to=user)` 进气泡，其它工具走 activity 行。开发时若能发现仓库内 `index.html`（或 `-ui` 指定），则从磁盘实时读取并监视变更，通过 `ui.reload` 事件热刷新页面；`-no-hot` 关闭监视。
-
-zeroloop 的配置文件位于 `$XDG_CONFIG_HOME/zeroloop/config.yaml`。未设置 `XDG_CONFIG_HOME` 时使用 `~/.config/zeroloop/config.yaml`。也可以用 `-config` 指定文件。`-model` 覆盖默认 LLM 的模型名，凭据只通过 `api_key_env` 指向的环境变量读取（不会写入或打印密钥）。
-
-推荐用命名 LLM 配置区分 GPT / DeepSeek 等：
-
-```yaml
-default_llm: gpt
-llms:
-  - id: gpt
-    provider: responses
-    model: gpt-6-astra
-    # reasoning_effort: high   # 不填则使用模型默认值
-    base_url: https://api.openai.com/v1
-    api_key_env: OPENAI_API_KEY
-    remote_store_responses: false
-    # context_window_tokens: 128000 # 示例：换成所用端点的实际窗口上限
-  - id: deepseek
-    provider: chat
-    model: deepseek-chat
-    base_url: https://api.deepseek.com
-    api_key_env: DEEPSEEK_API_KEY
-```
-
-仍兼容旧写法：`provider` + `responses` / `chat`；未配置 `llms` 时分别暴露为 id `responses` 与 `chat`。
-
-`reasoning_effort` 是实际使用的档位，`reasoning_efforts` 是该模型和端点声明支持的档位，例如 `[low, medium, high, xhigh, max]`。两者可写在每个 `llms` 项中，也可写在旧式 `responses` / `chat` 段。填了列表时，所选档位必须在列表中；空列表表示不提供显式档位，省略列表则不额外限制。可识别的值为 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`（Extra High）及 `max`，但并非每个端点都支持全部值。请求只发送所选档位，未选择则使用供应商默认值。两阶段 IGC 压缩仍使用自己的请求参数。
-
-部分 Responses 网关会把异步 Bash 调用返回为普通工具调用。配置 `background_receipts = true` 时，CLI 会在需要时先发送任务接收回执，再把实际结果作为关联事件送回模型。原生异步调用继续使用原始 call ID 回传。Chat 适配器对声明为 async 的工具在结果未到时同样回放 pending 收据。
-
-交互模式一行一条消息。每条消息处理到当前 agent 进入等待且它的后台 job 已结束，再读取下一条；其他 agent 的 job 不阻塞当前会话。不同 agent 独立运行，同一个 agent 仍串行。消息已入邮箱但还未开始执行时，WebUI 显示 `queued`。提示符为 `<agent_id>`。控制指令以 `/` 开头（未知 `/…` 报错，不会当作用户消息）；常用命令：
-
-- `/llms` 列出 LLM 配置（id / provider / model / base_url / api_key_env / key=set|missing，不含密钥）
-- `/new-agent <agent_id> [llm_id]` 创建 agent、绑定 LLM，并切换过去
-- `/agents` / `/use <agent_id>` 查看或切换 agent
-- `/status`、`/jobs` / `/job`、`/stop`、`/start` / `/resume`、`/quit`、`/help`
-
-收到需要执行操作的请求时，agent 先用 `send_to(to="user")` 简述第一步，再调用工作工具。长任务在阶段完成、遇到阻塞或调整方向时简洁更新；结束时说明结果和验证情况。只需直接回答的问题不用先发进度。
-
-agent 与 LLM 绑定保存在工作目录 `.zeroloop/session.json`。Ctrl+C 结束 CLI，取消等待中的模型请求和 Bash 命令。使用同一 `-state` 文件重启可继续会话。
-
-Bash 以当前用户权限运行，`-dir` 设置工作目录。命令默认限时 30 秒，stdout、stderr 分别截取到 64 KiB。`run_bash` 默认最多同步等待 3 秒（`-bash-sync-wait`）：快命令直接出结果，慢命令才走 job_id。CLI 只把常用运行环境变量传给 Bash，API key 不会作为环境变量继承。 Unix 上的 Bash 命令在独立会话中启动，不继承宿主的控制终端；取消仍按命令进程组处理。这不改变 Bash 的文件访问权限。
-
-### Web UI Workspace
-
-左栏顶部的 **Workspace** 用于创建和切换 Agent 分组，下方只显示当前 Workspace 的 Agents。点击 Workspace 标题可单独折叠列表，折叠后仍显示当前组名。已有会话保留在 `local`；新组默认为空，通过 **Agents → + new** 创建第一个 Agent。不同组可以有同名 Agent，但模型绑定、会话历史、消息及任务查询按 Workspace 隔离；`send_to` 只在发送者所在组找同伴。右栏保留 Tools / Jobs。顶部按钮收起左栏后，鼠标贴近左边缘可临时展开；窄屏可点击按钮打开。
-
-这是应用层归属，不是操作系统沙箱：Workspace 仍共用当前进程、启动时的 `-dir` 和操作系统权限。
-
-### Web UI 上下文用量
-
-在所用的 `llms` 项（或旧式 `responses` / `chat` 配置段）中设置 `context_window_tokens` 为模型实际窗口大小。Web UI 的 Agents 列表为每个 agent 显示状态色和上下文环形指示器，指示器显示最近一次成功提交的模型调用用量除以有效上下文上限。开启自动压缩时，上限就是选定的压缩档位；关闭时才使用已配置的 `context_window_tokens`。Context 详情只列一个上限，并显示输入、输出、缓存及推理 token，以及最近一次调用的缓存命中率。没有可用的上限时只显示用量。缓存和推理用量分别属于输入和输出，不叠加到总量。用量不是实时 tokenizer 估算，不包含尚未提交的新输入；压缩成功后，Context 显示原始历史从哪条开始保留，此前的内容在模型上下文中由摘要替代。旧用量不再显示，等下一次模型调用返回用量后恢复占用率。
-
-### 自动压缩
-
-在同一 LLM 配置项中，可以单独配置软档位，例如：
-
-```yaml
-    compact_window_tokens: 1000000
-    compact_windows: [200000, 350000, 512000, 1000000]
-```
-
-`compact_window_tokens` 是默认档位，省略或设为 `0` 则默认关闭；`compact_windows` 是 Web UI 上下文详情中可选的档位。Web UI 的选择按 agent 保存在 `.zeroloop/session.json`，对同一会话的 CLI 同样生效。用量达到或超过所选档位即触发，没有额外百分比阈值。例如模型支持 1M、Agent 选 200K 时，100K 用量显示为 50%，达到 200K 即自动压缩。档位只约束宿主的压缩策略，不改变供应商的实际窗口、不限制保存消息，也不会截断历史。
-
-agent-cli 通过可选的模型边界回调检查已提交的供应商用量，达到阈值就复用 `/compact` 的两阶段 IGC。第一阶段由 LLM 提出整理意图和原样保留的后缀起点，不固定保留条数或轮数。模型可以保留全部（不压缩）、保留一段连续后缀，或不保留任何原文（`ContextFrom` 指向历史尾序号加一，直到有新记录）。程序校验模型给出的块 ID，并在必要时把切点往前移，避免拆开工具调用及其结果，或把尚未返回的工具调用移出上下文。第二阶段只整理切点前的块和上一次摘要。调试 JSON 的 `requested_keep_from` 是模型提出的切点，`kept_from_seq` 是实际应用的历史序号。
-
-成功后只更新活动上下文并重置模型续接状态，完整 transcript 和压缩调试 JSON 仍保留；模型选择不压缩、计划无效或请求失败时沿用原上下文。Web UI 压缩期间显示 `compacting` 并锁定对应 agent 的输入框。供应商未报告用量时不触发自动压缩，仍可使用 `/compact`。这是对成功提交的用量做检查，不预估下一次请求；如果新输入直接撞上供应商硬上限，当前没有压缩后自动重试。
-
-### 图片输入
-
-对确认支持视觉输入的 LLM 配置 `supports_images: true`（可写在对应 `llms` 项或旧式 `responses` / `chat` 段）。重启后，绑定该模型的 Agent 会显示图片标记，聊天区可从文件选择或向输入框粘贴一张 PNG/JPEG（最多 2 MiB），可单独发送或附在文字里。图片作为多模态输入发送给配置的模型，并保存在本地会话历史中；历史 UI 只显示附件标记。此开关声明端点能力，不会让仅支持文本的端点获得视觉能力。
-
-### 独立远端执行 Worker
-
-执行器主动接入和内网推理见 [三角色部署](DISTRIBUTED.md)；旧的 SSH 主动拨入方式见 [远端执行 Worker](REMOTE-WORKER.md)。
+**产品 Web UI** 是 Center 同域托管的 React SPA（仓库 `web/`，Vite + TypeScript；构建产物 embed 进 `zeroloop-center`）。浏览器只打同源 `/auth/*` 与 `/v1/*`，沿用 OIDC Cookie 会话；不恢复 `agent-cli` WebUI，也不单独部署前端域名。对话经 Center Worker mTLS 桥接；Worker 用 `Session.Turn` 直连模型并回写 Store，Center 不跑模型。

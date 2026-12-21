@@ -1,0 +1,105 @@
+.shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background:
+    radial-gradient(1200px 600px at 10% -10%, #1c2a38 0%, transparent 55%),
+    radial-gradient(900px 500px at 100% 0%, #243528 0%, transparent 50%),
+    #0f1419;
+  color: #e6ebe8;
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+  padding: 0.9rem 1.5rem;
+  border-bottom: 1px solid rgba(230, 235, 232, 0.08);
+  backdrop-filter: blur(8px);
+}
+
+.brand {
+  font-family: 'Iowan Old Style', 'Palatino Linotype', Palatino, serif;
+  font-size: 1.35rem;
+  letter-spacing: 0.02em;
+  color: #f2f5f2;
+}
+
+.nav {
+  display: flex;
+  gap: 0.75rem;
+  flex: 1;
+}
+
+.link {
+  color: #9aa7a0;
+  text-decoration: none;
+  font-size: 0.92rem;
+  padding: 0.35rem 0.15rem;
+  border-bottom: 1px solid transparent;
+}
+
+.link:hover {
+  color: #e6ebe8;
+}
+
+.active {
+  color: #e6ebe8;
+  border-bottom-color: #7ea18a;
+}
+
+.session {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+}
+
+.subject {
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 0.82rem;
+  color: #b7c2bb;
+  max-width: 16rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.logout {
+  appearance: none;
+  border: 1px solid rgba(230, 235, 232, 0.18);
+  background: transparent;
+  color: #e6ebe8;
+  font: inherit;
+  font-size: 0.85rem;
+  padding: 0.35rem 0.7rem;
+  cursor: pointer;
+}
+
+.logout:hover {
+  border-color: rgba(230, 235, 232, 0.4);
+}
+
+.main {
+  flex: 1;
+  padding: 2rem 1.5rem 3rem;
+  max-width: 52rem;
+  width: 100%;
+  margin: 0 auto;
+  box-sizing: border-box;
+}
+
+@media (max-width: 720px) {
+  .header {
+    flex-wrap: wrap;
+    gap: 0.75rem;
+  }
+
+  .nav {
+    order: 3;
+    width: 100%;
+  }
+
+  .subject {
+    max-width: 10rem;
+  }
+}

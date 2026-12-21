@@ -1,18 +1,27 @@
-// zeroloop-worker runs the Agent inference engine and calls the model directly.
+// zeroloop-worker connects to Center, runs Agent turns against a direct model
+// HTTPS API, and optionally submits signed Executor jobs.
 package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerworker"
 	"github.com/akzj/zeroloop/internal/servicehttp"
 	"github.com/akzj/zeroloop/internal/workeragent"
 )
@@ -20,21 +29,28 @@ import (
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	os.Exit(run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	os.Exit(run(ctx, os.Args[1:], os.Stderr))
 }
 
-func run(ctx context.Context, args []string, in io.Reader, out, log io.Writer) int {
+func run(ctx context.Context, args []string, log io.Writer) int {
 	flags := flag.NewFlagSet("zeroloop-worker", flag.ContinueOnError)
 	flags.SetOutput(log)
-	flags.Usage = func() { fmt.Fprintln(log, "usage: zeroloop-worker -config FILE") }
-	config := flags.String("config", "", "required inference configuration file")
+	flags.Usage = func() {
+		fmt.Fprintln(log, "usage: zeroloop-worker -url URL -cert FILE -key FILE -ca FILE -config FILE [-sign-key FILE]")
+	}
+	base := flags.String("url", "", "Center Worker HTTPS origin")
+	certFile := flags.String("cert", "", "Worker client certificate PEM")
+	keyFile := flags.String("key", "", "Worker client key PEM")
+	caFile := flags.String("ca", "", "Center server CA PEM")
+	config := flags.String("config", "", "model configuration JSON")
+	signKeyFile := flags.String("sign-key", "", "optional Ed25519 private key PEM for run_registered_task")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
 	}
-	if *config == "" || flags.NArg() != 0 {
+	if *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || *config == "" || flags.NArg() != 0 {
 		flags.Usage()
 		return 2
 	}
@@ -43,11 +59,82 @@ func run(ctx context.Context, args []string, in io.Reader, out, log io.Writer) i
 		fmt.Fprintln(log, err)
 		return 2
 	}
-	if err := workeragent.Run(ctx, cfg, in, out); err != nil {
+
+	cert, err := tls.LoadX509KeyPair(*certFile, *keyFile)
+	if err != nil {
+		fmt.Fprintln(log, err)
+		return 1
+	}
+	pemBytes, err := os.ReadFile(*caFile)
+	if err != nil {
+		fmt.Fprintln(log, err)
+		return 1
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(pemBytes) {
+		fmt.Fprintln(log, "no Center CA certificates")
+		return 1
+	}
+	tr := &http.Transport{TLSClientConfig: &tls.Config{
+		MinVersion: tls.VersionTLS13, RootCAs: roots, Certificates: []tls.Certificate{cert},
+	}}
+	defer tr.CloseIdleConnections()
+	httpClient := &http.Client{Transport: tr}
+
+	if *signKeyFile != "" {
+		signKey, err := loadEd25519Private(*signKeyFile)
+		if err != nil {
+			fmt.Fprintln(log, err)
+			return 1
+		}
+		cfg.Jobs = &workeragent.JobClient{
+			HTTP: httpClient, BaseURL: strings.TrimRight(*base, "/"), SignKey: signKey,
+		}
+	}
+
+	sess, err := workeragent.Open(ctx, cfg)
+	if err != nil {
+		fmt.Fprintln(log, err)
+		return 1
+	}
+	defer func() {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = sess.Close(closeCtx)
+	}()
+
+	client := &centerworker.Client{
+		HTTP:    httpClient,
+		BaseURL: *base,
+		Turn: func(ctx context.Context, workspaceID, agentID, text string, owner centerpolicy.Subject) (string, error) {
+			return sess.Turn(ctx, workspaceID, agentID, text, owner)
+		},
+	}
+	if err := client.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(log, err)
 		return 1
 	}
 	return 0
+}
+
+func loadEd25519Private(path string) (ed25519.PrivateKey, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	block, _ := pem.Decode(raw)
+	if block == nil {
+		return nil, errors.New("sign-key PEM required")
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	key, ok := parsed.(ed25519.PrivateKey)
+	if !ok {
+		return nil, errors.New("sign-key must be Ed25519")
+	}
+	return key, nil
 }
 
 const maxConfigBytes = 16 << 10

@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/akzj/zeroloop/cmd/zeroloop-center/ui"
 	"github.com/akzj/zeroloop/internal/centerenroll"
 	"github.com/akzj/zeroloop/internal/centerexecutor"
 	"github.com/akzj/zeroloop/internal/centeridentity"
@@ -30,6 +31,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centerschedule"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centerstoreunix"
+	"github.com/akzj/zeroloop/internal/centerworker"
 )
 
 type listenerConfig struct {
@@ -44,6 +46,7 @@ type config struct {
 	Web              listenerConfig `json:"web"`
 	Executor         listenerConfig `json:"executor"`
 	Enrollment       listenerConfig `json:"enrollment"`
+	Worker           listenerConfig `json:"worker"`
 	ExecutorCA       string         `json:"executor_ca"`
 	ExecutorDomain   string         `json:"executor_domain"`
 	EnrollmentCA     string         `json:"enrollment_ca"`
@@ -56,6 +59,7 @@ type config struct {
 
 func main() {
 	path := flag.String("config", "", "required local development configuration")
+	webDir := flag.String("web-dir", "", "optional filesystem SPA directory; overrides the embedded UI")
 	flag.Parse()
 	if *path == "" || flag.NArg() != 0 {
 		log.Fatal("-config is required; no positional arguments")
@@ -66,7 +70,7 @@ func main() {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, cfg, nil); err != nil {
+	if err := run(ctx, cfg, nil, *webDir); err != nil {
 		log.Fatal(err)
 	}
 }
@@ -92,10 +96,10 @@ func readConfig(path string) (config, error) {
 
 func validate(c config) error {
 	addrs := map[string]bool{}
-	for _, s := range []listenerConfig{c.Web, c.Executor, c.Enrollment} {
+	for _, s := range []listenerConfig{c.Web, c.Executor, c.Enrollment, c.Worker} {
 		addr, err := netip.ParseAddrPort(s.Address)
 		if err != nil || !addr.Addr().IsLoopback() || addr.Port() == 0 || s.Certificate == "" || s.Key == "" {
-			return errors.New("dev Center requires three explicit numeric loopback TLS endpoints")
+			return errors.New("dev Center requires four explicit numeric loopback TLS endpoints")
 		}
 		if addrs[s.Address] {
 			return errors.New("incomplete or overlapping Center configuration")
@@ -110,7 +114,7 @@ func validate(c config) error {
 	return nil
 }
 
-func run(ctx context.Context, c config, idpClient *http.Client) error {
+func run(ctx context.Context, c config, idpClient *http.Client, webDir string) error {
 	if err := validate(c); err != nil {
 		return err
 	}
@@ -127,6 +131,10 @@ func run(ctx context.Context, c config, idpClient *http.Client) error {
 		return err
 	}
 	enrollCert, err := tls.LoadX509KeyPair(c.Enrollment.Certificate, c.Enrollment.Key)
+	if err != nil {
+		return err
+	}
+	workerCert, err := tls.LoadX509KeyPair(c.Worker.Certificate, c.Worker.Key)
 	if err != nil {
 		return err
 	}
@@ -161,6 +169,10 @@ func run(ctx context.Context, c config, idpClient *http.Client) error {
 	if err != nil {
 		return err
 	}
+	workerIdentity, err := centeridentity.New(st, centeridentity.Worker, c.ExecutorDomain)
+	if err != nil {
+		return err
+	}
 	scheduler := centerschedule.Scheduler{CenterID: c.CenterID, Store: st, Authority: st}
 	executor := centerexecutor.Handler{Identity: identity, Scheduler: scheduler, ReconcileInterval: time.Second}
 	if c.NotifySocket != "" {
@@ -168,6 +180,14 @@ func run(ctx context.Context, c config, idpClient *http.Client) error {
 		defer n.CloseIdleConnections()
 		executor.WatchHints = n.Watch
 	}
+	workers := &centerworker.Hub{Identity: workerIdentity, Store: st, Timeout: 60 * time.Second}
+	envelopes := newEnvelopeStash()
+	workerRoutes := http.NewServeMux()
+	mountWorkerJobs(workerRoutes, workerIdentity, scheduler, envelopes)
+	workerRoutes.Handle("/", workers)
+	executorRoutes := http.NewServeMux()
+	mountExecutorJobs(executorRoutes, identity, st, envelopes)
+	executorRoutes.Handle("/", executor)
 	enrollment := centerenroll.Issuer{
 		Enrollment:  centerenroll.Service{Store: st},
 		Signer:      localCA,
@@ -188,21 +208,25 @@ func run(ctx context.Context, c config, idpClient *http.Client) error {
 	})
 	webRoutes.Handle("POST /v1/admin/executor/invites", adminInviteHandler(web, enrollment.Enrollment))
 	webRoutes.Handle("POST /v1/admin/policy", adminPolicyHandler(web, st))
-	webRoutes.HandleFunc("GET /{$}", func(out http.ResponseWriter, r *http.Request) {
-		out.Header().Set("Cache-Control", "no-store")
-		if _, err := web.User(r); err != nil {
-			http.Redirect(out, r, "/auth/login", http.StatusSeeOther)
-			return
-		}
-		_, _ = io.WriteString(out, "zeroloop-center development login\n")
+	webRoutes.Handle("POST /v1/admin/workers", adminCreateWorkerHandler(web, st, localCA))
+	mountChatAPI(webRoutes, web, st, workers.Reply)
+	spa, err := newSPA(ui.Dist, webDir, func(r *http.Request) bool {
+		_, err := web.User(r)
+		return err == nil
 	})
+	if err != nil {
+		return err
+	}
+	webRoutes.Handle("/", spa)
 	webTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{webCert}}
 	nodeTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{nodeCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, SessionTicketsDisabled: true}
 	enrollTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{enrollCert}}
+	workerTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{workerCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, SessionTicketsDisabled: true}
 	return serve(ctx, []endpoint{
 		{c.Web.Address, webTLS, webRoutes},
-		{c.Executor.Address, nodeTLS, executor},
+		{c.Executor.Address, nodeTLS, executorRoutes},
 		{c.Enrollment.Address, enrollTLS, enrollment.RedemptionHandler()},
+		{c.Worker.Address, workerTLS, workerRoutes},
 	}, scheduler)
 }
 

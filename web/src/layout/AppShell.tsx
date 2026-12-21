@@ -1,0 +1,44 @@
+import { NavLink, Outlet } from 'react-router-dom'
+import type { Session } from '../api'
+import { logout } from '../api'
+import styles from './AppShell.module.css'
+
+type Props = {
+  session: Session
+}
+
+export function AppShell({ session }: Props) {
+  return (
+    <div className={styles.shell}>
+      <header className={styles.header}>
+        <div className={styles.brand}>zeroloop</div>
+        <nav className={styles.nav} aria-label="Primary">
+          <NavLink to="/app" end className={navClass}>
+            Home
+          </NavLink>
+          <NavLink to="/app/workspaces" className={navClass}>
+            Workspaces
+          </NavLink>
+          <NavLink to="/app/admin" className={navClass}>
+            Admin
+          </NavLink>
+        </nav>
+        <div className={styles.session}>
+          <span className={styles.subject} title={session.Issuer}>
+            {session.ID}
+          </span>
+          <button type="button" className={styles.logout} onClick={() => void logout()}>
+            Log out
+          </button>
+        </div>
+      </header>
+      <main className={styles.main}>
+        <Outlet />
+      </main>
+    </div>
+  )
+}
+
+function navClass({ isActive }: { isActive: boolean }) {
+  return isActive ? `${styles.link} ${styles.active}` : styles.link
+}

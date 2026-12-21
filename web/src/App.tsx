@@ -1,0 +1,57 @@
+import { useEffect, useState } from 'react'
+import { Navigate, Route, Routes } from 'react-router-dom'
+import { fetchSession, type Session } from './api'
+import { AppShell } from './layout/AppShell'
+import { Admin } from './pages/Admin'
+import { Chat } from './pages/Chat'
+import { Home } from './pages/Home'
+import { Workspaces } from './pages/Workspaces'
+import styles from './App.module.css'
+
+export default function App() {
+  const [session, setSession] = useState<Session | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    void fetchSession()
+      .then((s) => {
+        if (!cancelled) setSession(s)
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : 'session failed')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  if (error && !session) {
+    return (
+      <div className={styles.boot}>
+        <p>{error}</p>
+      </div>
+    )
+  }
+
+  if (!session) {
+    return (
+      <div className={styles.boot}>
+        <p>Loading session…</p>
+      </div>
+    )
+  }
+
+  return (
+    <Routes>
+      <Route path="/" element={<Navigate to="/app" replace />} />
+      <Route path="/app" element={<AppShell session={session} />}>
+        <Route index element={<Home session={session} />} />
+        <Route path="workspaces" element={<Workspaces />} />
+        <Route path="workspaces/:ws/agents/:agent" element={<Chat />} />
+        <Route path="admin" element={<Admin />} />
+      </Route>
+      <Route path="*" element={<Navigate to="/app" replace />} />
+    </Routes>
+  )
+}

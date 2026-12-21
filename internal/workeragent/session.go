@@ -1,102 +1,121 @@
 // Package workeragent hosts the shared inference engine in the Worker process.
-// The development transport is a trusted local stdin/stdout pipe, not a service.
+// Center WSS drives turns through Session; Center never runs the model.
 package workeragent
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/akzj/zeroloop"
-	"github.com/akzj/zeroloop/internal/servicehttp"
+	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/jsonstore"
 	"github.com/akzj/zeroloop/wakequeue"
 )
 
-const maxLine = 48 << 10
 const maxTurns = 64
 
 var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
 
 type turn struct {
 	zeroloop.AgentRef
-	Text string `json:"text"`
+	Text string
 }
 
-type answer struct {
-	zeroloop.AgentRef
-	Text string `json:"text"`
+// Session is a long-lived in-process engine with memory history keyed by
+// (workspace_id, agent_id). One turn at a time; callers must not overlap Turn.
+type Session struct {
+	cfg        Config
+	modelGuard *guardedModel
+	closeModel func()
+	st         *jsonstore.Store
+	eng        zeroloop.Engine
+	turns      atomic.Int32
+	owner      atomic.Value // centerpolicy.Subject for the active turn
 }
 
-type noTools struct{}
-
-func (noTools) Handle(_ context.Context, _ zeroloop.AgentRef, out zeroloop.Delivery) error {
-	if out.Message.Kind != zeroloop.AssistantMessage {
-		return errors.New("only assistant text may be delivered")
+// Open builds the model client and engine once for the Worker process lifetime.
+func Open(ctx context.Context, c Config) (*Session, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	return nil
-}
-
-// Run drives one turn at a time through the shared Engine. Lines are keyed by
-// (workspace_id, agent_id) and history is retained in memory until EOF. Failures
-// stop the stream, so an abandoned turn can never be mistaken for a later reply.
-func Run(ctx context.Context, c Config, in io.Reader, out io.Writer) (err error) {
 	model, closeModel, err := directModel(c)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer closeModel()
 	modelGuard := &guardedModel{Model: model}
 	st := jsonstore.NewMemory()
-	eng, err := zeroloop.New(ctx, zeroloop.Options{Model: modelGuard, Handler: noTools{}, Store: st, Mailbox: st, Wakeups: wakequeue.New()})
+	s := &Session{cfg: c, modelGuard: modelGuard, closeModel: closeModel, st: st}
+	s.owner.Store(centerpolicy.Subject{})
+	handler := taskTools{
+		jobs: c.Jobs,
+		post: func(ctx context.Context, ref zeroloop.AgentRef, ev zeroloop.Event) (zeroloop.EventSeq, error) {
+			return s.eng.Post(ctx, ref, ev)
+		},
+		owner: func() centerpolicy.Subject {
+			v, _ := s.owner.Load().(centerpolicy.Subject)
+			return v
+		},
+	}
+	eng, err := zeroloop.New(ctx, zeroloop.Options{Model: modelGuard, Handler: handler, Store: st, Mailbox: st, Wakeups: wakequeue.New()})
 	if err != nil {
-		return errors.New("could not initialize inference engine")
+		closeModel()
+		return nil, errors.New("could not initialize inference engine")
 	}
-	defer func() {
-		closeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		if e := eng.Close(closeCtx); e != nil && err == nil {
-			err = errors.New("could not stop inference engine")
+	s.eng = eng
+	return s, nil
+}
+
+// Turn runs one user message through the engine and returns assistant text.
+func (s *Session) Turn(ctx context.Context, workspaceID, agentID, text string, owner centerpolicy.Subject) (string, error) {
+	if s == nil || s.eng == nil {
+		return "", errors.New("inference session unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if !idPattern.MatchString(workspaceID) || !idPattern.MatchString(agentID) ||
+		strings.TrimSpace(text) == "" || len(text) > 8<<10 {
+		return "", errors.New("expected workspace_id, agent_id and non-empty text up to 8 KiB")
+	}
+	n := int(s.turns.Add(1))
+	if n > maxTurns {
+		return "", errors.New("local inference turn limit reached")
+	}
+	s.owner.Store(owner)
+	s.modelGuard.calls.Store(0)
+	turnCtx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
+	defer cancel()
+	return reply(turnCtx, s.eng, s.st, turn{
+		AgentRef: zeroloop.AgentRef{WorkspaceID: zeroloop.WorkspaceID(workspaceID), AgentID: zeroloop.AgentID(agentID)},
+		Text:     text,
+	}, n)
+}
+
+// Close stops the engine and releases the model HTTP client.
+func (s *Session) Close(ctx context.Context) error {
+	if s == nil {
+		return nil
+	}
+	var first error
+	if s.eng != nil {
+		closeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		if err := s.eng.Close(closeCtx); err != nil {
+			first = errors.New("could not stop inference engine")
 		}
-	}()
-	scan := bufio.NewScanner(in)
-	scan.Buffer(make([]byte, 4096), maxLine)
-	enc := json.NewEncoder(out)
-	for n := 1; scan.Scan(); n++ {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if n > maxTurns {
-			return errors.New("local inference turn limit reached")
-		}
-		var req turn
-		if err := servicehttp.Decode(bytes.NewReader(scan.Bytes()), maxLine, &req); err != nil ||
-			!idPattern.MatchString(string(req.WorkspaceID)) || !idPattern.MatchString(string(req.AgentID)) ||
-			strings.TrimSpace(req.Text) == "" || len(req.Text) > 8<<10 {
-			return fmt.Errorf("line %d: expected workspace_id, agent_id and non-empty text up to 8 KiB", n)
-		}
-		modelGuard.calls.Store(0)
-		turnCtx, cancel := context.WithTimeout(ctx, c.Timeout)
-		text, err := reply(turnCtx, eng, st, req, n)
 		cancel()
-		if err != nil {
-			return fmt.Errorf("line %d: %w", n, err)
-		}
-		if enc.Encode(answer{req.AgentRef, text}) != nil {
-			return errors.New("could not write inference reply")
-		}
+		s.eng = nil
 	}
-	if scan.Err() != nil {
-		return errors.New("could not read inference request or line exceeds size limit")
+	if s.closeModel != nil {
+		s.closeModel()
+		s.closeModel = nil
 	}
-	return ctx.Err()
+	return first
 }
 
 func reply(ctx context.Context, eng zeroloop.Engine, st *jsonstore.Store, req turn, n int) (string, error) {

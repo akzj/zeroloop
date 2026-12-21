@@ -24,6 +24,7 @@ import (
 const (
 	waitTool        = "wait"
 	prompt          = "Answer the user's message in plain assistant text. After finishing the answer, call wait. You cannot run commands, access tools or send messages elsewhere."
+	promptWithTasks = "Answer the user's message in plain assistant text. You may call run_registered_task with executor_id and task (registry name only). After finishing, call wait. Do not invent argv or scripts."
 	continuePrompt  = "If the current answer is complete, call wait. Otherwise finish the answer in plain text and then call wait."
 	maxProviderBody = 1 << 20
 )
@@ -31,6 +32,7 @@ const (
 type Config struct {
 	Provider, BaseURL, Model, APIKeyEnv, CAFile string
 	Timeout                                     time.Duration
+	Jobs                                        *JobClient // optional Center job submitter for run_registered_task
 }
 
 func directModel(c Config) (zeroloop.Model, func(), error) {
@@ -62,16 +64,35 @@ func directModel(c Config) (zeroloop.Model, func(), error) {
 	if apiKey != "" {
 		opts = append(opts, option.WithAPIKey(apiKey))
 	}
-	schema := map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}
+	waitSchema := map[string]any{"type": "object", "properties": map[string]any{}, "additionalProperties": false}
+	taskSchema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"executor_id": map[string]any{"type": "string"},
+			"task":        map[string]any{"type": "string"},
+		},
+		"required":             []string{"executor_id", "task"},
+		"additionalProperties": false,
+	}
+	instructions := prompt
+	chatTools := []chatcompletions.Tool{{Name: waitTool, Description: "Finish the turn.", Parameters: waitSchema}}
+	respTools := []openairesponses.Tool{{Name: waitTool, Description: "Finish the turn.", Parameters: waitSchema}}
+	if c.Jobs != nil {
+		instructions = promptWithTasks
+		chatTools = append(chatTools, chatcompletions.Tool{
+			Name: taskTool, Description: "Run an operator-registered Executor task by name.", Parameters: taskSchema,
+		})
+		respTools = append(respTools, openairesponses.Tool{
+			Name: taskTool, Description: "Run an operator-registered Executor task by name.", Parameters: taskSchema,
+		})
+	}
 	var model zeroloop.Model
 	if c.Provider == "chat" {
 		svc := openai.NewChatCompletionService(opts...)
-		model, err = chatcompletions.New(&svc, chatcompletions.Options{Model: c.Model, Instructions: prompt, ContinuationInstruction: continuePrompt, WaitToolName: waitTool,
-			Tools: []chatcompletions.Tool{{Name: waitTool, Description: "Finish the turn.", Parameters: schema}}})
+		model, err = chatcompletions.New(&svc, chatcompletions.Options{Model: c.Model, Instructions: instructions, ContinuationInstruction: continuePrompt, WaitToolName: waitTool, Tools: chatTools})
 	} else {
 		svc := responses.NewResponseService(opts...)
-		model, err = openairesponses.New(&svc, openairesponses.Options{Model: c.Model, Instructions: prompt, ContinuationInstruction: continuePrompt, WaitToolName: waitTool,
-			Tools: []openairesponses.Tool{{Name: waitTool, Description: "Finish the turn.", Parameters: schema}}})
+		model, err = openairesponses.New(&svc, openairesponses.Options{Model: c.Model, Instructions: instructions, ContinuationInstruction: continuePrompt, WaitToolName: waitTool, Tools: respTools})
 	}
 	return model, client.CloseIdleConnections, err
 }
@@ -101,7 +122,7 @@ func (t boundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return res, nil
 }
 
-// The stdin host allows only one active turn. Bound the number of model calls
+	// One active turn at a time. Bound the number of model calls
 // and keep provider traces and unexpected tool payloads out of the checkpoint.
 type guardedModel struct {
 	zeroloop.Model
@@ -120,7 +141,17 @@ func (m *guardedModel) Generate(ctx context.Context, in zeroloop.ModelInput) (ze
 	n := len(out.ModelState)
 	for _, msg := range out.Messages {
 		n += len(msg.Payload) + len(msg.ToolName) + len(msg.CallID)
-		if msg.Kind != zeroloop.AssistantMessage && (msg.Kind != zeroloop.Wait || msg.ToolName != waitTool || len(msg.Payload) > 32) {
+		switch msg.Kind {
+		case zeroloop.AssistantMessage:
+		case zeroloop.Wait:
+			if msg.ToolName != waitTool || len(msg.Payload) > 32 {
+				return zeroloop.ModelOutput{}, errors.New("model requested an unsupported action")
+			}
+		case zeroloop.ToolCall:
+			if msg.ToolName != taskTool || len(msg.Payload) > 512 {
+				return zeroloop.ModelOutput{}, errors.New("model requested an unsupported action")
+			}
+		default:
 			return zeroloop.ModelOutput{}, errors.New("model requested an unsupported action")
 		}
 	}

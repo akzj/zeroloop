@@ -170,3 +170,39 @@ func (c *Client) PublishExecutorCertificate(ctx context.Context, id string, toke
 func (c *Client) ReplacePolicy(ctx context.Context, previous uint64, grants []centerstore.Grant) (uint64, error) {
 	return call[uint64](ctx, c, "replace-policy", policyReplace{Previous: previous, Grants: grants})
 }
+
+func (c *Client) CreateWorkspace(ctx context.Context, owner centerpolicy.Subject, id string) (centerstore.Workspace, error) {
+	return call[centerstore.Workspace](ctx, c, "create-workspace", chatWorkspaceCreate{Owner: owner, ID: id})
+}
+
+func (c *Client) ListWorkspaces(ctx context.Context, owner centerpolicy.Subject) ([]centerstore.Workspace, error) {
+	return call[[]centerstore.Workspace](ctx, c, "list-workspaces", chatOwner{Owner: owner})
+}
+
+func (c *Client) CreateAgent(ctx context.Context, owner centerpolicy.Subject, workspaceID, agentID, name string) (centerstore.Agent, error) {
+	return call[centerstore.Agent](ctx, c, "create-agent", chatAgentCreate{Owner: owner, WorkspaceID: workspaceID, AgentID: agentID, Name: name})
+}
+
+func (c *Client) ListAgents(ctx context.Context, owner centerpolicy.Subject, workspaceID string) ([]centerstore.Agent, error) {
+	return call[[]centerstore.Agent](ctx, c, "list-agents", chatAgentList{Owner: owner, WorkspaceID: workspaceID})
+}
+
+func (c *Client) AppendMessage(ctx context.Context, owner centerpolicy.Subject, msg centerstore.ChatMessage) (centerstore.ChatMessage, error) {
+	return call[centerstore.ChatMessage](ctx, c, "append-message", chatAppend{Owner: owner, Message: msg})
+}
+
+func (c *Client) ListMessages(ctx context.Context, owner centerpolicy.Subject, workspaceID, agentID string, limit int) ([]centerstore.ChatMessage, error) {
+	return call[[]centerstore.ChatMessage](ctx, c, "list-messages", chatMessageList{Owner: owner, WorkspaceID: workspaceID, AgentID: agentID, Limit: limit})
+}
+
+func (c *Client) RegisterWorker(ctx context.Context, id string, keyHash [32]byte) (centerstore.Worker, error) {
+	return call[centerstore.Worker](ctx, c, "register-worker", workerRegister{ID: id, KeyHash: keyHash})
+}
+
+func (c *Client) RevokeWorker(ctx context.Context, id string) (centerstore.Worker, error) {
+	return call[centerstore.Worker](ctx, c, "revoke-worker", lookup{id})
+}
+
+func (c *Client) LookupWorker(ctx context.Context, id string) (centerstore.Worker, error) {
+	return call[centerstore.Worker](ctx, c, "lookup-worker", lookup{id})
+}

@@ -13,7 +13,6 @@ import (
 )
 
 // Client is the Center-facing Executor adapter for zeroloop.executor.v1.
-// Old Hub/SSH modes remain separate commands and must not share this client.
 type Client struct {
 	HTTP     *http.Client
 	BaseURL  string // https://loopback-or-private/host:port

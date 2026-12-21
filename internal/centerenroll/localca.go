@@ -58,10 +58,20 @@ func LoadLocalCA(certPath, keyPath, trustDomain string) (*LocalCA, *x509.CertPoo
 }
 
 func (c *LocalCA) IssueExecutor(_ context.Context, n centerstore.Executor, pub ed25519.PublicKey) ([]byte, error) {
-	if c == nil || c.ca == nil || len(c.key) == 0 || n.ID == "" || len(pub) == 0 {
+	return c.issue(n.ID, "executor", pub)
+}
+
+// IssueWorker mints a development Worker leaf for fixtures. It is not an
+// enrollment HTTP route; production Worker provisioning is separate.
+func (c *LocalCA) IssueWorker(_ context.Context, id string, pub ed25519.PublicKey) ([]byte, error) {
+	return c.issue(id, "worker", pub)
+}
+
+func (c *LocalCA) issue(id, role string, pub ed25519.PublicKey) ([]byte, error) {
+	if c == nil || c.ca == nil || len(c.key) == 0 || id == "" || len(pub) == 0 {
 		return nil, centerstore.ErrUnavailable
 	}
-	u := &url.URL{Scheme: "spiffe", Host: c.td, Path: "/executor/" + n.ID}
+	u := &url.URL{Scheme: "spiffe", Host: c.td, Path: "/" + role + "/" + id}
 	now := time.Now()
 	return x509.CreateCertificate(rand.Reader, &x509.Certificate{
 		SerialNumber: big.NewInt(now.UnixNano()),

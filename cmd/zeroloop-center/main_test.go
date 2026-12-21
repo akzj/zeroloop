@@ -113,9 +113,9 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	addresses := func() (string, string, string) {
+	addresses := func() (string, string, string, string) {
 		t.Helper()
-		ports := make([]string, 3)
+		ports := make([]string, 4)
 		for i := range ports {
 			ln, err := net.Listen("tcp", "127.0.0.1:0")
 			if err != nil {
@@ -124,14 +124,15 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 			ports[i] = ln.Addr().String()
 			ln.Close()
 		}
-		return ports[0], ports[1], ports[2]
+		return ports[0], ports[1], ports[2], ports[3]
 	}
-	a, b, e := addresses()
+	a, b, e, w := addresses()
 	cert, key := write("server.pem", "CERTIFICATE", serverDER), write("server-key.pem", "PRIVATE KEY", keyDER)
 	caPath, caKeyPath := write("ca.pem", "CERTIFICATE", caDER), write("ca-key.pem", "PRIVATE KEY", caKeyDER)
 	cfg := config{
 		CenterID: "local-center", StoreSocket: path,
 		Web: listenerConfig{a, cert, key}, Executor: listenerConfig{b, cert, key}, Enrollment: listenerConfig{e, cert, key},
+		Worker: listenerConfig{w, cert, key},
 		ExecutorCA: caPath, ExecutorDomain: "edge.fixture",
 		EnrollmentCA: caPath, EnrollmentCAKey: caKeyPath,
 		WebOrigin: "https://" + a, OIDCIssuer: idp.URL, OIDCClientID: "fixture", OIDCSecretEnv: "ZEROLOOP_TEST_OIDC_SECRET",
@@ -148,7 +149,7 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 		t.Fatal("overlapping listeners accepted")
 	}
 	hostDone := make(chan error, 1)
-	go func() { hostDone <- run(ctx, cfg, idp.Client()) }()
+	go func() { hostDone <- run(ctx, cfg, idp.Client(), "") }()
 	defer func() {
 		cancel()
 		if err := <-hostDone; err != nil {
@@ -187,9 +188,31 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 		}
 	}
 	get(client, cfg.WebOrigin+"/v1/executor", 404)
+	get(client, cfg.WebOrigin+"/v1/worker", 404)
 	get(client, cfg.WebOrigin+centerenroll.RedemptionPath, 404)
 	get(client, "https://"+e+"/auth/login", 404)
 	get(client, "https://"+e+"/v1/executor", 404)
+	if res, err := client.Get("https://" + w + "/auth/login"); err == nil {
+		res.Body.Close()
+		t.Fatal("certificate-free access on worker listener accepted")
+	}
+	// Unauthenticated product UI redirects to OIDC login; deep links do too.
+	resHome, err := client.Get(cfg.WebOrigin + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resHome.Body.Close()
+	if resHome.StatusCode != http.StatusSeeOther || resHome.Header.Get("Location") != "/auth/login" {
+		t.Fatalf("unauthenticated /: %s loc=%q", resHome.Status, resHome.Header.Get("Location"))
+	}
+	resApp, err := client.Get(cfg.WebOrigin + "/app/workspaces")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resApp.Body.Close()
+	if resApp.StatusCode != http.StatusSeeOther || resApp.Header.Get("Location") != "/auth/login" {
+		t.Fatalf("unauthenticated deep link: %s loc=%q", resApp.Status, resApp.Header.Get("Location"))
+	}
 	if res, err := client.Get("https://" + b + "/auth/login"); err == nil {
 		res.Body.Close()
 		t.Fatal("certificate-free public access accepted")

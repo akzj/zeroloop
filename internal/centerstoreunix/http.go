@@ -82,6 +82,38 @@ func Handler(s Store) http.Handler {
 			return pol.ReplacePolicy(ctx, q.Previous, q.Grants)
 		})
 	}
+	if chat, ok := s.(centerstore.Chat); ok {
+		// Product chat: Unix / trusted Center only; never on NetworkHandler.
+		bind(m, "create-workspace", func(ctx context.Context, q chatWorkspaceCreate) (centerstore.Workspace, error) {
+			return chat.CreateWorkspace(ctx, q.Owner, q.ID)
+		})
+		bind(m, "list-workspaces", func(ctx context.Context, q chatOwner) ([]centerstore.Workspace, error) {
+			return chat.ListWorkspaces(ctx, q.Owner)
+		})
+		bind(m, "create-agent", func(ctx context.Context, q chatAgentCreate) (centerstore.Agent, error) {
+			return chat.CreateAgent(ctx, q.Owner, q.WorkspaceID, q.AgentID, q.Name)
+		})
+		bind(m, "list-agents", func(ctx context.Context, q chatAgentList) ([]centerstore.Agent, error) {
+			return chat.ListAgents(ctx, q.Owner, q.WorkspaceID)
+		})
+		bindLarge(m, "append-message", func(ctx context.Context, q chatAppend) (centerstore.ChatMessage, error) {
+			return chat.AppendMessage(ctx, q.Owner, q.Message)
+		})
+		bindLarge(m, "list-messages", func(ctx context.Context, q chatMessageList) ([]centerstore.ChatMessage, error) {
+			return chat.ListMessages(ctx, q.Owner, q.WorkspaceID, q.AgentID, q.Limit)
+		})
+	}
+	if workers, ok := s.(centerstore.Workers); ok {
+		bind(m, "register-worker", func(ctx context.Context, q workerRegister) (centerstore.Worker, error) {
+			return workers.RegisterWorker(ctx, q.ID, q.KeyHash)
+		})
+		bind(m, "revoke-worker", func(ctx context.Context, q lookup) (centerstore.Worker, error) {
+			return workers.RevokeWorker(ctx, q.Key)
+		})
+		bind(m, "lookup-worker", func(ctx context.Context, q lookup) (centerstore.Worker, error) {
+			return workers.LookupWorker(ctx, q.Key)
+		})
+	}
 	return m
 }
 
@@ -103,6 +135,36 @@ type certPublish struct {
 type policyReplace struct {
 	Previous uint64
 	Grants   []centerstore.Grant
+}
+
+type chatOwner struct {
+	Owner centerpolicy.Subject
+}
+type chatWorkspaceCreate struct {
+	Owner centerpolicy.Subject
+	ID    string
+}
+type chatAgentCreate struct {
+	Owner                  centerpolicy.Subject
+	WorkspaceID, AgentID, Name string
+}
+type chatAgentList struct {
+	Owner       centerpolicy.Subject
+	WorkspaceID string
+}
+type chatAppend struct {
+	Owner   centerpolicy.Subject
+	Message centerstore.ChatMessage
+}
+type chatMessageList struct {
+	Owner                  centerpolicy.Subject
+	WorkspaceID, AgentID string
+	Limit                int
+}
+
+type workerRegister struct {
+	ID      string
+	KeyHash [32]byte
 }
 
 type callerKey struct{}

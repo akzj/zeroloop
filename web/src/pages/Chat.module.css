@@ -141,21 +141,6 @@
 }
 .user .avatar { background: #38383e; color: #d2d2d8; }
 .queued { color: #f0c589; font-size: 11px; }
-.text, .markdown { margin: 0; font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; color: #e2e2e7; }
-.text { white-space: pre-wrap; }
-.markdown > :first-child { margin-top: 0; }
-.markdown > :last-child { margin-bottom: 0; }
-.markdown :is(h1,h2,h3) { line-height: 1.25; font-weight: 600; }
-.markdown h1 { font-size: 1.25em; }
-.markdown h2 { font-size: 1.16em; }
-.markdown h3 { font-size: 1.08em; }
-.markdown code { font-size: .92em; padding: 2px 4px; border-radius: 4px; background: #2b2b30; }
-.markdown pre { overflow-x: auto; padding: 12px; border: 1px solid #34343a; border-radius: 6px; background: #151517; }
-.markdown pre code { background: transparent; padding: 0; }
-.markdown a { color: #acbffb; }
-.markdown img { max-width: 100%; }
-.markdown blockquote { margin-inline: 0; border-left: 2px solid #4a4a58; padding-inline-start: 12px; }
-.markdown hr { border: 0; border-top: 1px solid #34343a; }
 
 .composerArea { width: min(100%, 750px); margin: 0 auto; padding: 12px clamp(14px, 4vw, 36px) 18px; }
 .compose { border: 1px solid #38383f; border-radius: 9px; background: #242427; }

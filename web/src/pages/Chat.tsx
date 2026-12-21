@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import Markdown from 'react-markdown'
+import { MessageMarkdown } from './MessageMarkdown'
 import { listMessages, postMessage, type ChatMessage } from '../api'
 import { useCatalog } from '../layout/catalog'
 import { AgentStateBadge } from '../layout/AgentStateBadge'
@@ -124,8 +124,7 @@ function Conversation({ workspace, agent, name, state }: { workspace: string; ag
                   {new Date(message.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
                 </time>
               </header>
-              {message.kind === 'assistant' ? <div className={styles.markdown}><Markdown disallowedElements={['img']} unwrapDisallowed>{message.text}</Markdown></div> :
-                <p className={styles.text}>{message.text}</p>}
+              <MessageMarkdown preserveLineBreaks={message.kind === 'user'}>{message.text}</MessageMarkdown>
             </article>
           ))}
         </div>

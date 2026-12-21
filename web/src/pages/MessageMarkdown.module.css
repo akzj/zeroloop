@@ -1,0 +1,22 @@
+.markdown { margin: 0; font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; color: #e2e2e7; }
+.preserveLineBreaks p { white-space: pre-wrap; }
+.markdown > :first-child { margin-top: 0; }
+.markdown > :last-child { margin-bottom: 0; }
+.markdown :is(h1,h2,h3) { line-height: 1.25; font-weight: 600; }
+.markdown h1 { font-size: 1.25em; }
+.markdown h2 { font-size: 1.16em; }
+.markdown h3 { font-size: 1.08em; }
+.markdown code { font-size: .92em; padding: 2px 4px; border-radius: 4px; background: #2b2b30; }
+.markdown pre { overflow-x: auto; padding: 12px; border: 1px solid #34343a; border-radius: 6px; background: #151517; }
+.markdown pre code { background: transparent; padding: 0; }
+.markdown a { color: #acbffb; }
+.markdown blockquote { margin-inline: 0; border-left: 2px solid #4a4a58; padding-inline-start: 12px; }
+.markdown hr { border: 0; border-top: 1px solid #34343a; }
+
+.tableScroll { max-width: 100%; overflow-x: auto; margin-block: 1em; }
+.tableScroll table { border-collapse: collapse; }
+.tableScroll :is(th, td) { padding: 6px 10px; border: 1px solid #4a4a58; }
+.tableScroll th { background: #2b2b30; }
+
+.markdown :global(.task-list-item) { list-style: none; }
+.markdown :global(.task-list-item) > input { margin: 0 0.4em 0 0; vertical-align: middle; }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centerexecutor"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerstore"
+	"github.com/akzj/zeroloop/internal/jobprocess"
 )
 
 type jobControl struct {
@@ -87,7 +89,6 @@ func (o *jobOutput) snapshot() string {
 type executionResult struct {
 	code   int
 	output string
-	err    error
 }
 
 // trackJob polls cancellation separately from task execution. The Executor
@@ -115,7 +116,7 @@ func trackJob(ctx context.Context, control jobControl, run func(context.Context,
 			<-done
 			return executionResult{}, ctx.Err()
 		case result := <-done:
-			return result, result.err
+			return result, nil
 		case <-ticker.C:
 			stop, err := control.cancelled(ctx)
 			if err != nil || stop {
@@ -123,9 +124,6 @@ func trackJob(ctx context.Context, control jobControl, run func(context.Context,
 				result := <-done
 				if err != nil {
 					return executionResult{}, err
-				}
-				if result.err != nil {
-					return executionResult{}, result.err
 				}
 				result.code = 130
 				return result, nil
@@ -143,34 +141,17 @@ func trackJob(ctx context.Context, control jobControl, run func(context.Context,
 	}
 }
 
-// runSandbox runs the script with no host mounts, network, or Linux
-// capabilities. The only writable filesystem is a size-limited tmpfs.
-func runSandbox(ctx context.Context, image, id, script string, out *jobOutput) (result executionResult) {
+// runShell executes Bash in the Executor's host working directory.
+func runShell(ctx context.Context, dir, script string, out *jobOutput) executionResult {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	name := "zeroloop-shell-" + id
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := exec.CommandContext(cleanup, "docker", "rm", "-f", "-v", name).Run(); err != nil {
-			remaining, checkErr := exec.CommandContext(cleanup, "docker", "container", "ls", "--all", "--filter", "name=^/"+name+"$", "--format", "{{.ID}}").Output()
-			if checkErr != nil || len(bytes.TrimSpace(remaining)) != 0 {
-				result.err = errors.New("could not confirm removal of shell container")
-			}
-		}
-	}()
-	create := exec.CommandContext(ctx, "docker", "create", "--name", name, "--pull", "never", "--network", "none",
-		"--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "65534:65534",
-		"--pids-limit", "64", "--memory", "128m", "--cpus", "0.5", "--log-driver", "none",
-		"--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=16m,mode=1777", "--workdir", "/tmp",
-		"--entrypoint", "/bin/sh", "-i", image, "-s")
-	create.Stderr = out
-	if err := create.Run(); err != nil {
-		return executionResult{code: 125, output: out.snapshot()}
-	}
-	run := exec.CommandContext(ctx, "docker", "start", "-a", "-i", name)
+	run := exec.CommandContext(ctx, "/bin/bash", "--noprofile", "--norc", "-s")
+	run.Dir = dir
+	run.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "LANG=C.UTF-8"}
 	run.Stdin = strings.NewReader(script + "\n")
 	run.Stdout, run.Stderr = out, out
+	run.WaitDelay = time.Second
+	jobprocess.Configure(run)
 	err := run.Run()
 	code := 0
 	var exit *exec.ExitError
@@ -181,6 +162,7 @@ func runSandbox(ctx context.Context, image, id, script string, out *jobOutput) (
 		code = exit.ExitCode()
 	case err != nil:
 		code = 125
+		fmt.Fprintln(out, err)
 	}
 	return executionResult{code: code, output: out.snapshot()}
 }

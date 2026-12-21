@@ -8,6 +8,11 @@ import (
 	"regexp"
 )
 
+const (
+	OperationTask  = "task"
+	OperationShell = "shell"
+)
+
 var (
 	ErrDenied      = errors.New("execution not authorized")
 	ErrUnavailable = errors.New("authoritative policy unavailable")

@@ -12,6 +12,8 @@ import (
 
 	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/chatcompletions"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
+	"github.com/akzj/zeroloop/internal/remoteexec"
 	"github.com/akzj/zeroloop/internal/servicehttp"
 	"github.com/akzj/zeroloop/modelcontext"
 	"github.com/akzj/zeroloop/openairesponses"
@@ -21,11 +23,12 @@ import (
 )
 
 const (
-	waitTool        = "wait"
-	prompt          = "Process available messages and events. Call wait when there is no work left."
-	promptWithTasks = prompt + " You may call run_registered_task with executor_id and task (registry name only)."
-	continuePrompt  = "Continue processing the inbox and tool results. Call wait when idle."
+	prompt          = "Process available messages and events. Call " + centerprotocol.ToolWait + " when there is no work left."
+	promptWithTasks = prompt + " You may call " + centerprotocol.ToolRunRegisteredTask + " with executor_id and task (registry name only)."
+	continuePrompt  = "Continue processing the inbox and tool results. Call " + centerprotocol.ToolWait + " when idle."
 	maxProviderBody = 1 << 20
+	// A decoded script byte can occupy six bytes as an escaped JSON argument.
+	maxShellArguments = 6*remoteexec.MaxShellBytes + 1024
 )
 
 type Config struct {
@@ -83,19 +86,19 @@ func directModel(c Config) (zeroloop.Model, zeroloop.UpdateContext, func(), erro
 		"additionalProperties": false,
 	}
 	instructions := prompt
-	chatTools := []chatcompletions.Tool{{Name: waitTool, Description: "Yield execution until new input arrives.", Parameters: waitSchema}}
-	respTools := []openairesponses.Tool{{Name: waitTool, Description: "Yield execution until new input arrives.", Parameters: waitSchema}}
+	chatTools := []chatcompletions.Tool{{Name: centerprotocol.ToolWait, Description: "Yield execution until new input arrives.", Parameters: waitSchema}}
+	respTools := []openairesponses.Tool{{Name: centerprotocol.ToolWait, Description: "Yield execution until new input arrives.", Parameters: waitSchema}}
 	if c.Jobs != nil {
 		instructions = promptWithTasks
 		chatTools = append(chatTools, chatcompletions.Tool{
-			Name: taskTool, Description: "Run an operator-registered Executor task by name.", Parameters: taskSchema,
+			Name: centerprotocol.ToolRunRegisteredTask, Description: "Run an operator-registered Executor task by name.", Parameters: taskSchema,
 		})
 		respTools = append(respTools, openairesponses.Tool{
-			Name: taskTool, Description: "Run an operator-registered Executor task by name.", Parameters: taskSchema,
+			Name: centerprotocol.ToolRunRegisteredTask, Description: "Run an operator-registered Executor task by name.", Parameters: taskSchema,
 		})
 	}
 	if c.ToolHTTP != nil {
-		instructions += " Use send_to to publish user-visible messages (id=user) or to message a peer Agent. You can send zero or more messages for any input. Use list_executors before starting an Executor job."
+		instructions += " Use " + centerprotocol.ToolSendTo + " to publish user-visible messages (id=user) or to message a peer Agent. You can send zero or more messages for any input. Use " + centerprotocol.ToolListExecutors + " before starting an Executor job."
 	}
 	for _, tool := range agentToolDefinitions(c) {
 		chatTools = append(chatTools, chatcompletions.Tool{Name: tool.name, Description: tool.description, Parameters: tool.schema})
@@ -105,11 +108,11 @@ func directModel(c Config) (zeroloop.Model, zeroloop.UpdateContext, func(), erro
 	var update zeroloop.UpdateContext
 	if c.Provider == "chat" {
 		svc := openai.NewChatCompletionService(opts...)
-		model, err = chatcompletions.New(&svc, chatcompletions.Options{Model: c.Model, Instructions: instructions, ContinuationInstruction: continuePrompt, WaitToolName: waitTool, Tools: chatTools})
+		model, err = chatcompletions.New(&svc, chatcompletions.Options{Model: c.Model, Instructions: instructions, ContinuationInstruction: continuePrompt, WaitToolName: centerprotocol.ToolWait, Tools: chatTools})
 	} else {
 		svc := responses.NewResponseService(opts...)
 		effort := responses.ReasoningEffort(c.ReasoningEffort)
-		model, err = openairesponses.New(&svc, openairesponses.Options{Model: c.Model, ReasoningEffort: effort, Instructions: instructions, ContinuationInstruction: continuePrompt, WaitToolName: waitTool, Tools: respTools})
+		model, err = openairesponses.New(&svc, openairesponses.Options{Model: c.Model, ReasoningEffort: effort, Instructions: instructions, ContinuationInstruction: continuePrompt, WaitToolName: centerprotocol.ToolWait, Tools: respTools})
 		if c.AutoCompactLimit > 0 {
 			update = autoCompact(c, &svc)
 		}
@@ -158,25 +161,33 @@ func (m *guardedModel) Generate(ctx context.Context, in zeroloop.ModelInput) (ze
 		return zeroloop.ModelOutput{}, errors.New("model request failed")
 	}
 	out.Exchange = modelcontext.Exchange{}
-	n := 0
+	ordinaryBytes, shellArgumentBytes := 0, 0
 	for _, msg := range out.Messages {
-		n += len(msg.Payload) + len(msg.ToolName) + len(msg.CallID)
+		ordinaryBytes += len(msg.ToolName) + len(msg.CallID)
 		switch msg.Kind {
 		case zeroloop.AssistantMessage:
 		case zeroloop.Wait:
-			if msg.ToolName != waitTool || len(msg.Payload) > 32 {
+			if msg.ToolName != centerprotocol.ToolWait || len(msg.Payload) > 32 {
 				return zeroloop.ModelOutput{}, errors.New("model requested an unsupported action")
 			}
 		case zeroloop.ToolCall:
-			if !m.allowed[msg.ToolName] || len(msg.Payload) > 24<<10 {
+			if !m.allowed[msg.ToolName] {
 				return zeroloop.ModelOutput{}, errors.New("model requested an unsupported action")
+			}
+			if msg.ToolName == centerprotocol.ToolExecCommand {
+				shellArgumentBytes += len(msg.Payload)
+				continue
+			}
+			if len(msg.Payload) > 24<<10 {
+				return zeroloop.ModelOutput{}, errors.New("model tool arguments too large")
 			}
 		default:
 			return zeroloop.ModelOutput{}, errors.New("model requested an unsupported action")
 		}
+		ordinaryBytes += len(msg.Payload)
 	}
 	// ModelState may contain encrypted reasoning replayed across many turns.
-	if len(out.Messages) > 32 || n > 32<<10 || len(out.ModelState) > 8<<20 {
+	if len(out.Messages) > 32 || ordinaryBytes > 32<<10 || shellArgumentBytes > maxShellArguments || len(out.ModelState) > 8<<20 {
 		return zeroloop.ModelOutput{}, errors.New("model turn output too large")
 	}
 	return out, nil

@@ -7,20 +7,33 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strings"
 )
 
 const (
-	Command     = "zeroloop-worker-v1"
-	version     = 1
-	maxRequest  = 4096
-	maxConfig   = 128 * 1024
-	MaxOutput   = 64 * 1024
-	maxResponse = 1024 * 1024
+	Command       = "zeroloop-worker-v1"
+	version       = 1
+	maxRequest    = 4096
+	maxConfig     = 128 * 1024
+	MaxOutput     = 64 * 1024
+	MaxShellBytes = 128 << 10
+	maxResponse   = 1024 * 1024
 )
 
 var identifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`)
 
 func ValidTask(name string) bool { return identifier.MatchString(name) }
+
+// ValidateShell limits the script's decoded bytes, including any here-document.
+func ValidateShell(script string) error {
+	if len(script) > MaxShellBytes {
+		return fmt.Errorf("shell script exceeds %d bytes", MaxShellBytes)
+	}
+	if strings.TrimSpace(script) == "" {
+		return fmt.Errorf("shell script is empty")
+	}
+	return nil
+}
 
 type request struct {
 	Version int    `json:"version"`

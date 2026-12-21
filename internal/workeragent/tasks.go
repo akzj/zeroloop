@@ -10,16 +10,14 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centertask"
+	"github.com/akzj/zeroloop/internal/remoteexec"
 )
-
-const taskTool = "run_registered_task"
 
 // JobClient submits Worker-signed jobs to Center over Worker mTLS.
 // Task names are sealed before submit; content_ref is an opaque sealed-object id.
@@ -32,7 +30,7 @@ type JobClient struct {
 }
 
 func (c *JobClient) SubmitRegistered(ctx context.Context, ref zeroloop.AgentRef, executorID, task, sourceID, jobID string) (string, error) {
-	return c.submit(ctx, ref, executorID, task, "task", "v1", sourceID, jobID)
+	return c.submit(ctx, ref, executorID, task, centerpolicy.OperationTask, centertask.VersionTaskV1, sourceID, jobID)
 }
 
 func (c *JobClient) submit(ctx context.Context, ref zeroloop.AgentRef, executorID, input, operation, version, sourceID, jobID string) (string, error) {
@@ -45,9 +43,13 @@ func (c *JobClient) submit(ctx context.Context, ref zeroloop.AgentRef, executorI
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if !idPattern.MatchString(string(ref.WorkspaceID)) || !idPattern.MatchString(string(ref.AgentID)) ||
-		!idPattern.MatchString(executorID) || (operation == "task" && !idPattern.MatchString(input)) ||
-		(operation == "shell" && (strings.TrimSpace(input) == "" || len(input) > 4096)) {
+		!idPattern.MatchString(executorID) || (operation == centerpolicy.OperationTask && !idPattern.MatchString(input)) {
 		return "", errors.New("invalid task request")
+	}
+	if operation == centerpolicy.OperationShell {
+		if err := remoteexec.ValidateShell(input); err != nil {
+			return "", err
+		}
 	}
 	contentRef, err := newJobID()
 	if err != nil {

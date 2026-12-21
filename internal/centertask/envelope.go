@@ -5,6 +5,11 @@ import (
 	"time"
 )
 
+const (
+	VersionTaskV1  = "v1"
+	VersionShellV1 = "shell-v1"
+)
+
 // Envelope is the opaque Worker-signed unit Center forwards without rebuilding
 // Canonical bytes from mutable wrappers.
 type Envelope struct {

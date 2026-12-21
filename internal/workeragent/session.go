@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/akzj/zeroloop"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/jsonstore"
 )
@@ -36,7 +37,7 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 	s := &Session{closeModel: closeModel, tempDir: tempDir, st: st}
 	guard := &guardedModel{Model: model, allowed: make(map[string]bool)}
 	if c.Jobs != nil {
-		guard.allowed[taskTool] = true
+		guard.allowed[centerprotocol.ToolRunRegisteredTask] = true
 	}
 	for _, tool := range agentToolDefinitions(c) {
 		guard.allowed[tool.name] = true

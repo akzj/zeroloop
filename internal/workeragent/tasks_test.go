@@ -17,11 +17,29 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centertask"
+	"github.com/akzj/zeroloop/internal/remoteexec"
 )
 
 func TestSessionRunRegisteredTaskReturnsJobID(t *testing.T) {
+	testSessionJob(t, centerprotocol.ToolRunRegisteredTask, centerpolicy.OperationTask, "uptime")
+}
+
+func TestSessionSubmitsLargeShellScript(t *testing.T) {
+	const header, end = "cat > output.txt <<'EOF'\n", "\nEOF"
+	shell := header + strings.Repeat("文", (remoteexec.MaxShellBytes-len(header)-len(end))/len("文"))
+	shell += strings.Repeat("x", remoteexec.MaxShellBytes-len(shell)-len(end)) + end
+	testSessionJob(t, centerprotocol.ToolExecCommand, centerpolicy.OperationShell, shell)
+}
+
+func testSessionJob(t *testing.T, tool, operation, input string) {
+	t.Helper()
+	args, err := json.Marshal(map[string]string{"executor_id": "node-a", operation: input})
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("OPENAI_BASE_URL", "https://ambient.invalid/v1")
 	t.Setenv("OPENAI_API_KEY", "ambient")
 	var calls atomic.Int32
@@ -31,7 +49,7 @@ func TestSessionRunRegisteredTaskReturnsJobID(t *testing.T) {
 			http.Error(w, "path", 404)
 			return
 		}
-		raw, _ := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		if json.Unmarshal(raw, &gotBody) != nil {
 			http.Error(w, "json", 400)
 			return
@@ -61,7 +79,7 @@ func TestSessionRunRegisteredTaskReturnsJobID(t *testing.T) {
 		n := calls.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		if n == 1 {
-			fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"queued","tool_calls":[{"type":"function","id":"call_task","function":{"name":"run_registered_task","arguments":"{\"executor_id\":\"node-a\",\"task\":\"uptime\"}"}}]}}]}`)
+			fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"queued","tool_calls":[{"type":"function","id":"call_task","function":{"name":%q,"arguments":%q}}]}}]}`, tool, args)
 			return
 		}
 		fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"done","tool_calls":[{"type":"function","id":"call_wait","function":{"name":"wait","arguments":"{}"}}]}}]}`)
@@ -78,6 +96,9 @@ func TestSessionRunRegisteredTaskReturnsJobID(t *testing.T) {
 			SealMaster: master, SealRecipient: recipient,
 		},
 	}
+	if tool == centerprotocol.ToolExecCommand {
+		cfg.ToolHTTP, cfg.ToolBaseURL = jobsSrv.Client(), jobsSrv.URL
+	}
 	ctx := t.Context()
 	sess, err := Open(ctx, cfg)
 	if err != nil {
@@ -86,7 +107,7 @@ func TestSessionRunRegisteredTaskReturnsJobID(t *testing.T) {
 	defer sess.Close(ctx)
 
 	owner := centerpolicy.Subject{Issuer: "https://idp.fixture", ID: "user-a"}
-	got, err := sess.testMessage(ctx, "ws1", "agent", "run uptime", owner)
+	got, err := sess.testMessage(ctx, "ws1", "agent", "submit job", owner)
 	if err != nil || !strings.Contains(got, "done") {
 		t.Fatalf("turn: %q %v", got, err)
 	}
@@ -94,12 +115,12 @@ func TestSessionRunRegisteredTaskReturnsJobID(t *testing.T) {
 		t.Fatalf("submit body: %+v", gotBody)
 	}
 	contentRef, _ := gotBody["content_ref"].(string)
-	if contentRef == "" || contentRef == "uptime" {
+	if contentRef == "" || contentRef == input {
 		t.Fatalf("content_ref must be opaque: %+v", gotBody)
 	}
 	auth, _ := gotBody["authorization"].(map[string]any)
-	if auth == nil {
-		t.Fatalf("missing authorization: %+v", gotBody)
+	if auth["Operation"] != operation {
+		t.Fatalf("authorization: %+v", auth)
 	}
 	if env, _ := gotBody["envelope"].(map[string]any); env == nil || env["signature"] == nil {
 		t.Fatalf("missing envelope: %+v", gotBody)
@@ -113,8 +134,8 @@ func TestSessionRunRegisteredTaskReturnsJobID(t *testing.T) {
 		t.Fatalf("sealed: %s", sealedRaw)
 	}
 	plain, err := centersecret.Open(master, recipient, sealed)
-	if err != nil || string(plain) != "uptime" {
-		t.Fatalf("open sealed: %q %v", plain, err)
+	if err != nil || string(plain) != input {
+		t.Fatalf("sealed input mismatch: got %d bytes, want %d, error %v", len(plain), len(input), err)
 	}
 	if centertask.HashContent(sealed.Ciphertext) == ([32]byte{}) {
 		t.Fatal("empty content hash")

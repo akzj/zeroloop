@@ -1,5 +1,5 @@
 // zeroloop-executor connects to Center over the restricted Executor WSS protocol
-// and runs operator-registered local tasks after Worker signature checks.
+// and runs Bash and registered tasks locally after Worker signature checks.
 package main
 
 import (
@@ -40,7 +40,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	flags := flag.NewFlagSet("zeroloop-executor", flag.ContinueOnError)
 	flags.SetOutput(log)
 	flags.Usage = func() {
-		fmt.Fprintln(log, "usage: zeroloop-executor -url URL -cert FILE -key FILE -ca FILE -worker-pub FILE -config FILE [-replay-file FILE] [-seal-dir DIR] -seal-master-env NAME -seal-recipient HEX")
+		fmt.Fprintln(log, "usage: zeroloop-executor -url URL -cert FILE -key FILE -ca FILE -worker-pub FILE -config FILE [-shell-dir DIR] [-replay-file FILE] [-seal-dir DIR] -seal-master-env NAME -seal-recipient HEX")
 	}
 	base := flags.String("url", "", "Center Executor HTTPS origin")
 	certFile := flags.String("cert", "", "Executor client certificate PEM")
@@ -52,7 +52,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	sealDir := flags.String("seal-dir", "", "optional local mirror directory for sealed stdout")
 	sealMasterEnv := flags.String("seal-master-env", "", "env var holding seal master secret (>=32 bytes)")
 	sealRecipient := flags.String("seal-recipient", "", "32-byte recipient public key as hex")
-	shellImage := flags.String("shell-image", "", "optional local container image for isolated shell jobs")
+	shellDir := flags.String("shell-dir", ".", "host working directory for shell jobs")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -68,7 +68,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		base: *base, certFile: *certFile, keyFile: *keyFile, caFile: *caFile,
 		workerPubPath: *workerPub, configPath: *config, replayFile: *replayFile,
 		sealDir: *sealDir, sealMasterEnv: *sealMasterEnv, sealRecipientHex: *sealRecipient,
-		shellImage: *shellImage,
+		shellDir: *shellDir,
 	}
 	if err := connect(ctx, opts, log); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(log, err)
@@ -80,7 +80,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 type connectOpts struct {
 	base, certFile, keyFile, caFile, workerPubPath, configPath, replayFile string
 	sealDir, sealMasterEnv, sealRecipientHex                               string
-	shellImage                                                             string
+	shellDir                                                               string
 }
 
 func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
@@ -89,6 +89,17 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 	registry, err := remoteexec.Load(configPath)
 	if err != nil {
 		return err
+	}
+	shellDir, err := filepath.Abs(opts.shellDir)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(shellDir)
+	if err != nil {
+		return fmt.Errorf("shell directory: %w", err)
+	}
+	if !info.IsDir() {
+		return errors.New("shell directory must be a directory")
 	}
 	cert, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {
@@ -163,13 +174,13 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 			}
 			control := jobControl{client: httpClient, origin: httpsOrigin, offer: offer, master: master, recipient: recipient}
 			result, err := trackJob(ctx, control, func(runCtx context.Context, out *jobOutput) executionResult {
-				if p.Version == "shell-v1" {
-					if opts.shellImage == "" || strings.HasPrefix(opts.shellImage, "-") || strings.TrimSpace(input) == "" || len(input) > 4096 {
-						return executionResult{code: 125, output: "isolated shell unavailable"}
+				if p.Version == centertask.VersionShellV1 {
+					if err := remoteexec.ValidateShell(input); err != nil {
+						return executionResult{code: 125, output: err.Error()}
 					}
-					return runSandbox(runCtx, opts.shellImage, offer.JobID, input, out)
+					return runShell(runCtx, shellDir, input, out)
 				}
-				if p.Version != "v1" {
+				if p.Version != centertask.VersionTaskV1 {
 					return executionResult{code: 125, output: "unsupported execution version"}
 				}
 				res := registry.Run(runCtx, input)

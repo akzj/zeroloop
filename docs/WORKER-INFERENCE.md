@@ -56,7 +56,8 @@ mTLS 凭据走 CLI（或 Admin 下发的 PEM）；`worker.json` 的 `base_url` /
 - Center 对话提供 `wait` 和 `send_to(id, message)`。收件人 `user` 写入当前聊天，其他 ID 只在当前 Workspace 查找。目标 Agent 的消息进入持久投递目录。Worker 邮箱写入成功后确认，断线后用原消息 ID 重投。
 - 启用 `-sign-key` 后，模型可调用 `run_registered_task`、`list_executors`、`exec_command`、`jobs`、`read_job` 和 `cancel_job`。Executor 列表按当前用户和 Agent 的授权过滤，任务查询与取消按用户、Workspace、Agent 和 Executor 匹配。
 - `exec_command(executor_id, shell)` 等到任务结束或最多等五秒，然后返回 `job_id`。`read_job(executor_id, job_id, offset, size, timeout_sec)` 按字节读取 stdout 和 stderr 的合并输出，返回 `next_offset`；`timeout_sec` 留空或传 `null` 时默认五秒，最大单次读取 8 KiB，保留前 64 KiB 输出。`cancel_job` 取消排队任务或请求 Executor 停止正在运行的任务。
-- 开发 Executor 要运行 Shell，需配置 `-shell-image` 指定已加载的容器镜像，并给该用户、Agent 和 Executor 授权 `shell` 操作。脚本由 Worker 签名并密封传输。隔离容器禁用网络与宿主目录挂载，以非 root 身份执行，最长两分钟。任务输出在 Executor 密封后写入 Center Store。开发聊天和 Worker 会话文件仍会保留对话内容与工具调用及结果。
+- `exec_command` 的 `shell` 支持多行 Bash 脚本，可用 `cat <<'EOF' > file` 写入文件。整个脚本（含 heredoc 内容）按 JSON 解码后的 UTF-8 字节计，最多 128 KiB。
+- `exec_command` 需要对应用户、Agent、Executor 的 `shell` 授权。Executor 在宿主机使用 Bash 执行，工作目录由 `-shell-dir` 指定，默认为进程启动目录，单次最长两分钟。脚本适用 Executor 服务账号的文件和网络权限。Worker 签名并密封传输脚本，Executor 将输出密封后写入 Center Store。开发聊天和 Worker 会话文件会保留对话与工具调用结果。
 - `base_url` 指向模型上游，通常包含 `/v1`。可选 `ca_file` 指定私有 CA（相对路径以配置文件所在目录为准）；仍校验主机名，不跟随重定向。`api_key_env` 是环境变量名，不是密钥；无认证的模型可省略。不会回退到 SDK 的默认地址、密钥或全局请求头。
 - `timeout_seconds` 默认 60，范围 1–240。Center Hub 回合超时为 60s，需与模型超时匹配。
 - Web 发送返回 `202 Accepted` 和已入队的消息。Worker 在邮箱持久接收后确认，模型和其他 Agent 是否正在运行不影响收件。Agent 通过 `send_to` 发布用户可见消息。终态任务通过同一邮箱发送 `job_finished` 事件，包含任务 ID、状态及可用的退出码，读取输出仍用 `read_job`。

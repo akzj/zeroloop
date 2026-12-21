@@ -1,6 +1,6 @@
 # Center 架构与信任边界
 
-状态：目标设计；落地情况以 [开发计划](CENTER-PLAN.md) 为准。旧 Hub / SSH / inference 网关入口已拆除，不得再按旧部署文档操作。首版只在隔离环境验收，不连接生产资源。
+状态：目标设计；落地情况以 [开发计划](CENTER-PLAN.md) 为准。旧 Hub / SSH / inference 网关入口已拆除，不得再按旧部署文档操作。当前验收覆盖本地开发环境。
 
 ## 角色与接入
 
@@ -12,7 +12,7 @@
 
 Agent 是 `(workspace_id, agent_id)` 标识的逻辑实体。一个 Worker 承载多个 Agent，同一 Worker 的 Agent 共用进程的签发密钥，不同 Worker 使用独立密钥。高权限 Workspace 可以使用独立 Worker 和信任范围。公网只开放 Executor 所需的注册与连接入口；Worker、Web UI 和基础服务走内网。所有链路用 TLS，代理终止 TLS 时也保护代理到后端的链路。TLS 不是端到端来源认证，也不等于落盘加密。
 
-[`zeroloop-worker`](WORKER-INFERENCE.md) 接入 Center Worker 口，本进程跑共享 Agent 引擎并直连模型 HTTPS API。Executor 入口为 `zeroloop-executor`（受限 WSS + 本地任务注册表）。无 stdin / Hub / SSH 旁路模式。
+[`zeroloop-worker`](WORKER-INFERENCE.md) 接入 Center Worker 口，本进程跑共享 Agent 引擎并直连模型 HTTPS API。Executor 入口为 `zeroloop-executor`（受限 WSS + 宿主机 Bash 和本地任务注册表）。无 stdin / Hub / SSH 旁路模式。
 
 ## 应用协议优先
 
@@ -61,7 +61,7 @@ Store 和 Notify 默认只开 Unix socket。显式提供 `-network-config` 才�
 
 - Worker 仅从自身受控推理循环的结构化 LLM 工具调用生成任务，从其运行上下文填入用户、Workspace、Agent、轮次；不代签 Center 提交的脚本。用户输入及结果的来源也要独立验证，不能只信 Center 自报身份。独立用户意图验证不依赖由 Center 自行托管且可修改的页面。
 - Center 可提议目标，Worker 签名绑定用途/版本、任务内容、参数、执行权限配置、目标注册身份、稳定任务 ID 和有效期。应用协议定义签名载荷原始字节，不签外层 JSON 包装。Center 只转发。Executor 用独立于 Center 的信任配置验证 Worker，检查目标、范围、时效、授权与重放；签名不授予生产访问权。
-- 保留完整 Bash，但默认在隔离环境执行，隔离凭据、文件和网络。高权限外部操作由独立授权和资源侧限制，优先短时、限用途凭据，或让受控代理代做。失陷 Executor 可能看到当前任务明文、谎报结果；不能据此获得其他目标权限，也不能冒充其他节点。首版不开放任意远程 Shell 接口；隔离和权限验收通过后才启用相应能力。
+- 获得 `shell` 授权的 Agent 可以提交完整 Bash 脚本。Executor 使用自己的宿主机账号在 `-shell-dir` 指定的目录执行，脚本使用该账号的文件和网络权限。启动验签、授权、取消和结果回报沿用任务协议。
 
 ## 敏感数据与审计
 

@@ -15,9 +15,12 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop"
+	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centertask"
+	"github.com/akzj/zeroloop/internal/remoteexec"
 )
 
 type toolClient struct {
@@ -87,7 +90,7 @@ func (t taskTools) handleTool(ctx context.Context, ref zeroloop.AgentRef, delive
 	if err != nil {
 		var code toolHTTPError
 		var network net.Error
-		effect := delivery.Message.ToolName == "send_to" || delivery.Message.ToolName == taskTool || delivery.Message.ToolName == "exec_command"
+		effect := delivery.Message.ToolName == centerprotocol.ToolSendTo || delivery.Message.ToolName == centerprotocol.ToolRunRegisteredTask || delivery.Message.ToolName == centerprotocol.ToolExecCommand
 		if effect && (errors.As(err, &network) || (errors.As(err, &code) && code >= 500)) {
 			return zeroloop.ErrRetryDelivery
 		}
@@ -125,16 +128,16 @@ func (t taskTools) runTool(ctx context.Context, ref zeroloop.AgentRef, d zeroloo
 	action := d.Message.ToolName
 	source := d.SourceEventID
 	q := toolRequest{ChatRef: centerstore.ChatRef{WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID)}, ExecutorID: args.ExecutorID, JobID: args.JobID, Recipient: args.Recipient, Message: args.Message, DeliveryID: d.ID}
-	if action == taskTool {
+	if action == centerprotocol.ToolRunRegisteredTask {
 		if t.jobs == nil || !idPattern.MatchString(q.ExecutorID) || !idPattern.MatchString(args.Task) {
 			return nil, errToolInput
 		}
-		return t.submitJob(ctx, d, q, args.Task, "task", "v1")
+		return t.submitJob(ctx, d, q, args.Task, centerpolicy.OperationTask, centertask.VersionTaskV1)
 	}
 	if t.control == nil {
 		return nil, errors.New("Center tools unavailable")
 	}
-	if action == "send_to" {
+	if action == centerprotocol.ToolSendTo {
 		var result map[string]string
 		err := t.control.call(ctx, source, action, q, &result)
 		return result, err
@@ -142,15 +145,15 @@ func (t taskTools) runTool(ctx context.Context, ref zeroloop.AgentRef, d zeroloo
 	if t.jobs == nil {
 		return nil, errors.New("Executor tools unavailable")
 	}
-	if action != "list_executors" && !idPattern.MatchString(q.ExecutorID) {
+	if action != centerprotocol.ToolListExecutors && !idPattern.MatchString(q.ExecutorID) {
 		return nil, errToolInput
 	}
 	switch action {
-	case "list_executors":
+	case centerprotocol.ToolListExecutors:
 		var executors []centerstore.AvailableExecutor
 		err := t.control.call(ctx, source, action, q, &executors)
 		return map[string]any{"executors": executors}, err
-	case "jobs":
+	case centerprotocol.ToolJobs:
 		var jobs []centerstore.Job
 		err := t.control.call(ctx, source, action, q, &jobs)
 		result := make([]jobStatus, 0, min(len(jobs), 100))
@@ -158,15 +161,15 @@ func (t taskTools) runTool(ctx context.Context, ref zeroloop.AgentRef, d zeroloo
 			result = append(result, status(job))
 		}
 		return map[string]any{"jobs": result, "truncated": len(jobs) > 100}, err
-	case "cancel_job":
+	case centerprotocol.ToolCancelJob:
 		var job centerstore.Job
 		err := t.control.call(ctx, source, action, q, &job)
 		return status(job), err
-	case "exec_command":
-		if strings.TrimSpace(args.Shell) == "" || len(args.Shell) > 4096 {
-			return nil, errToolInput
+	case centerprotocol.ToolExecCommand:
+		if err := remoteexec.ValidateShell(args.Shell); err != nil {
+			return nil, fmt.Errorf("%w: %s", errToolInput, err)
 		}
-		job, err := t.submitJob(ctx, d, q, args.Shell, "shell", "shell-v1")
+		job, err := t.submitJob(ctx, d, q, args.Shell, centerpolicy.OperationShell, centertask.VersionShellV1)
 		if err != nil {
 			return nil, err
 		}
@@ -176,7 +179,7 @@ func (t taskTools) runTool(ctx context.Context, ref zeroloop.AgentRef, d zeroloo
 			return job, nil
 		}
 		return result, nil
-	case "read_job":
+	case centerprotocol.ToolReadJob:
 		timeout := 5
 		if args.Timeout != nil {
 			timeout = *args.Timeout
@@ -198,7 +201,7 @@ func (t taskTools) submitJob(ctx context.Context, d zeroloop.Delivery, q toolReq
 	result := map[string]string{"job_id": q.JobID, "executor_id": q.ExecutorID}
 	check := func() error {
 		var existing centerstore.JobRead
-		return t.control.call(ctx, d.SourceEventID, "read_job", q, &existing)
+		return t.control.call(ctx, d.SourceEventID, centerprotocol.ToolReadJob, q, &existing)
 	}
 	if t.control != nil {
 		err := check()
@@ -222,7 +225,7 @@ func (t taskTools) readJob(ctx context.Context, source string, q toolRequest, of
 	deadline := time.Now().Add(timeout)
 	for {
 		var read centerstore.JobRead
-		if err := t.control.call(ctx, source, "read_job", q, &read); err != nil {
+		if err := t.control.call(ctx, source, centerprotocol.ToolReadJob, q, &read); err != nil {
 			return nil, err
 		}
 		var plain []byte
@@ -279,15 +282,15 @@ func agentToolDefinitions(c Config) []toolDefinition {
 	number := map[string]string{"type": "integer"}
 	tools := []toolDefinition{}
 	if c.ToolHTTP != nil {
-		tools = append(tools, toolDefinition{"send_to", "Deliver a message to id=user or another Agent ID in this workspace.", schema(map[string]any{"id": text, "message": text})})
+		tools = append(tools, toolDefinition{centerprotocol.ToolSendTo, "Deliver a message to id=user or another Agent ID in this workspace.", schema(map[string]any{"id": text, "message": text})})
 	}
 	if c.ToolHTTP != nil && c.Jobs != nil {
 		tools = append(tools,
-			toolDefinition{"exec_command", "Run shell in an authorized isolated Executor. Returns output if available and a job_id within the initial five-second wait.", schema(map[string]any{"executor_id": text, "shell": text})},
-			toolDefinition{"list_executors", "List Executors and operations granted to this Agent.", schema(map[string]any{})},
-			toolDefinition{"jobs", "List this Agent's jobs on the given Executor.", schema(map[string]any{"executor_id": text})},
-			toolDefinition{"cancel_job", "Request cancellation of this Agent's job on the specified Executor.", schema(map[string]any{"executor_id": text, "job_id": text})},
-			toolDefinition{"read_job", "Read a byte range of output and current job status. timeout_sec=null defaults to 5; range 0–5 seconds, size 1–8192.", schema(map[string]any{"executor_id": text, "job_id": text, "offset": number, "size": number, "timeout_sec": map[string]any{"type": []string{"integer", "null"}}})},
+			toolDefinition{centerprotocol.ToolExecCommand, fmt.Sprintf("Run Bash in the authorized Executor's host working directory. Multiline scripts and here-documents are accepted, up to %d KiB of script text. Returns output if available and a job_id within the initial five-second wait.", remoteexec.MaxShellBytes>>10), schema(map[string]any{"executor_id": text, "shell": text})},
+			toolDefinition{centerprotocol.ToolListExecutors, "List Executors and operations granted to this Agent.", schema(map[string]any{})},
+			toolDefinition{centerprotocol.ToolJobs, "List this Agent's jobs on the given Executor.", schema(map[string]any{"executor_id": text})},
+			toolDefinition{centerprotocol.ToolCancelJob, "Request cancellation of this Agent's job on the specified Executor.", schema(map[string]any{"executor_id": text, "job_id": text})},
+			toolDefinition{centerprotocol.ToolReadJob, "Read a byte range of output and current job status. timeout_sec=null defaults to 5; range 0–5 seconds, size 1–8192.", schema(map[string]any{"executor_id": text, "job_id": text, "offset": number, "size": number, "timeout_sec": map[string]any{"type": []string{"integer", "null"}}})},
 		)
 	}
 	return tools

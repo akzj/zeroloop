@@ -11,7 +11,7 @@
 | 2c. 跨主机服务边界 | 独立服务 mTLS；按服务权限接入 Store／Notify，不开放本机管理协议 | 两服务真实 mTLS 接线，无证书或错误角色不得接入；网络客户端不能修改管理态 | 完成 |
 | 3a. 节点证书验证 | Worker / Executor 分角色身份、不可复用节点 ID 与公钥绑定、状态复查 | 有效 CA 证书也不能冒用其他节点/角色；撤销或登记不可用时拒绝 | 完成（组件） |
 | 3b. 接入与授权 | 内外监听、WSS/JSON、OIDC、注册邀请/CSR、用户与 Agent 授权和撤销 | 并发兑换；用户/节点撤销拦截排队操作；有效 Executor 无法向 Agent 投递 | 完成（开发宿主） |
-| 4. Worker 与受控执行 | Worker Agent 循环、模型夹具、签名与隔离执行；CLI/Web UI 接线 | Center 不能伪造或篡改任务；目标不符或重放拒绝；只用隔离运行时和固定本地夹具验收 | 完成（开发宿主）；产品对话、落盘会话、`zeroloop-worker redeem` 邀请兑换 |
+| 4. Worker 与受控执行 | Worker Agent 循环、模型夹具、签名与宿主机执行；CLI/Web UI 接线 | Center 不能伪造或篡改任务；目标不符或重放拒绝；使用固定本地任务验收 | 完成（开发宿主）；产品对话、落盘会话、`zeroloop-worker redeem` 邀请兑换 |
 | 5. 密文、审批与预警 | 异步日志和任务内容保护、独立密钥审批、IP 策略、审计与告警 UI | 磁盘镜像没有可读历史；Center 无法代批；换公钥请求失败；预警误判不导致未认证外部人封禁合法节点 | 完成（密封内容、审批 UI、告警 UI）；生产 Key Service / Vault / 公网拓扑未做 |
 
 每阶段使用隔离临时目录、端口与假身份；禁止接触生产、部署、重启或写入 `.zeroloop`。先针对变更跑契约、竞态/故障测试，再做全量回归；未验证的能力不得对外开放。安全验收以已失陷身份为测试前提，采用固定防御性断言，不创建自主入侵流程。
@@ -64,7 +64,7 @@
 - 阶段 3b 开发宿主验收：`go test ./cmd/zeroloop-center ./internal/center...` 通过。阶段 3b 表项标为完成（开发宿主）；生产 IdP、公网入口与完整管理 UI 仍不开放。
 - 阶段 4 签名与 Center 客户端：`internal/centertask` Worker 签名/验签/重放；`centerexecutor.Client` 走 accept→launch→result；`zeroloop-executor center` 子命令与旧 Hub/SSH 分离。夹具验证篡改与重放拒绝、客户端完整收尾。直连推理组件仍独立；产品 Web UI/CLI 路由与隔离运行时生产接线未做。
 - 阶段 5 组件夹具：`internal/centersecret` 落盘信封加密（换接收公钥失败）；`internal/centerkeysvc` 独立审批与同钥重试（Center 无代批路径）；`centerpolicy.IPPolicy` 未知地址默认告警而非撤销。告警/审批 UI 与生产 Key Service 部署未做。
-- 产品化推进（开发宿主范围）已完成：密封内容引用、会话落盘、审批 UI、Worker `redeem` CLI、告警 UI。Admin 一次性签发仍保留为开发路径。生产 IdP、公网拓扑、容器隔离、多副本 HA、独立 Key Service/Vault 未做；仍禁止接触生产。
+- 产品化推进（开发宿主范围）已完成：密封内容引用、会话落盘、审批 UI、Worker `redeem` CLI、告警 UI。Admin 一次性签发仍保留为开发路径。生产 IdP、公网拓扑、多副本 HA、独立 Key Service/Vault 未做；仍禁止接触生产。
 - 旧部署拆除：删除 `docs/REMOTE-WORKER.md`、`docs/DISTRIBUTED.md`、`zeroloop-inference`、`zeroloop-task`、`internal/workerhub`、`internal/inference`；`zeroloop-executor` 仅保留 `center`；`remoteexec` 保留任务注册表供 Executor 使用。
 - 拆除过渡宿主 `cmd/agent-cli`（含 apphost/webui/bashrunner/cliconfig）；不做会话或配置兼容。
 - 单一接入模式：`zeroloop-worker` / `zeroloop-executor` 直接连 Center（无 `center` 子命令、无 stdin 本地推理旁路）。
@@ -73,10 +73,12 @@
 - Worker 对话桥接：Center 第四口 Worker mTLS WSS；`ReplyHook` 转发 `user_turn` 并回写 assistant。`zeroloop-worker` 必填 `-url/-cert/-key/-ca/-config`，可选 `-state-dir` 落盘会话、`-sign-key` 签名任务；`TurnHandler` → `workeragent.Session.Turn`；Hub 回合超时 60s。
 - Admin RBAC：配置 `admins`（issuer/id）闸门所有 `/v1/admin/*`；非管理员 403。开发登记 `POST /v1/admin/workers` 签发叶并 `RegisterWorker` + `BindWorkerSignKey`，返回 `certificate_pem` / `key_pem` / `sign_key_pem`；`POST /v1/admin/worker/invites` 走 `InviteWorker`；Executor 邀请与 `replace-policy`、in-process `keysvc` submit/approve 同属 admin。节点口可配 `ip_rules`（reject 返回 403；默认空规则不拒绝）。
 - Jobs 只读 Web：`GET /v1/jobs`、`GET /v1/jobs/{id}`（owner 会话匹配）；SPA Jobs 页。Executor mTLS `GET /v1/workers/{id}/sign-pub` 取 Worker 签名公钥 PEM。Executor 可选 `-replay-file` 持久重放守卫。
-- Worker→Executor 任务路由竖切：受控工具 `run_registered_task` → Worker 签名信封 → Center `POST /v1/jobs` 策略检查后 `Submit`，信封写入 Store（非内存 stash）→ Executor `GET …/signed` 验签执行。工具回 `{job_id}`；结果只进 `Store.Job`。Executor 可选 `-seal-dir`/`-seal-master-env`/`-seal-recipient` 用 `centersecret` 密封 stdout；`-replay-file` 持久重放守卫。开发宿主闭环（范围 A）已接线：RBAC、Worker invite/sign-pub、Jobs SPA、会话落盘、IP 规则、in-process keysvc。生产 IdP、公网拓扑、容器隔离、多副本 HA、Vault 未做。
+- Worker→Executor 任务路由竖切：受控工具 `run_registered_task` → Worker 签名信封 → Center `POST /v1/jobs` 策略检查后 `Submit`，信封写入 Store（非内存 stash）→ Executor `GET …/signed` 验签执行。工具回 `{job_id}`；结果只进 `Store.Job`。Executor 可选 `-seal-dir`/`-seal-master-env`/`-seal-recipient` 用 `centersecret` 密封 stdout；`-replay-file` 持久重放守卫。开发宿主闭环（范围 A）已接线：RBAC、Worker invite/sign-pub、Jobs SPA、会话落盘、IP 规则、in-process keysvc。生产 IdP、公网拓扑、多副本 HA、Vault 未做。
 - 密封内容引用入库：`centerstore.SealedObjects`（`PutSealed`/`GetSealed`）把 `centersecret.Envelope` 写入开发 JSON Store；Unix `put-sealed`/`get-sealed` 不进跨主机 NetworkHandler。Worker 提交时密封任务名，`content_ref` 为不透明 id，`ContentHash`/`Purpose`/`Permission` 绑定密文与该 id；Center 只存密文、不持 master、不 `Open`。Executor 必填 `-seal-master-env`/`-seal-recipient`，`GET /v1/jobs/{id}/sealed` 取内容并 `Open` 后只跑本地登记名；`PUT /v1/jobs/{id}/logs` 上传密封 stdout，`logs_ref` 指向 Store。可选 `-seal-dir` 仅本地镜像。验收：定向竞态与宿主夹具通过；重开 `store.json` 无明文任务名作 content_ref；错接收方 `ErrDenied`。
 - 审批 UI（开发宿主）：`centerkeysvc` 持久化到 Store 同目录 `keysvc.json`；`Pending`/`RetryRelease`；Web `GET /v1/admin/keysvc/pending`、`POST …/approve`、`POST …/retry`（admin 闸门）。Submit 要求对应密封日志对象存在；Approve 发放 Store 中密封信封的 `wrapped_key`（不 `Open` 明文）。Admin SPA 队列展示 ticket/job/node/recipient 指纹与 Approve；响应无明文日志。仍为进程内 stand-in，非独立 Key Service / Vault。
 - Worker 邀请兑换 CLI：`zeroloop-worker redeem -enroll-url -ca -invite-id -token -out-dir` 生成 TLS 密钥/CSR 与 Ed25519 签名密钥，`POST` Enrollment `WorkerRedemptionPath`，落盘 `certificate.pem`/`key.pem`/`sign-key.pem`；同邀请换钥拒绝。Admin 一次性签发仍可用。
 - 告警 UI：`internal/centeralert` 持久化 `alerts.json`；IP 中间件对 reject/suspend 记账，有规则时对 unknown 记 alert，绝不因 IP 自动撤销；`GET /v1/admin/alerts` + SPA `/app/alerts`。suspend 仅记录，派发围栏仍走显式撤销。
 
 - 事件化开发版本已替换同步对话桥接。Web 持久接收后返回 202，Center 和 Worker 使用消息 ID 关联邮箱写入 ACK。Center 的聊天和待投递目录以及 Worker 每个 Agent 的运行状态都使用 JSON。Worker 按 Agent 独立调度并释放等待中的 goroutine 和运行记录。开发环境从空数据目录启动，旧回合协议和单文件 Agent 数据不迁移。
+
+- Shell 在 Executor 宿主机以服务账号运行，工作目录由 `-shell-dir` 决定。任务保留启动授权、进程组取消和输出回报。

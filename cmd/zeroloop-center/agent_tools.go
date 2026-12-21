@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centerstoreunix"
 	"github.com/akzj/zeroloop/internal/servicehttp"
@@ -45,15 +46,15 @@ func agentToolsHandler(identity *centeridentity.Authenticator, st *centerstoreun
 		scope.ExecutorID = q.ExecutorID
 		var result any
 		switch r.PathValue("action") {
-		case "jobs":
+		case centerprotocol.ToolJobs:
 			result, err = st.JobsForAgent(ctx, scope)
-		case "list_executors":
+		case centerprotocol.ToolListExecutors:
 			result, err = st.ExecutorsForAgent(ctx, scope)
-		case "cancel_job":
+		case centerprotocol.ToolCancelJob:
 			result, err = st.CancelAgentJob(ctx, scope, q.JobID)
-		case "read_job":
+		case centerprotocol.ToolReadJob:
 			result, err = st.ReadAgentJob(ctx, centerstore.JobReadRequest{Scope: scope, ID: q.JobID})
-		case "send_to":
+		case centerprotocol.ToolSendTo:
 			result, err = sendAgentMessage(ctx, st, scope, q.Recipient, q.Message, q.DeliveryID)
 		default:
 			http.NotFound(w, r)

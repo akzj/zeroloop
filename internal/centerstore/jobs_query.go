@@ -105,7 +105,7 @@ func (j *JSON) ReadAgentJob(ctx context.Context, q JobReadRequest) (JobRead, err
 		return JobRead{}, ErrNotFound
 	}
 	key := job.Result.LogsRef
-	if job.Spec.Authorization.Operation == "shell" {
+	if job.Spec.Authorization.Operation == centerpolicy.OperationShell {
 		key = ""
 	}
 	if job.OutputBytes > 0 {

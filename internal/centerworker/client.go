@@ -31,26 +31,34 @@ func (c *Client) Run(ctx context.Context) error {
 	if conn.Subprotocol() != Subprotocol {
 		return errors.New("invalid worker protocol")
 	}
-	conn.SetReadLimit(64 << 10)
+	conn.SetReadLimit((64 << 10) * centerstore.MaxInboxBatch)
 	for {
 		kind, data, err := conn.Read(ctx)
 		if err != nil {
 			return err
 		}
-		var msg centerstore.InboxDelivery
-		if kind != websocket.MessageText || json.Unmarshal(data, &msg) != nil || msg.Event.ID == "" {
-			return errors.New("invalid worker inbox delivery")
+		var batch []centerstore.InboxDelivery
+		if kind != websocket.MessageText || json.Unmarshal(data, &batch) != nil || !validBatch(batch) {
+			return errors.New("invalid worker inbox batch")
 		}
-		// Post returns after durable admission, even when every runner is busy.
+		ack := receipt{WorkspaceID: batch[0].WorkspaceID}
+		// Bound the entire write pass instead of waiting for Agent execution.
 		postCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
-		err = c.Post(postCtx, msg)
+		for _, msg := range batch {
+			if err = c.Post(postCtx, msg); err != nil {
+				break
+			}
+			ack.Through = msg.WorkspaceSeq
+		}
 		cancel()
-		raw, _ := json.Marshal(receipt{ID: msg.Event.ID, Stored: err == nil})
-		writeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-		writeErr := conn.Write(writeCtx, websocket.MessageText, raw)
-		cancel()
-		if writeErr != nil {
-			return writeErr
+		if ack.Through != 0 {
+			raw, _ := json.Marshal(ack)
+			writeCtx, cancel := context.WithTimeout(ctx, time.Second)
+			writeErr := conn.Write(writeCtx, websocket.MessageText, raw)
+			cancel()
+			if writeErr != nil {
+				return writeErr
+			}
 		}
 		if err != nil {
 			return err

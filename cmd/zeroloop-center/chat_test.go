@@ -292,13 +292,13 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	chatURL := cfg.WebOrigin + "/v1/workspaces/ws1/agents/agent/messages"
 	raw := doJSON(ownerClient, http.MethodPost, chatURL, `{"id":"event-1","text":"hello"}`, http.StatusAccepted)
 	var queued centerstore.ChatMessage
-	if json.Unmarshal(raw, &queued) != nil || queued.ID != "event-1" || queued.Delivery != "pending" {
+	if json.Unmarshal(raw, &queued) != nil || queued.ID != "event-1" || queued.Delivery != "pending" || queued.WorkspaceSeq != 1 || queued.AgentSeq != 1 {
 		t.Fatalf("receipt: %s", raw)
 	}
 	close(startWorker)
 	select {
 	case msg := <-inbox:
-		if msg.Event.ID != "chat:"+queued.ID || string(msg.Event.Payload) != `"hello"` {
+		if msg.Event.ID != "chat:"+queued.ID || string(msg.Event.Payload) != `"hello"` || msg.WorkspaceSeq != 1 || msg.AgentSeq != 1 {
 			t.Fatalf("worker inbox: %+v", msg)
 		}
 	case <-ctx.Done():

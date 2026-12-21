@@ -8,10 +8,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centerstore"
+	"github.com/akzj/zeroloop/internal/jsonfile"
 	"github.com/akzj/zeroloop/jsonstore"
 )
 
@@ -20,6 +22,8 @@ var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$`)
 type Session struct {
 	closeModel func()
 	tempDir    string
+	inboxDir   string
+	inboxMu    sync.Mutex
 	st         *jsonstore.Store
 	eng        zeroloop.Engine
 }
@@ -34,7 +38,19 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 		closeModel()
 		return nil, err
 	}
-	s := &Session{closeModel: closeModel, tempDir: tempDir, st: st}
+	stateDir := c.StateDir
+	if stateDir == "" {
+		stateDir = tempDir
+	}
+	inboxDir := filepath.Join(stateDir, "runtime", "inbox")
+	if err := jsonfile.MakeDir(inboxDir); err != nil {
+		closeModel()
+		if tempDir != "" {
+			_ = os.RemoveAll(tempDir)
+		}
+		return nil, err
+	}
+	s := &Session{closeModel: closeModel, tempDir: tempDir, inboxDir: inboxDir, st: st}
 	guard := &guardedModel{Model: model, allowed: make(map[string]bool)}
 	if c.Jobs != nil {
 		guard.allowed[centerprotocol.ToolRunRegisteredTask] = true
@@ -80,11 +96,56 @@ func (s *Session) Post(ctx context.Context, msg centerstore.InboxDelivery) error
 		return err
 	}
 	if !idPattern.MatchString(msg.WorkspaceID) || !idPattern.MatchString(msg.AgentID) ||
-		msg.Event.ID == "" || len(msg.Event.ID) > 140 || len(msg.Event.Payload) > 48<<10 ||
+		msg.WorkspaceSeq == 0 || msg.AgentSeq == 0 || msg.Event.ID == "" || len(msg.Event.ID) > 140 || len(msg.Event.Payload) > 48<<10 ||
 		(msg.Event.Kind != zeroloop.UserMessage && msg.Event.Kind != zeroloop.ExternalEvent) {
 		return zeroloop.ErrInvalid
 	}
 	ref := zeroloop.AgentRef{WorkspaceID: zeroloop.WorkspaceID(msg.WorkspaceID), AgentID: zeroloop.AgentID(msg.AgentID)}
+	s.inboxMu.Lock()
+	defer s.inboxMu.Unlock()
+	cursor, err := s.readInboxCursor(msg.WorkspaceID)
+	if err != nil {
+		return err
+	}
+	if msg.WorkspaceSeq <= cursor.Through {
+		if msg.AgentSeq > cursor.Agents[msg.AgentID] {
+			return zeroloop.ErrConflict
+		}
+		return s.st.ConfirmEvent(ctx, ref, msg.Event)
+	}
+	if msg.WorkspaceSeq != cursor.Through+1 || msg.AgentSeq != cursor.Agents[msg.AgentID]+1 {
+		return zeroloop.ErrConflict
+	}
+	if err := s.postInboxEvent(ctx, ref, msg.Event); err != nil {
+		return err
+	}
+	cursor.Through = msg.WorkspaceSeq
+	cursor.Agents[msg.AgentID] = msg.AgentSeq
+	return jsonfile.Write(s.inboxCursorPath(msg.WorkspaceID), cursor)
+}
+
+type inboxCursor struct {
+	Through uint64            `json:"through_seq"`
+	Agents  map[string]uint64 `json:"agents"`
+}
+
+func (s *Session) inboxCursorPath(workspace string) string {
+	return filepath.Join(s.inboxDir, workspace+".json")
+}
+
+func (s *Session) readInboxCursor(workspace string) (inboxCursor, error) {
+	cursor := inboxCursor{Agents: make(map[string]uint64)}
+	err := jsonfile.Read(s.inboxCursorPath(workspace), &cursor)
+	if errors.Is(err, os.ErrNotExist) {
+		return cursor, nil
+	}
+	if err == nil && cursor.Agents == nil {
+		return cursor, zeroloop.ErrInvalid
+	}
+	return cursor, err
+}
+
+func (s *Session) postInboxEvent(ctx context.Context, ref zeroloop.AgentRef, event zeroloop.Event) error {
 	// Recovery is lazy. A message can be the first time this Worker sees the Agent.
 	if _, err := s.st.Load(ctx, ref); errors.Is(err, zeroloop.ErrNotFound) {
 		if err := s.eng.CreateWorkspace(ctx, ref.WorkspaceID); err != nil && !errors.Is(err, zeroloop.ErrExists) {
@@ -96,7 +157,7 @@ func (s *Session) Post(ctx context.Context, msg centerstore.InboxDelivery) error
 	} else if err != nil {
 		return err
 	}
-	_, err := s.eng.Post(ctx, ref, msg.Event)
+	_, err := s.eng.Post(ctx, ref, event)
 	return err
 }
 

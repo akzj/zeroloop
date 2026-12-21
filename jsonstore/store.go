@@ -238,12 +238,41 @@ func (s *Store) Park(ctx context.Context, ref protocol.AgentRef, expected protoc
 	return true, nil
 }
 
-func (s *Store) Append(ctx context.Context, ref protocol.AgentRef, event protocol.Event) (protocol.EventSeq, error) {
+func eventFingerprint(event protocol.Event) (string, error) {
 	raw, err := json.Marshal(event)
+	if err != nil {
+		return "", err
+	}
+	return fileKey(string(raw)), nil
+}
+
+// ConfirmEvent accepts only an event already durably written with the same contents.
+func (s *Store) ConfirmEvent(ctx context.Context, ref protocol.AgentRef, event protocol.Event) error {
+	fingerprint, err := eventFingerprint(event)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	r, err := s.read(ref)
+	if err != nil {
+		return err
+	}
+	prior, ok := r.Seen[event.ID]
+	if !ok || prior.Fingerprint != fingerprint {
+		return protocol.ErrConflict
+	}
+	return nil
+}
+
+func (s *Store) Append(ctx context.Context, ref protocol.AgentRef, event protocol.Event) (protocol.EventSeq, error) {
+	fingerprint, err := eventFingerprint(event)
 	if err != nil {
 		return 0, err
 	}
-	fingerprint := fileKey(string(raw))
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -256,6 +285,10 @@ func (s *Store) Append(ctx context.Context, ref protocol.AgentRef, event protoco
 	if prior, ok := r.Seen[event.ID]; ok {
 		if prior.Fingerprint != fingerprint {
 			return 0, protocol.ErrConflict
+		}
+		// A previous write can have renamed the record before directory sync failed.
+		if err := jsonfile.SyncDir(filepath.Dir(s.agentPath(ref))); err != nil {
+			return 0, err
 		}
 		return prior.Sequence, nil
 	}

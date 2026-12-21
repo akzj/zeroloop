@@ -249,8 +249,8 @@ func (e *engine) prepare(ctx context.Context, ref AgentRef, a *agent) (ModelInpu
 			}
 		}
 		messages = append(messages, Message{
-			At:   event.ReceivedAt,
-			Kind: event.Kind, EventID: event.ID, EventSeq: event.Seq,
+			At: event.ReceivedAt, Kind: event.Kind, EventID: event.ID, EventSeq: event.Seq,
+			WorkspaceSeq: event.WorkspaceSeq, AgentSeq: event.AgentSeq,
 			CallID: event.CallID, Payload: event.Payload,
 		})
 		next.ConsumedThrough = event.Seq
@@ -356,7 +356,8 @@ func modelExchange(exchange modelcontext.Exchange) *ModelExchange {
 }
 
 func appendOutput(next *Checkpoint, message Message) error {
-	if !validPayload(message.Payload) || message.EventID != "" || message.EventSeq != 0 {
+	if !validPayload(message.Payload) || message.EventID != "" || message.EventSeq != 0 ||
+		message.WorkspaceSeq != 0 || message.AgentSeq != 0 {
 		return fmt.Errorf("%w: invalid output message", ErrModelProtocol)
 	}
 	switch message.Kind {

@@ -177,9 +177,7 @@ func Handler(s Store) http.Handler {
 		})
 	}
 	if chat, ok := s.(centerstore.InboxQueue); ok {
-		bind(m, "next-inbox", func(ctx context.Context, q lookup) (centerstore.InboxDelivery, error) {
-			return chat.NextInbox(ctx, q.Key)
-		})
+		bind(m, "next-inbox", chat.NextInbox)
 		bind(m, "acknowledge-inbox", chat.AcknowledgeInbox)
 		bind(m, "resolve-agent-scope", chat.ResolveAgentScope)
 	}

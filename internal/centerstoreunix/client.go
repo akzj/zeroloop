@@ -128,10 +128,10 @@ func (c *Client) PublishJobOutput(ctx context.Context, q centerstore.JobOutputUp
 func (c *Client) ReadAgentJob(ctx context.Context, q centerstore.JobReadRequest) (centerstore.JobRead, error) {
 	return call[centerstore.JobRead](ctx, c, "read-agent-job", q)
 }
-func (c *Client) NextInbox(ctx context.Context, worker string) (centerstore.InboxDelivery, error) {
-	return call[centerstore.InboxDelivery](ctx, c, "next-inbox", lookup{worker})
+func (c *Client) NextInbox(ctx context.Context, q centerstore.InboxRequest) ([]centerstore.InboxDelivery, error) {
+	return call[[]centerstore.InboxDelivery](ctx, c, "next-inbox", q)
 }
-func (c *Client) AcknowledgeInbox(ctx context.Context, q centerstore.ChatReceipt) (struct{}, error) {
+func (c *Client) AcknowledgeInbox(ctx context.Context, q centerstore.InboxReceipt) (struct{}, error) {
 	return call[struct{}](ctx, c, "acknowledge-inbox", q)
 }
 func (c *Client) ResolveAgentScope(ctx context.Context, q centerstore.ChatOrigin) (centerstore.JobScope, error) {

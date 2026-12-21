@@ -37,6 +37,9 @@ type Event struct {
 	Payload json.RawMessage `json:"payload,omitempty"`
 	// OriginID identifies the authenticated input underlying a derived event.
 	OriginID string `json:"origin_id,omitempty"`
+	// Center deliveries carry their source position independently of the local mailbox sequence.
+	WorkspaceSeq uint64 `json:"workspace_seq,omitempty"`
+	AgentSeq     uint64 `json:"agent_seq,omitempty"`
 }
 
 type QueuedEvent struct {
@@ -49,11 +52,13 @@ type QueuedEvent struct {
 // engine fills in EventID and EventSeq for inbound messages.
 type Message struct {
 	// At is when an event entered the mailbox or a model output was accepted.
-	At       time.Time       `json:"at,omitzero"`
-	Kind     MessageKind     `json:"kind"`
-	EventID  string          `json:"event_id,omitempty"`
-	EventSeq EventSeq        `json:"event_seq,omitempty"`
-	CallID   string          `json:"call_id,omitempty"`
-	ToolName string          `json:"tool_name,omitempty"`
-	Payload  json.RawMessage `json:"payload,omitempty"`
+	At           time.Time       `json:"at,omitzero"`
+	Kind         MessageKind     `json:"kind"`
+	EventID      string          `json:"event_id,omitempty"`
+	EventSeq     EventSeq        `json:"event_seq,omitempty"`
+	WorkspaceSeq uint64          `json:"workspace_seq,omitempty"`
+	AgentSeq     uint64          `json:"agent_seq,omitempty"`
+	CallID       string          `json:"call_id,omitempty"`
+	ToolName     string          `json:"tool_name,omitempty"`
+	Payload      json.RawMessage `json:"payload,omitempty"`
 }

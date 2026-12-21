@@ -136,6 +136,24 @@ func TestSessionPersistsAcrossOpen(t *testing.T) {
 	if err != nil || got != "one" {
 		t.Fatalf("turn1: %q %v", got, err)
 	}
+	ref := zeroloop.AgentRef{WorkspaceID: "ws", AgentID: "a"}
+	record, err := sess.st.Load(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := sess.st.ReadHistory(ctx, ref, 0, record.Checkpoint.HistoryThrough)
+	if err != nil || len(history) == 0 || history[0].EventID == "" || history[0].WorkspaceSeq != 1 || history[0].AgentSeq != 1 {
+		t.Fatalf("recorded input: %+v %v", history, err)
+	}
+	first := centerstore.ChatDelivery(centerstore.ChatMessage{
+		ID: strings.TrimPrefix(history[0].EventID, "chat:"), WorkspaceID: "ws", AgentID: "a",
+		Kind: centerstore.ChatUser, Text: "first",
+	})
+	first.WorkspaceSeq, first.AgentSeq = 1, 1
+	// Reproduce a restart after the mailbox write, before publishing its cursor.
+	if err := os.Remove(sess.inboxCursorPath("ws")); err != nil {
+		t.Fatal(err)
+	}
 	if err := sess.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -147,10 +165,35 @@ func TestSessionPersistsAcrossOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sess.Close(ctx)
+	for range 2 {
+		if err := sess.Post(ctx, first); err != nil {
+			t.Fatal("replay first delivery:", err)
+		}
+	}
+	gap := centerstore.ChatDelivery(centerstore.ChatMessage{
+		ID: "gap", WorkspaceID: "ws", AgentID: "a", Kind: centerstore.ChatUser, Text: "must not arrive",
+	})
+	gap.WorkspaceSeq, gap.AgentSeq = 3, 2
+	if err := sess.Post(ctx, gap); !errors.Is(err, zeroloop.ErrConflict) {
+		t.Fatalf("accepted a workspace sequence gap: %v", err)
+	}
+	gap.WorkspaceSeq, gap.AgentSeq = 2, 3
+	if err := sess.Post(ctx, gap); !errors.Is(err, zeroloop.ErrConflict) {
+		t.Fatalf("accepted an Agent sequence gap: %v", err)
+	}
+	tampered := first
+	tampered.Event.Payload = json.RawMessage(`"changed"`)
+	if err := sess.Post(ctx, tampered); !errors.Is(err, zeroloop.ErrConflict) {
+		t.Fatalf("accepted a changed replay: %v", err)
+	}
 	got, err = sess.testMessage(ctx, "ws", "a", "again", centerpolicy.Subject{})
 	if err != nil || got != "two" {
 		t.Fatalf("turn2: %q %v", got, err)
 	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("replayed input reached model: %d calls", got)
+	}
+
 }
 
 func bytesContains(raw json.RawMessage, mark string) bool {
@@ -170,7 +213,13 @@ func (s *Session) testMessage(ctx context.Context, workspace, agent, text string
 	msg := centerstore.ChatMessage{
 		ID: fmt.Sprintf("event-%d", testMessageID.Add(1)), WorkspaceID: workspace, AgentID: agent, Kind: centerstore.ChatUser, Text: text,
 	}
-	if err := s.Post(ctx, centerstore.ChatDelivery(msg)); err != nil {
+	cursor, err := s.readInboxCursor(workspace)
+	if err != nil {
+		return "", err
+	}
+	delivery := centerstore.ChatDelivery(msg)
+	delivery.WorkspaceSeq, delivery.AgentSeq = cursor.Through+1, cursor.Agents[agent]+1
+	if err := s.Post(ctx, delivery); err != nil {
 		return "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)

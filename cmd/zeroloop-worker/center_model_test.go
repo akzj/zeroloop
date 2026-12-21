@@ -113,18 +113,22 @@ func TestWorkerAcceptsOtherAgentsWhileModelIsBusy(t *testing.T) {
 		}).Run(ctx)
 	}()
 
-	for hub.Worker() == "" {
+	for !hub.Connected("worker-a") {
 		select {
 		case <-ctx.Done():
 			t.Fatal("worker did not attach")
 		case <-time.After(time.Millisecond):
 		}
 	}
+	var workspaceSeq uint64
 	post := func(msg centerstore.ChatMessage) {
 		postCtx, stop := context.WithTimeout(ctx, time.Second)
 		defer stop()
-		if err := hub.Deliver(postCtx, "worker-a", centerstore.ChatDelivery(msg)); err != nil {
-			t.Fatal(err)
+		workspaceSeq++
+		event := centerstore.ChatDelivery(msg)
+		event.WorkspaceSeq, event.AgentSeq = workspaceSeq, 1
+		if ack, err := hub.Deliver(postCtx, "worker-a", []centerstore.InboxDelivery{event}); err != nil || ack != workspaceSeq {
+			t.Fatalf("delivery ACK %d: %v", ack, err)
 		}
 	}
 	post(centerstore.ChatMessage{ID: "event-a", WorkspaceID: "ws1", AgentID: "slow", Kind: centerstore.ChatUser, Text: "slow input"})

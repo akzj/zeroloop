@@ -36,9 +36,24 @@ func sendAgentMessage(ctx context.Context, st *centerstoreunix.Client, scope cen
 	return map[string]string{"id": recipient, "message_id": saved.ID, "status": status}, nil
 }
 
-func relayChat(ctx context.Context, st *centerstoreunix.Client, hub *centerworker.Hub) {
+func relayChat(ctx context.Context, st *centerstoreunix.Client, hub *centerworker.Hub, worker string) {
+	request := centerstore.InboxRequest{WorkerID: worker}
 	for ctx.Err() == nil {
-		err := relayNext(ctx, st, hub)
+		batch, err := st.NextInbox(ctx, request)
+		if err == nil {
+			workspace := batch[0].WorkspaceID
+			request.AfterWorkspace = workspace
+			var through uint64
+			through, err = hub.Deliver(ctx, worker, batch)
+			if err == nil {
+				// A Worker can disconnect immediately after acknowledging a prefix.
+				ackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				_, err = st.AcknowledgeInbox(ackCtx, centerstore.InboxReceipt{
+					WorkerID: worker, WorkspaceID: workspace, Through: through,
+				})
+				cancel()
+			}
+		}
 		if err == nil {
 			continue
 		}
@@ -53,22 +68,4 @@ func relayChat(ctx context.Context, st *centerstoreunix.Client, hub *centerworke
 		case <-timer.C:
 		}
 	}
-}
-
-func relayNext(ctx context.Context, st *centerstoreunix.Client, hub *centerworker.Hub) error {
-	worker := hub.Worker()
-	if worker == "" {
-		return centerworker.ErrNoWorker
-	}
-	msg, err := st.NextInbox(ctx, worker)
-	if err != nil {
-		return err
-	}
-	if err := hub.Deliver(ctx, worker, msg); err != nil {
-		return err
-	}
-	_, err = st.AcknowledgeInbox(ctx, centerstore.ChatReceipt{
-		ChatRef: centerstore.ChatRef{WorkspaceID: msg.WorkspaceID, AgentID: msg.AgentID}, WorkerID: worker, MessageID: msg.Event.ID,
-	})
-	return err
 }

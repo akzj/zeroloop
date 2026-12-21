@@ -109,6 +109,10 @@ func TestChatDeliveryIsDurableOrderedAndBoundToWorker(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	other := ChatMessage{ID: "between", WorkspaceID: "ws", AgentID: "a", Kind: ChatUser, Text: "other"}
+	if _, err := store.AppendMessage(ctx, user, other); err != nil {
+		t.Fatal(err)
+	}
 	msg.ID = "second"
 	if _, err := store.AppendMessage(ctx, user, msg); err != nil {
 		t.Fatal(err)
@@ -118,9 +122,17 @@ func TestChatDeliveryIsDurableOrderedAndBoundToWorker(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := store.NextChatMessage(ctx, "a")
-		if err != nil || got.ID != "first" {
-			t.Fatalf("replayed first: %+v %v", got, err)
+		got, err := store.NextInbox(ctx, InboxRequest{WorkerID: "a"})
+		if err != nil || len(got) != 3 {
+			t.Fatalf("replayed batch: %+v %v", got, err)
+		}
+		for i, want := range []struct {
+			id    string
+			agent uint64
+		}{{"chat:first", 1}, {"chat:between", 1}, {"chat:second", 2}} {
+			if got[i].WorkspaceSeq != uint64(i+1) || got[i].AgentSeq != want.agent || got[i].Event.ID != want.id {
+				t.Fatalf("delivery %d: %+v", i, got[i])
+			}
 		}
 	}
 	if _, err := store.ResolveAgentScope(ctx, ChatOrigin{ChatRef: ref, WorkerID: "b", EventID: "first"}); !errors.Is(err, ErrFenced) {
@@ -130,14 +142,28 @@ func TestChatDeliveryIsDurableOrderedAndBoundToWorker(t *testing.T) {
 	if err != nil || scope.User != user || scope.PeerDepth != 1 {
 		t.Fatalf("scope: %+v %v", scope, err)
 	}
-	receipt := ChatReceipt{ChatRef: ref, WorkerID: "a", MessageID: "first"}
+	if _, err := store.NextInbox(ctx, InboxRequest{WorkerID: "b"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("different worker got bound Workspace: %v", err)
+	}
+	receipt := InboxReceipt{WorkspaceID: "ws", WorkerID: "a", Through: 2}
+	if _, err := store.AcknowledgeInbox(ctx, InboxReceipt{WorkspaceID: "ws", WorkerID: "b", Through: 2}); !errors.Is(err, ErrFenced) {
+		t.Fatalf("different worker acknowledged batch: %v", err)
+	}
 	for range 2 {
-		if _, err := store.AcknowledgeChatMessage(ctx, receipt); err != nil {
+		if _, err := store.AcknowledgeInbox(ctx, receipt); err != nil {
 			t.Fatal(err)
 		}
 	}
-	got, err := store.NextChatMessage(ctx, "a")
-	if err != nil || got.ID != "second" {
-		t.Fatalf("second: %+v %v", got, err)
+	store, err = OpenJSON(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.NextInbox(ctx, InboxRequest{WorkerID: "a"})
+	if err != nil || len(got) != 1 || got[0].Event.ID != "chat:second" || got[0].WorkspaceSeq != 3 || got[0].AgentSeq != 2 {
+		t.Fatalf("remaining event: %+v %v", got, err)
+	}
+	messages, err := store.ListMessages(ctx, user, "ws", "b", 10)
+	if err != nil || len(messages) != 2 || messages[0].Delivery != "delivered" || messages[1].Delivery != "pending" {
+		t.Fatalf("transcript statuses: %+v %v", messages, err)
 	}
 }

@@ -14,28 +14,33 @@ import (
 	"github.com/coder/websocket"
 )
 
-const Subprotocol = "zeroloop.worker.v2"
+const Subprotocol = "zeroloop.worker.v3"
 const Path = "/v1/worker"
 
 var ErrNoWorker = errors.New("no worker attached")
 
 type Hub struct {
 	Identity *centeridentity.Authenticator
+	Relay    func(context.Context, string)
 	mu       sync.Mutex
-	session  *session
+	sessions map[string]*session
 }
 type session struct {
-	id     string
 	send   chan delivery
 	closed chan struct{}
 }
 type delivery struct {
-	msg    centerstore.InboxDelivery
-	result chan error
+	batch  []centerstore.InboxDelivery
+	result chan deliveryResult
 }
+type deliveryResult struct {
+	through uint64
+	err     error
+}
+
 type receipt struct {
-	ID     string `json:"id"`
-	Stored bool   `json:"stored"`
+	WorkspaceID string `json:"workspace_id"`
+	Through     uint64 `json:"through_seq"`
 }
 
 func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -61,22 +66,29 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	conn.SetReadLimit(4096)
-	s := &session{id: principal.Node().ID, send: make(chan delivery), closed: make(chan struct{})}
+	id := principal.Node().ID
+	s := &session{send: make(chan delivery), closed: make(chan struct{})}
 	h.mu.Lock()
-	if h.session != nil {
+	if h.sessions[id] != nil {
 		h.mu.Unlock()
 		return
 	}
-	h.session = s
+	if h.sessions == nil {
+		h.sessions = make(map[string]*session)
+	}
+	h.sessions[id] = s
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()
-		h.session = nil
+		delete(h.sessions, id)
 		close(s.closed)
 		h.mu.Unlock()
 	}()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
+	if h.Relay != nil {
+		go h.Relay(ctx, id)
+	}
 	receipts := make(chan receipt)
 	go func() {
 		defer close(receipts)
@@ -86,7 +98,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			var ack receipt
-			if json.Unmarshal(data, &ack) != nil || ack.ID == "" {
+			if json.Unmarshal(data, &ack) != nil || ack.WorkspaceID == "" {
 				return
 			}
 			select {
@@ -104,70 +116,93 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		case req := <-s.send:
 			if err := h.Identity.Recheck(ctx, principal); err != nil {
-				req.result <- err
+				req.result <- deliveryResult{err: err}
 				return
 			}
-			if err := deliver(ctx, conn, receipts, req.msg); err != nil {
-				req.result <- err
+			through, err := deliver(ctx, conn, receipts, req.batch)
+			req.result <- deliveryResult{through: through, err: err}
+			if err != nil {
 				return
 			}
-			req.result <- nil
 		}
 	}
 }
 
-func deliver(ctx context.Context, conn *websocket.Conn, receipts <-chan receipt, msg centerstore.InboxDelivery) error {
+func validBatch(batch []centerstore.InboxDelivery) bool {
+	if len(batch) == 0 || len(batch) > centerstore.MaxInboxBatch {
+		return false
+	}
+	first := batch[0]
+	for i, message := range batch {
+		if message.WorkspaceID == "" || message.WorkspaceID != first.WorkspaceID ||
+			message.AgentID == "" || message.Event.ID == "" || message.AgentSeq == 0 ||
+			message.WorkspaceSeq == 0 || message.WorkspaceSeq != first.WorkspaceSeq+uint64(i) {
+			return false
+		}
+	}
+	return true
+}
+
+func deliver(ctx context.Context, conn *websocket.Conn, receipts <-chan receipt, batch []centerstore.InboxDelivery) (uint64, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	data, err := json.Marshal(msg)
+	data, err := json.Marshal(batch)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if err := conn.Write(ctx, websocket.MessageText, data); err != nil {
-		return err
+		return 0, err
 	}
 	select {
 	case ack, ok := <-receipts:
-		if !ok || ack.ID != msg.Event.ID || !ack.Stored {
-			return errors.New("worker inbox did not acknowledge delivery")
+		first, last := batch[0], batch[len(batch)-1]
+		if !ok || ack.WorkspaceID != first.WorkspaceID || ack.Through < first.WorkspaceSeq || ack.Through > last.WorkspaceSeq {
+			return 0, errors.New("worker inbox did not acknowledge delivery")
 		}
-		return nil
+		return ack.Through, nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return 0, ctx.Err()
 	}
 }
 
-func (h *Hub) Worker() string {
+func (h *Hub) Connected(worker string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.session == nil {
-		return ""
-	}
-	return h.session.id
+	return h.sessions[worker] != nil
 }
 
-// Deliver waits for a mailbox write receipt. Agent execution has its own lifetime.
-func (h *Hub) Deliver(ctx context.Context, worker string, msg centerstore.InboxDelivery) error {
-	h.mu.Lock()
-	s := h.session
-	h.mu.Unlock()
-	if s == nil || s.id != worker {
-		return ErrNoWorker
+// Deliver waits only for the Worker to confirm a durable prefix of the batch.
+func (h *Hub) Deliver(ctx context.Context, worker string, batch []centerstore.InboxDelivery) (uint64, error) {
+	if !validBatch(batch) {
+		return 0, centerstore.ErrInvalid
 	}
-	req := delivery{msg: msg, result: make(chan error, 1)}
+	h.mu.Lock()
+	s := h.sessions[worker]
+	h.mu.Unlock()
+	if s == nil {
+		return 0, ErrNoWorker
+	}
+	req := delivery{batch: batch, result: make(chan deliveryResult, 1)}
 	select {
 	case <-ctx.Done():
-		return ctx.Err()
+		return 0, ctx.Err()
 	case <-s.closed:
-		return ErrNoWorker
+		return 0, ErrNoWorker
 	case s.send <- req:
 	}
 	select {
-	case <-ctx.Done():
-		return ctx.Err()
+	case result := <-req.result:
+		return result.through, result.err
 	case <-s.closed:
-		return ErrNoWorker
-	case err := <-req.result:
-		return err
+	case <-ctx.Done():
+	}
+	select {
+	case result := <-req.result:
+		return result.through, result.err
+	default:
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
+		return 0, ErrNoWorker
 	}
 }

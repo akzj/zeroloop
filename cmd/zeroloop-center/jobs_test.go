@@ -180,19 +180,21 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 	if err != nil || len(after) != 1 || after[0].ID != "event-1" {
 		t.Fatalf("job result entered transcript: %+v %v", after, err)
 	}
-	next, err := s.NextInbox(ctx, "worker-a")
-	if err != nil || next.Event.ID != "job:"+jobID || next.Event.OriginID != "event-1" || !strings.Contains(string(next.Event.Payload), `"type":"job_finished"`) {
+	request := centerstore.InboxRequest{WorkerID: "worker-a"}
+	next, err := s.NextInbox(ctx, request)
+	if err != nil || len(next) != 1 || next[0].WorkspaceSeq != 2 || next[0].AgentSeq != 2 ||
+		next[0].Event.ID != "job:"+jobID || next[0].Event.OriginID != "event-1" || !strings.Contains(string(next[0].Event.Payload), `"type":"job_finished"`) {
 		t.Fatalf("missing completion event: %+v %v", next, err)
 	}
-	receipt := centerstore.ChatReceipt{ChatRef: next.ChatRef, WorkerID: "worker-a", MessageID: next.Event.ID}
+	receipt := centerstore.InboxReceipt{WorkspaceID: next[0].WorkspaceID, WorkerID: "worker-a", Through: next[0].WorkspaceSeq}
 	if _, err := s.AcknowledgeInbox(ctx, receipt); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.AcknowledgeInbox(ctx, receipt); err != nil {
 		t.Fatal("receipt replay", err)
 	}
-	next, err = s.NextInbox(ctx, "worker-a")
-	if err != nil || next.Event.ID != "chat:event-1" {
+	next, err = s.NextInbox(ctx, request)
+	if !errors.Is(err, centerstore.ErrNotFound) {
 		t.Fatalf("duplicate job event: %+v %v", next, err)
 	}
 
@@ -528,7 +530,11 @@ func seedJobOrigin(ctx context.Context, t *testing.T, s *centerstore.JSON, owner
 	if _, err := s.AppendMessage(ctx, owner, centerstore.ChatMessage{ID: "event-1", WorkspaceID: "ws1", AgentID: "agent", Kind: centerstore.ChatUser, Text: "fixture"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.NextChatMessage(ctx, "worker-a"); err != nil {
+	batch, err := s.NextInbox(ctx, centerstore.InboxRequest{WorkerID: "worker-a"})
+	if err != nil || len(batch) != 1 {
+		t.Fatalf("seed origin delivery: %+v %v", batch, err)
+	}
+	if _, err := s.AcknowledgeInbox(ctx, centerstore.InboxReceipt{WorkspaceID: "ws1", WorkerID: "worker-a", Through: batch[0].WorkspaceSeq}); err != nil {
 		t.Fatal(err)
 	}
 }

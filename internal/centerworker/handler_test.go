@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"io"
 	"log"
 	"math/big"
@@ -76,7 +77,7 @@ func TestWorkerDeliveryAcknowledgesMailboxWrite(t *testing.T) {
 			return nil
 		}}).Run(clientCtx)
 	}()
-	for hub.Worker() == "" {
+	for !hub.Connected("worker-a") {
 		select {
 		case <-ctx.Done():
 			t.Fatal("worker did not attach")
@@ -84,17 +85,56 @@ func TestWorkerDeliveryAcknowledgesMailboxWrite(t *testing.T) {
 		}
 	}
 	user := centerstore.ChatMessage{ID: "event-1", Kind: centerstore.ChatUser, WorkspaceID: "ws1", AgentID: "agent", Text: "hello"}
-	if err := hub.Deliver(ctx, "worker-a", centerstore.ChatDelivery(user)); err != nil {
+	first := centerstore.ChatDelivery(user)
+	first.WorkspaceSeq, first.AgentSeq = 1, 1
+	user.ID, user.AgentID = "event-2", "other"
+	second := centerstore.ChatDelivery(user)
+	second.WorkspaceSeq, second.AgentSeq = 2, 1
+	batch := []centerstore.InboxDelivery{first, second}
+	if ack, err := hub.Deliver(ctx, "worker-a", batch); err != nil || ack != 2 {
+		t.Fatalf("batch ACK %d: %v", ack, err)
+	}
+	if got := <-delivered; got.Event.ID != first.Event.ID {
+		t.Fatalf("delivered %v", got)
+	}
+
+	if got := <-delivered; got.Event.ID != second.Event.ID {
+		t.Fatalf("second delivery %v", got)
+	}
+	if _, err := store.RegisterWorker(ctx, "worker-b", centeridentity.PublicKeyHash(badLeaf)); err != nil {
 		t.Fatal(err)
 	}
-	if got := <-delivered; got.Event.ID != "chat:"+user.ID {
-		t.Fatalf("delivered %v", got)
+	failed := errors.New("mailbox write failed")
+	secondDone := make(chan error, 1)
+	go func() {
+		secondDone <- (&Client{HTTP: dial(badCert), BaseURL: base, Post: func(_ context.Context, msg centerstore.InboxDelivery) error {
+			if msg.WorkspaceSeq == 2 {
+				return failed
+			}
+			return nil
+		}}).Run(ctx)
+	}()
+	for !hub.Connected("worker-b") {
+		select {
+		case <-ctx.Done():
+			t.Fatal("second worker did not attach")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	if !hub.Connected("worker-a") {
+		t.Fatal("second connection displaced first worker")
+	}
+	if ack, err := hub.Deliver(ctx, "worker-b", batch); err != nil || ack != 1 {
+		t.Fatalf("partial ACK %d: %v", ack, err)
+	}
+	if err := <-secondDone; !errors.Is(err, failed) {
+		t.Fatalf("second worker error: %v", err)
 	}
 
 	if _, err := store.RevokeWorker(ctx, "worker-a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := hub.Deliver(ctx, "worker-a", centerstore.ChatDelivery(user)); err == nil {
+	if _, err := hub.Deliver(ctx, "worker-a", batch); err == nil {
 		t.Fatal("reply succeeded after revoke")
 	}
 	select {

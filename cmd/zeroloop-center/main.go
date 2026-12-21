@@ -212,6 +212,13 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 		executor.WatchHints = n.Watch
 	}
 	workers := &centerworker.Hub{Identity: workerIdentity}
+	workers.Relay = func(connCtx context.Context, worker string) {
+		relayCtx, cancel := context.WithCancel(connCtx)
+		defer cancel()
+		stop := context.AfterFunc(ctx, cancel)
+		defer stop()
+		relayChat(relayCtx, st, workers, worker)
+	}
 	workerRoutes := http.NewServeMux()
 	workerRoutes.Handle("POST /v1/jobs", jobSubmitHandler(workerIdentity, scheduler, st, st.ResolveAgentScope))
 	workerRoutes.Handle("POST /v1/agent-tools/{action}", agentToolsHandler(workerIdentity, st))
@@ -269,10 +276,6 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 		return err
 	}
 	webRoutes.Handle("/", spa)
-	relayCtx, stopRelay := context.WithCancel(ctx)
-	relayDone := make(chan struct{})
-	go func() { defer close(relayDone); relayChat(relayCtx, st, workers) }()
-	defer func() { stopRelay(); <-relayDone }()
 	webTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{webCert}}
 	nodeTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{nodeCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, SessionTicketsDisabled: true}
 	enrollTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{enrollCert}}

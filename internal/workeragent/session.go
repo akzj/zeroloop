@@ -15,17 +15,20 @@ import (
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/jsonfile"
 	"github.com/akzj/zeroloop/jsonstore"
+	"github.com/akzj/zeroloop/protocol"
 )
 
 var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$`)
 
 type Session struct {
-	closeModel func()
-	tempDir    string
-	inboxDir   string
-	inboxMu    sync.Mutex
-	st         *jsonstore.Store
-	eng        zeroloop.Engine
+	closeModel       func()
+	tempDir          string
+	inboxDir         string
+	inboxMu          sync.Mutex
+	st               *jsonstore.Store
+	eng              zeroloop.Engine
+	contextWindow    int64
+	autoCompactLimit int64
 }
 
 func Open(ctx context.Context, c Config) (*Session, error) {
@@ -50,7 +53,7 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 		}
 		return nil, err
 	}
-	s := &Session{closeModel: closeModel, tempDir: tempDir, inboxDir: inboxDir, st: st}
+	s := &Session{closeModel: closeModel, tempDir: tempDir, inboxDir: inboxDir, st: st, contextWindow: c.ContextWindow, autoCompactLimit: c.AutoCompactLimit}
 	guard := &guardedModel{Model: model, allowed: make(map[string]bool)}
 	if c.Jobs != nil {
 		guard.allowed[centerprotocol.ToolRunRegisteredTask] = true
@@ -160,6 +163,36 @@ func (s *Session) postInboxEvent(ctx context.Context, ref zeroloop.AgentRef, eve
 	}
 	_, err := s.eng.Post(ctx, ref, event)
 	return err
+}
+
+// ContextUsage reads the last provider sample without activating an Agent.
+func (s *Session) ContextUsage(ctx context.Context, workspace protocol.WorkspaceID, agents []protocol.AgentID) []protocol.AgentContext {
+	items := make([]protocol.AgentContext, 0, len(agents))
+	if !idPattern.MatchString(string(workspace)) {
+		return items
+	}
+	for _, id := range agents {
+		if ctx.Err() != nil {
+			break
+		}
+		if !idPattern.MatchString(string(id)) {
+			continue
+		}
+		u, err := s.st.ContextUsage(ctx, protocol.AgentRef{WorkspaceID: workspace, AgentID: id})
+		if err != nil || u == nil {
+			continue
+		}
+		total := u.TotalTokens
+		if total <= 0 {
+			total = u.InputTokens + u.OutputTokens
+		}
+		items = append(items, protocol.AgentContext{
+			AgentID: id, Model: u.Model, InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
+			TotalTokens: total, CachedTokens: u.CachedTokens, ReasoningTokens: u.ReasoningTokens,
+			ContextWindow: s.contextWindow, AutoCompact: s.autoCompactLimit,
+		})
+	}
+	return items
 }
 
 func openSessionStore(stateDir string) (*jsonstore.Store, string, error) {

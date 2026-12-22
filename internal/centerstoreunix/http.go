@@ -188,6 +188,9 @@ func Handler(s Store) http.Handler {
 		bind(m, "next-inbox", chat.NextInbox)
 		bind(m, "acknowledge-inbox", chat.AcknowledgeInbox)
 		bind(m, "resolve-agent-scope", chat.ResolveAgentScope)
+		bind(m, "resolve-workspace-context", func(ctx context.Context, q chatAgentList) (centerstore.WorkspaceContextRoute, error) {
+			return chat.ResolveWorkspaceContext(ctx, q.Owner, q.WorkspaceID)
+		})
 		bind(m, "resolve-agent-owner", func(ctx context.Context, q agentOwnerLookup) (centerpolicy.Subject, error) {
 			return chat.ResolveAgentOwner(ctx, q.Ref, q.WorkerID)
 		})

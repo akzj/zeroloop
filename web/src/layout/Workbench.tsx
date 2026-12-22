@@ -1,12 +1,14 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
-import { Link, NavLink, Outlet, useMatch } from 'react-router-dom'
+import { Link, Outlet, useMatch } from 'react-router-dom'
 import { listToolCalls, type ToolCall } from '../api'
 import { loadCatalog, type Catalog, type WorkspaceRow } from './catalog'
 import { AgentStateBadge } from './AgentStateBadge'
-import { agentStateKey, useAgentStates } from './useAgentStates'
+import { agentStateKey, useAgentStates, type AgentStates } from './useAgentStates'
 import styles from './Workbench.module.css'
 import { ToolIntentCard } from './ToolIntentCard'
 import { ToolExecutionDetails } from './ToolExecutionDetails'
+import { AgentContextLink } from './AgentContext'
+import { useWorkspaceContext } from './useWorkspaceContext'
 
 type Pane = 'explorer' | 'chat' | 'tools'
 
@@ -81,30 +83,8 @@ export function Workbench() {
                     <span aria-hidden="true" className={styles.folder} />
                     <span className={styles.ellipsis} title={workspace.id}>{workspace.id}</span>
                   </button>
-                  {open && (
-                    <ul className={styles.agents}>
-                      {agents.length === 0 && <li className={styles.noAgents}>No agents</li>}
-                      {agents.map(item => {
-                        const state = agentStates[agentStateKey(workspace.id, item.agent_id)]
-                        return (
-                          <li key={item.agent_id}>
-                            <NavLink
-                              end
-                              to={agentPath(workspace.id, item.agent_id)}
-                              onClick={() => setPane('chat')}
-                              className={({ isActive }) => `${styles.agent} ${isActive ? styles.selected : ''}`}
-                              title={item.agent_id}
-                            >
-                              <span aria-hidden="true" className={styles.agentIcon} />
-                              <span className={styles.ellipsis}>{item.name}</span>
-                              {state ? <AgentStateBadge state={state} /> :
-                                item.name !== item.agent_id && <span className={styles.agentId}>{item.agent_id}</span>}
-                            </NavLink>
-                          </li>
-                        )
-                      })}
-                    </ul>
-                  )}
+                  <WorkspaceAgents workspace={workspace.id} agents={agents} open={open} states={agentStates}
+                    selectChat={() => setPane('chat')} />
                 </div>
               )
             })}
@@ -124,6 +104,36 @@ export function Workbench() {
           <p className={styles.empty}>Open an Agent to see its tool calls.</p>}
       </aside>
     </section>
+  )
+}
+
+function WorkspaceAgents({ workspace, agents, open, states, selectChat }: {
+  workspace: string
+  agents: WorkspaceRow['agents']
+  open: boolean
+  states: AgentStates
+  selectChat: () => void
+}) {
+  const activity = agents.map(agent => states[agentStateKey(workspace, agent.agent_id)] || '').join(',')
+  const usage = useWorkspaceContext(workspace, open && agents.length > 0, activity, activity.includes('running') || activity.includes('compacting'))
+  if (!open) return null
+  return (
+    <ul className={styles.agents}>
+      {agents.length === 0 && <li className={styles.noAgents}>No agents</li>}
+      {agents.map(agent => {
+        const state = states[agentStateKey(workspace, agent.agent_id)]
+        return (
+          <AgentContextLink key={agent.agent_id} to={agentPath(workspace, agent.agent_id)}
+            title={agent.agent_id} selectChat={selectChat} usage={usage.get(agent.agent_id)}
+            className={active => `${styles.agent} ${active ? styles.selected : ''}`}>
+            <span aria-hidden="true" className={styles.agentIcon} />
+            <span className={styles.ellipsis}>{agent.name}</span>
+            {state ? <AgentStateBadge state={state} /> :
+              agent.name !== agent.agent_id && <span className={styles.agentId}>{agent.agent_id}</span>}
+          </AgentContextLink>
+        )
+      })}
+    </ul>
   )
 }
 

@@ -76,6 +76,22 @@ export function listAgents(workspaceId: string, signal?: AbortSignal): Promise<A
   return api(`/v1/workspaces/${encodeURIComponent(workspaceId)}/agents`, { signal })
 }
 
+export type AgentContext = {
+  agent_id: string
+  model?: string
+  input_tokens: number
+  output_tokens: number
+  total_tokens: number
+  cached_tokens?: number
+  reasoning_tokens?: number
+  context_window?: number
+  auto_compact_limit?: number
+}
+
+export function listWorkspaceContext(workspaceId: string, signal?: AbortSignal): Promise<AgentContext[]> {
+  return api(`/v1/workspaces/${encodeURIComponent(workspaceId)}/context-usage`, { signal })
+}
+
 export function createAgent(workspaceId: string, id: string, name: string): Promise<Agent> {
   return api(`/v1/workspaces/${encodeURIComponent(workspaceId)}/agents`, {
     method: 'POST',

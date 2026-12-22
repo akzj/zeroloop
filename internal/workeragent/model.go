@@ -35,6 +35,7 @@ const (
 type Config struct {
 	Provider, BaseURL, Model, APIKeyEnv, CAFile string
 	ReasoningEffort                             string
+	ContextWindow                               int64
 	AutoCompactLimit                            int64
 	Timeout                                     time.Duration
 	StateDir                                    string

@@ -1,6 +1,7 @@
 package centerworker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,13 +9,15 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerstore"
+	"github.com/akzj/zeroloop/protocol"
 	"github.com/coder/websocket"
 )
 
 type Client struct {
-	HTTP    *http.Client
-	BaseURL string
-	Post    func(context.Context, centerstore.InboxDelivery) error
+	HTTP           *http.Client
+	BaseURL        string
+	Post           func(context.Context, centerstore.InboxDelivery) error
+	InspectContext func(context.Context, protocol.WorkspaceID, []protocol.AgentID) []protocol.AgentContext
 }
 
 func (c *Client) Run(ctx context.Context) error {
@@ -28,17 +31,36 @@ func (c *Client) Run(ctx context.Context) error {
 		return err
 	}
 	defer conn.CloseNow()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if conn.Subprotocol() != Subprotocol {
 		return errors.New("invalid worker protocol")
 	}
 	conn.SetReadLimit((64 << 10) * centerstore.MaxInboxBatch)
+	requests := make(chan contextRequest, 8)
+	go c.serveContext(ctx, conn, requests)
 	for {
 		kind, data, err := conn.Read(ctx)
 		if err != nil {
 			return err
 		}
+		data = bytes.TrimSpace(data)
+		if kind != websocket.MessageText || len(data) == 0 {
+			return errors.New("invalid worker frame")
+		}
+		if data[0] == '{' {
+			var query contextRequest
+			if json.Unmarshal(data, &query) != nil || query.RequestID == 0 || query.Workspace == "" || len(query.Agents) == 0 || len(query.Agents) > MaxContextAgents {
+				return errors.New("invalid worker context request")
+			}
+			select {
+			case requests <- query:
+			default:
+			}
+			continue
+		}
 		var batch []centerstore.InboxDelivery
-		if kind != websocket.MessageText || json.Unmarshal(data, &batch) != nil || !validBatch(batch) {
+		if json.Unmarshal(data, &batch) != nil || !validBatch(batch) {
 			return errors.New("invalid worker inbox batch")
 		}
 		ack := receipt{WorkspaceID: batch[0].WorkspaceID}

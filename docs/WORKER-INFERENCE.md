@@ -88,3 +88,5 @@ mTLS 凭据走 CLI（或 Admin 下发的 PEM）；`worker.json` 的 `base_url` /
 Executor 侧可用 `-replay-file` 持久化重放守卫，并从 Center `GET /v1/workers/{id}/sign-pub` 拉取 Worker 签名公钥。远端任务执行见 [Center 架构](CENTER-ARCHITECTURE.md)。
 
 - WebUI 通过 SSE 接收 Agent 的 `running`、`waiting`、`stopped` 和 `compacting` 状态。状态推送即时转发，采用有界内存缓冲。浏览器断开后重新订阅，等待下一次状态变化。
+
+- Agent 列表的圆环使用最近一次模型响应报告的 token 总数和 Worker 的上下文窗口。Codex TOML 使用 `model_context_window`。悬浮详情显示输入、输出以及模型上报的缓存和推理 token。

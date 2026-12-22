@@ -14,6 +14,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/jsonfile"
+	"github.com/akzj/zeroloop/protocol"
 )
 
 const (
@@ -404,4 +405,34 @@ func (j *JSON) agentScope(ws workspaceChat, a agentChat, q ChatOrigin) (JobScope
 		}
 	}
 	return JobScope{}, ErrNotFound
+}
+
+type WorkspaceContextRoute struct {
+	WorkerID string
+	Agents   []protocol.AgentID
+}
+
+// ResolveWorkspaceContext identifies the Worker holding this user's Agent checkpoints.
+func (j *JSON) ResolveWorkspaceContext(ctx context.Context, owner centerpolicy.Subject, id string) (WorkspaceContextRoute, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.check(ctx); err != nil {
+		return WorkspaceContextRoute{}, err
+	}
+	ws, err := j.readWorkspace(id)
+	if err != nil {
+		return WorkspaceContextRoute{}, err
+	}
+	if ws.Owner != owner {
+		return WorkspaceContextRoute{}, ErrNotFound
+	}
+	if !j.workerOwnsWorkspace(ws, ws.WorkerID) {
+		return WorkspaceContextRoute{}, nil
+	}
+	route := WorkspaceContextRoute{WorkerID: ws.WorkerID, Agents: make([]protocol.AgentID, 0, len(ws.Agents))}
+	for id := range ws.Agents {
+		route.Agents = append(route.Agents, protocol.AgentID(id))
+	}
+	slices.Sort(route.Agents)
+	return route, nil
 }

@@ -45,6 +45,7 @@ type InboxQueue interface {
 	AcknowledgeInbox(context.Context, InboxReceipt) (struct{}, error)
 	ResolveAgentScope(context.Context, ChatOrigin) (JobScope, error)
 	ResolveAgentOwner(context.Context, ChatRef, string) (centerpolicy.Subject, error)
+	ResolveWorkspaceContext(context.Context, centerpolicy.Subject, string) (WorkspaceContextRoute, error)
 }
 
 func (ws *workspaceChat) appendInbox(event InboxDelivery) InboxDelivery {

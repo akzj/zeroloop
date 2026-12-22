@@ -19,6 +19,7 @@ import (
 	"github.com/akzj/zeroloop/checkpoint"
 	"github.com/akzj/zeroloop/history"
 	"github.com/akzj/zeroloop/internal/jsonfile"
+	"github.com/akzj/zeroloop/modelcontext"
 	"github.com/akzj/zeroloop/protocol"
 )
 
@@ -153,6 +154,28 @@ func (s *Store) Load(ctx context.Context, ref protocol.AgentRef) (checkpoint.Age
 		return checkpoint.AgentRecord{}, err
 	}
 	return r.AgentRecord, nil
+}
+
+// ContextUsage reads only the usage fields from a saved checkpoint.
+func (s *Store) ContextUsage(ctx context.Context, ref protocol.AgentRef) (*modelcontext.Usage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var record struct {
+		Ref        protocol.AgentRef `json:"ref"`
+		Checkpoint struct {
+			ContextUsage *modelcontext.Usage `json:"context_usage"`
+		} `json:"checkpoint"`
+	}
+	if err := jsonfile.Read(s.agentPath(ref), &record); err != nil {
+		return nil, err
+	}
+	if record.Ref != ref {
+		return nil, protocol.ErrConflict
+	}
+	return record.Checkpoint.ContextUsage, nil
 }
 
 func runnable(r *record) bool {

@@ -53,6 +53,6 @@ func readCodexConfig(path string) (workeragent.Config, error) {
 	}
 	return workeragent.Config{
 		Provider: p.WireAPI, BaseURL: p.BaseURL, Model: c.Model, APIKeyEnv: p.EnvKey,
-		ReasoningEffort: c.ReasoningEffort, AutoCompactLimit: limit, Timeout: time.Minute,
+		ReasoningEffort: c.ReasoningEffort, ContextWindow: c.ContextWindow, AutoCompactLimit: limit, Timeout: time.Minute,
 	}, nil
 }

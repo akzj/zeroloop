@@ -272,6 +272,7 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	mountJobsWebAPI(webRoutes, web, st)
 	mountChatAPI(webRoutes, web, st)
 	webRoutes.HandleFunc("GET /v1/agent-state", streamAgentState(web, stateBroker))
+	webRoutes.HandleFunc("GET /v1/workspaces/{ws}/context-usage", workspaceContextHandler(web, st, workers))
 	spa, err := newSPA(ui.Dist, webDir, func(r *http.Request) bool {
 		_, err := web.User(r)
 		return err == nil

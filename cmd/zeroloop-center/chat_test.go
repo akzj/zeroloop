@@ -33,6 +33,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centerstoreunix"
 	"github.com/akzj/zeroloop/internal/centerworker"
+	"github.com/akzj/zeroloop/protocol"
 )
 
 func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
@@ -232,6 +233,15 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		}
 		workerDone <- (&centerworker.Client{
 			HTTP: workerHTTP, BaseURL: "https://" + cfg.Worker.Address, Post: func(_ context.Context, msg centerstore.InboxDelivery) error { inbox <- msg; return nil },
+			InspectContext: func(_ context.Context, ws protocol.WorkspaceID, ids []protocol.AgentID) []protocol.AgentContext {
+				if ws != "ws1" || len(ids) != 1 || ids[0] != "agent" {
+					t.Errorf("context request: %q, %v", ws, ids)
+				}
+				return []protocol.AgentContext{
+					{AgentID: "agent", InputTokens: 500, OutputTokens: 40, TotalTokens: 540, ContextWindow: 272000},
+					{AgentID: "unrequested", TotalTokens: 99},
+				}
+			},
 		}).Run(ctx)
 	}()
 	defer func() { cancel(); <-workerDone }()
@@ -404,6 +414,15 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	for _, state := range []string{"running", "compacting", "waiting", "stopped"} {
 		doJSON(workerHTTP, http.MethodPost, workerStatusURL, statusBody(state), http.StatusNoContent)
 		readFrame("data: " + statusBody(state))
+	}
+
+	contextURL := cfg.WebOrigin + "/v1/workspaces/ws1/context-usage"
+	doJSON(client, http.MethodGet, contextURL, "", http.StatusUnauthorized)
+	doJSON(otherClient, http.MethodGet, contextURL, "", http.StatusNotFound)
+	raw = doJSON(ownerClient, http.MethodGet, contextURL, "", http.StatusOK)
+	var usage []protocol.AgentContext
+	if json.Unmarshal(raw, &usage) != nil || len(usage) != 1 || usage[0].AgentID != "agent" || usage[0].TotalTokens != 540 || usage[0].ContextWindow != 272000 {
+		t.Fatalf("workspace context: %s", raw)
 	}
 
 	listed := doJSON(ownerClient, http.MethodGet, cfg.WebOrigin+"/v1/workspaces", "", http.StatusOK)

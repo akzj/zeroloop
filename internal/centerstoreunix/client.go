@@ -142,6 +142,10 @@ func (c *Client) NextInbox(ctx context.Context, q centerstore.InboxRequest) ([]c
 func (c *Client) AcknowledgeInbox(ctx context.Context, q centerstore.InboxReceipt) (struct{}, error) {
 	return call[struct{}](ctx, c, "acknowledge-inbox", q)
 }
+func (c *Client) ResolveWorkspaceContext(ctx context.Context, owner centerpolicy.Subject, id string) (centerstore.WorkspaceContextRoute, error) {
+	return call[centerstore.WorkspaceContextRoute](ctx, c, "resolve-workspace-context", chatAgentList{Owner: owner, WorkspaceID: id})
+}
+
 func (c *Client) ResolveAgentOwner(ctx context.Context, ref centerstore.ChatRef, workerID string) (centerpolicy.Subject, error) {
 	return call[centerpolicy.Subject](ctx, c, "resolve-agent-owner", agentOwnerLookup{Ref: ref, WorkerID: workerID})
 }

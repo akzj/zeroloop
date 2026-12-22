@@ -11,10 +11,11 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerstore"
+	"github.com/akzj/zeroloop/protocol"
 	"github.com/coder/websocket"
 )
 
-const Subprotocol = "zeroloop.worker.v3"
+const Subprotocol = "zeroloop.worker.v4"
 const Path = "/v1/worker"
 
 var ErrNoWorker = errors.New("no worker attached")
@@ -26,8 +27,13 @@ type Hub struct {
 	sessions map[string]*session
 }
 type session struct {
+	conn   *websocket.Conn
 	send   chan delivery
 	closed chan struct{}
+
+	contextMu      sync.Mutex
+	contextID      uint64
+	contextPending map[uint64]chan []protocol.AgentContext
 }
 type delivery struct {
 	batch  []centerstore.InboxDelivery
@@ -65,9 +71,12 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if conn.Subprotocol() != Subprotocol {
 		return
 	}
-	conn.SetReadLimit(4096)
+	conn.SetReadLimit(64 << 10)
 	id := principal.Node().ID
-	s := &session{send: make(chan delivery), closed: make(chan struct{})}
+	s := &session{
+		conn: conn, send: make(chan delivery), closed: make(chan struct{}),
+		contextPending: make(map[uint64]chan []protocol.AgentContext),
+	}
 	h.mu.Lock()
 	if h.sessions[id] != nil {
 		h.mu.Unlock()
@@ -97,12 +106,22 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if err != nil || kind != websocket.MessageText {
 				return
 			}
-			var ack receipt
-			if json.Unmarshal(data, &ack) != nil || ack.WorkspaceID == "" {
+			var frame struct {
+				receipt
+				contextReply
+			}
+			if json.Unmarshal(data, &frame) != nil {
+				return
+			}
+			if frame.RequestID != 0 {
+				s.receiveContext(frame.contextReply)
+				continue
+			}
+			if frame.WorkspaceID == "" {
 				return
 			}
 			select {
-			case receipts <- ack:
+			case receipts <- frame.receipt:
 			case <-ctx.Done():
 				return
 			}

@@ -146,9 +146,10 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	}()
 
 	client := &centerworker.Client{
-		HTTP:    httpClient,
-		BaseURL: centerBase,
-		Post:    sess.Post,
+		HTTP:           httpClient,
+		BaseURL:        centerBase,
+		Post:           sess.Post,
+		InspectContext: sess.ContextUsage,
 	}
 	if err := client.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(log, err)

@@ -26,7 +26,7 @@ import (
 var (
 	ErrDenied      = errors.New("key service denied")
 	ErrUnavailable = errors.New("key service unavailable")
-	ErrMissing     = errors.New("final output unavailable")
+	ErrMissing     = errors.New("sealed job content unavailable")
 )
 
 var taskID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_:.-]{0,127}$`)
@@ -77,7 +77,8 @@ type wrapper interface {
 	Unwrap(context.Context, string, []byte, []byte) ([]byte, error)
 }
 
-type SealedStore interface {
+type jobStore interface {
+	Job(context.Context, string) (centerstore.Job, error)
 	GetSealed(context.Context, string) (centersecret.Envelope, error)
 }
 
@@ -88,11 +89,11 @@ type Service struct {
 	executors  map[string]bool
 	state      state
 	vault      wrapper
-	store      SealedStore
+	store      jobStore
 	now        func() time.Time
 }
 
-func Open(path, key string, workspaces map[string]Workspace, executors map[string]bool, vault wrapper, store SealedStore) (*Service, error) {
+func Open(path, key string, workspaces map[string]Workspace, executors map[string]bool, vault wrapper, store jobStore) (*Service, error) {
 	s := &Service{path: path, key: key, workspaces: workspaces, executors: executors, vault: vault, store: store, now: time.Now}
 	if err := jsonfile.Read(path, &s.state); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -226,6 +227,40 @@ func (s *Service) SealSnapshot(ctx context.Context, executor, id string, plain [
 		return centersecret.Envelope{}, ErrDenied
 	}
 	return s.seal(ctx, job, outputSnapshot, "", plain)
+}
+
+// ReadInput resolves the committed input reference on the server and can only
+// open objects bound by Transit to the independently registered job.
+func (s *Service) ReadInput(ctx context.Context, user centerpolicy.Subject, scope Job) ([]byte, error) {
+	job := s.job(scope.ID)
+	if job.Workspace != scope.Workspace || job.Agent != scope.Agent || !s.owns(job, user) {
+		return nil, ErrDenied
+	}
+	stored, err := s.store.Job(ctx, job.ID)
+	if errors.Is(err, centerstore.ErrNotFound) {
+		return nil, ErrMissing
+	}
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	ownerScope := centerstore.JobScope{
+		User: user, WorkspaceID: job.Workspace, AgentID: job.Agent, ExecutorID: job.Executor,
+	}
+	ref := stored.Spec.ContentRef
+	if stored.Spec.ID != job.ID || !ownerScope.Owns(stored) || !taskID.MatchString(ref) {
+		return nil, ErrDenied
+	}
+	env, err := s.store.GetSealed(ctx, ref)
+	if errors.Is(err, centerstore.ErrNotFound) || (err == nil && !centersecret.IsTransitWrap(env.WrappedKey)) {
+		return nil, ErrMissing
+	}
+	if err != nil {
+		return nil, ErrUnavailable
+	}
+	if len(env.Ciphertext) > remoteexec.MaxShellBytes+16 {
+		return nil, ErrDenied
+	}
+	return s.open(ctx, job, taskInput, ref, env)
 }
 
 func (s *Service) OpenSnapshot(ctx context.Context, worker string, scope Job, env centersecret.Envelope) ([]byte, error) {

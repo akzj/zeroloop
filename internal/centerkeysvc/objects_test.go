@@ -9,13 +9,18 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centersecret"
+	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/remoteexec"
 )
 
 func TestTaskInputAndSnapshotRolesAndBinding(t *testing.T) {
+	owner := centerpolicy.Subject{Issuer: "https://issuer.example", ID: "owner"}
+	store := memoryStore{sealed: map[string]centersecret.Envelope{}, jobs: map[string]centerstore.Job{}}
 	s, err := Open(filepath.Join(t.TempDir(), "state.json"), "key", map[string]Workspace{
-		"ws": {Worker: "worker-a"},
-	}, map[string]bool{"exec-a": true, "exec-b": true}, testTransit{}, memoryStore{})
+		"ws": {Worker: "worker-a", Owner: owner},
+	}, map[string]bool{"exec-a": true, "exec-b": true}, testTransit{}, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,6 +76,30 @@ func TestTaskInputAndSnapshotRolesAndBinding(t *testing.T) {
 	changedRef := openInput
 	changedRef.ContentRef = "object-2"
 	call("executor", "open-input", changedRef, http.StatusForbidden)
+
+	wsInput := apiRequest{User: owner, Job: job}
+	call("viewer", "read-input", wsInput, http.StatusNotFound)
+	store.jobs[job.ID] = centerstore.Job{Spec: centerstore.JobSpec{
+		ID: job.ID, ContentRef: input.ContentRef, ExecutorID: job.Executor,
+		Authorization: centerpolicy.Request{User: owner, WorkspaceID: job.Workspace, AgentID: job.Agent},
+	}}
+	store.sealed[input.ContentRef] = sealedScript
+	if clear := call("viewer", "read-input", wsInput, http.StatusOK).Output; !bytes.Equal(clear, script) {
+		t.Fatal("owner received different task input")
+	}
+	other := wsInput
+	other.User.ID = "someone-else"
+	call("viewer", "read-input", other, http.StatusForbidden)
+	other = wsInput
+	other.Job.Workspace = "other"
+	call("viewer", "read-input", other, http.StatusForbidden)
+	call("executor", "read-input", wsInput, http.StatusForbidden)
+	call("worker", "read-input", wsInput, http.StatusForbidden)
+	swapped := store.jobs[job.ID]
+	swapped.Spec.ContentRef = "object-2"
+	store.jobs[job.ID] = swapped
+	store.sealed["object-2"] = sealedScript
+	call("viewer", "read-input", wsInput, http.StatusForbidden)
 
 	output := []byte("running output")
 	sealedOutput := call("executor", "seal-snapshot", apiRequest{Job: Job{ID: job.ID}, Output: output}, http.StatusOK).Envelope

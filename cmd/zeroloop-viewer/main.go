@@ -7,8 +7,10 @@ import (
 	"flag"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -24,6 +26,16 @@ func main() {
 	issuer := flag.String("oidc-issuer", "", "OIDC issuer URL")
 	clientID := flag.String("oidc-client-id", "", "Viewer OIDC client ID")
 	keySocket := flag.String("key-service-socket", "", "Key Service Unix socket")
+	var ancestors []string
+	flag.Func("embed-origin", "HTTPS Center origin allowed to frame read-only job previews (repeatable)", func(raw string) error {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" ||
+			u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(raw, "'*; \t\r\n") {
+			return errors.New("embed origin must be an explicit HTTPS origin")
+		}
+		ancestors = append(ancestors, raw)
+		return nil
+	})
 	flag.Parse()
 	secret := os.Getenv("ZEROLOOP_VIEWER_OIDC_SECRET")
 	if *addr == "" || *origin == "" || *cert == "" || *key == "" || *issuer == "" || *clientID == "" || secret == "" || flag.NArg() != 0 {
@@ -38,7 +50,11 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	web, err := centeroidc.NewWeb(login, new(centeroidc.MemorySessions), *origin)
+	sameSite := http.SameSiteLaxMode
+	if len(ancestors) != 0 {
+		sameSite = http.SameSiteNoneMode
+	}
+	web, err := centeroidc.NewWeb(login, new(centeroidc.MemorySessions), *origin, sameSite)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -53,6 +69,9 @@ func main() {
 	mux := http.NewServeMux()
 	mux.Handle("/auth/", web.Routes())
 	mountViewer(mux, web, keyClient, *origin)
+	if keyClient != nil && len(ancestors) != 0 {
+		mux.Handle("GET /preview/jobs/{workspace}/{agent}/{job}", previewJob(web, keyClient.ReadInput, keyClient.Read, ancestors))
+	}
 	mux.HandleFunc("GET /v1/session", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		user, err := web.User(r)

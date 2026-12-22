@@ -1,12 +1,11 @@
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Link, Outlet, useMatch } from 'react-router-dom'
 import { listToolCalls, type ToolCall } from '../api'
 import { loadCatalog, type Catalog, type WorkspaceRow } from './catalog'
 import { AgentStateBadge } from './AgentStateBadge'
 import { agentStateKey, useAgentStates, type AgentStates } from './useAgentStates'
 import styles from './Workbench.module.css'
-import { ToolIntentCard } from './ToolIntentCard'
-import { ToolExecutionDetails } from './ToolExecutionDetails'
+import { ToolPreviewCard } from './ToolPreviewCard'
 import { AgentContextLink } from './AgentContext'
 import { useWorkspaceContext } from './useWorkspaceContext'
 
@@ -141,6 +140,37 @@ function ToolHistory({ workspace, agent }: { workspace: string; agent: string })
   const [calls, setCalls] = useState<ToolCall[]>([])
   const [preview, setPreview] = useState<{ id: string; anchor: HTMLElement } | null>(null)
   const previewId = useId()
+  const cardRef = useRef<HTMLDivElement>(null)
+  const closeTimer = useRef<number | undefined>(undefined)
+
+  function cancelClose() {
+    window.clearTimeout(closeTimer.current)
+  }
+
+  function interactingWithCard() {
+    const card = cardRef.current
+    const selection = window.getSelection()
+    return card?.contains(document.activeElement) ||
+      (selection && !selection.isCollapsed && card?.contains(selection.anchorNode))
+  }
+
+  function show(call: ToolCall, anchor: HTMLElement) {
+    if (interactingWithCard()) return
+    cancelClose()
+    setPreview(current => current?.id === call.id ? current : { id: call.id, anchor })
+  }
+
+  function scheduleClose() {
+    cancelClose()
+    closeTimer.current = window.setTimeout(() => {
+      setPreview(current => {
+        const card = cardRef.current
+        if (card?.matches(':hover') || interactingWithCard() ||
+            current?.anchor.matches(':hover, :focus-visible')) return current
+        return null
+      })
+    }, 350)
+  }
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -171,19 +201,23 @@ function ToolHistory({ workspace, agent }: { workspace: string; agent: string })
     }
   }, [workspace, agent])
 
+  useEffect(() => () => window.clearTimeout(closeTimer.current), [])
+
   useEffect(() => {
     if (!preview) return
-    const dismiss = () => setPreview(null)
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') dismiss()
+      if (event.key === 'Escape') setPreview(null)
+    }
+    const onPointer = (event: PointerEvent) => {
+      if (event.target instanceof Node && !preview.anchor.contains(event.target) && !cardRef.current?.contains(event.target)) {
+        setPreview(null)
+      }
     }
     window.addEventListener('keydown', onKey)
-    window.addEventListener('resize', dismiss)
-    window.addEventListener('scroll', dismiss, true)
+    window.addEventListener('pointerdown', onPointer)
     return () => {
       window.removeEventListener('keydown', onKey)
-      window.removeEventListener('resize', dismiss)
-      window.removeEventListener('scroll', dismiss, true)
+      window.removeEventListener('pointerdown', onPointer)
     }
   }, [preview])
 
@@ -200,64 +234,36 @@ function ToolHistory({ workspace, agent }: { workspace: string; agent: string })
             (jobStates[call.job_state ?? ''] ?? call.job_state ?? call.state)
           const active = !failed && (call.state === 'running' || ['pending', 'claimed', 'accepted'].includes(call.job_state ?? ''))
           const showing = preview?.id === call.id
-          const hide = () => setPreview(current => current?.id === call.id ? null : current)
           return (
-            <li key={call.id} onPointerLeave={() => {
-              if (!preview?.anchor.matches(':focus-visible')) hide()
-            }}>
-              <ToolCallDisclosure call={call} workspace={workspace} agent={agent}>
-                <summary
-                  aria-describedby={showing ? previewId : undefined}
-                  onPointerEnter={event => {
-                    if (event.pointerType !== 'touch') setPreview({ id: call.id, anchor: event.currentTarget })
-                  }}
-                  onFocus={event => {
-                    if (event.currentTarget.matches(':focus-visible')) setPreview({ id: call.id, anchor: event.currentTarget })
-                  }}
-                  onBlur={hide}
-                  onClick={hide}
-                >
-                  <span className={`${styles.callIcon} ${failed ? styles.failed : active ? styles.running : ''}`} aria-hidden="true">›_</span>
-                  <span className={styles.callTitle}>
-                    {call.intent && <span className={styles.callIntent}>{call.intent}</span>}
-                    <code title={call.name}>{call.name}</code>
-                    <span className={failed ? styles.failed : active ? styles.running : styles.callState}>{state}</span>
-                  </span>
-                  <time dateTime={call.at} title={new Date(call.at).toLocaleString()}>{formatTime(call.at)}</time>
-                </summary>
-                <dl className={styles.callDetails}>
-                  {call.intent && <><dt>Intent</dt><dd>{call.intent}</dd></>}
-                  <dt>Started</dt><dd>{new Date(call.at).toLocaleString()}</dd>
-                  {call.finished_at && <><dt>Finished</dt><dd>{new Date(call.finished_at).toLocaleString()}</dd></>}
-                  {call.executor_id && <><dt>Executor</dt><dd><code>{call.executor_id}</code></dd></>}
-                  {call.recipient && <><dt>Recipient</dt><dd><code>{call.recipient}</code></dd></>}
-                  {call.job_id && <><dt>Job</dt><dd><code>{call.job_id}</code></dd></>}
-                  {call.job_exit_code !== undefined && <><dt>Exit code</dt><dd><code>{call.job_exit_code}</code></dd></>}
-                </dl>
-              </ToolCallDisclosure>
-              {showing && <ToolIntentCard id={previewId} anchor={preview.anchor} intent={call.intent} />}
+            <li key={call.id}>
+              <button type="button" className={styles.call} aria-controls={showing ? previewId : undefined} aria-expanded={showing}
+                onPointerEnter={event => {
+                  if (event.pointerType !== 'touch') show(call, event.currentTarget)
+                }}
+                onPointerLeave={scheduleClose}
+                onFocus={event => {
+                  if (event.currentTarget.matches(':focus-visible')) show(call, event.currentTarget)
+                }}
+                onBlur={scheduleClose}
+                onClick={event => show(call, event.currentTarget)}
+              >
+                <span className={`${styles.callIcon} ${failed ? styles.failed : active ? styles.running : ''}`} aria-hidden="true">›_</span>
+                <span className={styles.callTitle}>
+                  {call.intent && <span className={styles.callIntent}>{call.intent}</span>}
+                  <code title={call.name}>{call.name}</code>
+                  <span className={failed ? styles.failed : active ? styles.running : styles.callState}>{state}</span>
+                </span>
+                <time dateTime={call.at} title={new Date(call.at).toLocaleString()}>{formatTime(call.at)}</time>
+              </button>
+              {showing && <ToolPreviewCard id={previewId} anchor={preview.anchor} cardRef={cardRef}
+                call={call} workspace={workspace} agent={agent} state={state}
+                onEnter={cancelClose} onLeave={scheduleClose} onClose={() => setPreview(null)}
+              />}
             </li>
           )
         })}
       </ol>
     </div>
-  )
-}
-
-function ToolCallDisclosure({ call, workspace, agent, children }: {
-  call: ToolCall
-  workspace: string
-  agent: string
-  children: ReactNode
-}) {
-  const [open, setOpen] = useState(false)
-  return (
-    <details className={styles.call} onToggle={event => {
-      if (event.target === event.currentTarget) setOpen(event.currentTarget.open)
-    }}>
-      {children}
-      {open && <ToolExecutionDetails call={call} workspace={workspace} agent={agent} />}
-    </details>
   )
 }
 

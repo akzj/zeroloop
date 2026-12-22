@@ -90,7 +90,7 @@ func (s *Service) Routes(callers []Caller) (http.Handler, error) {
 		operation := r.PathValue("operation")
 		result, err := s.handle(r.Context(), principal, operation, q)
 		switch operation {
-		case "read", "open-input", "open-snapshot", "submit", "collect", "decide":
+		case "read", "read-input", "open-input", "open-snapshot", "submit", "collect", "decide":
 			ticket, job := q.TicketID, q.Job.ID
 			if operation == "submit" {
 				ticket, job = q.Approval.TicketID, q.Approval.JobID
@@ -132,6 +132,8 @@ func (s *Service) handle(ctx context.Context, principal Identity, operation stri
 		r.Envelope, err = s.Seal(ctx, principal.Node, q.Job.ID, q.Output)
 	case principal.Role == Worker && operation == "read":
 		r.Output, err = s.Read(ctx, principal.Node, centerpolicy.Subject{}, q.Job)
+	case principal.Role == Viewer && operation == "read-input":
+		r.Output, err = s.ReadInput(ctx, q.User, q.Job)
 	case principal.Role == Viewer && operation == "read":
 		r.Output, err = s.Read(ctx, "", q.User, q.Job)
 	case principal.Role == Executor && operation == "submit":
@@ -220,6 +222,11 @@ func (c *Client) OpenSnapshot(ctx context.Context, job Job, env centersecret.Env
 func (c *Client) Seal(ctx context.Context, id string, output []byte) (centersecret.Envelope, error) {
 	r, err := c.call(ctx, "seal", apiRequest{Job: Job{ID: id}, Output: output})
 	return r.Envelope, err
+}
+
+func (c *Client) ReadInput(ctx context.Context, user centerpolicy.Subject, job Job) ([]byte, error) {
+	result, err := c.call(ctx, "read-input", apiRequest{User: user, Job: job})
+	return result.Output, err
 }
 
 func (c *Client) Read(ctx context.Context, user centerpolicy.Subject, job Job) ([]byte, error) {

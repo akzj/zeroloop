@@ -184,6 +184,8 @@ export type OwnerJobDetails = {
   content_ref?: string
   logs_ref?: string
   exit_code?: number
+  preview_viewer_url?: string
+  input_viewer_url?: string
   viewer_url?: string
 }
 

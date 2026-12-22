@@ -43,7 +43,7 @@ func TestOwnerJobDetails(t *testing.T) {
 						t.Fatalf("unexpected lookup: %q", id)
 					}
 					return job, tt.lookupErr
-				}, "https://viewer.example.test", func(_ context.Context, ref string) bool { return ref == "sealed-logs" })
+				}, "https://viewer.example.test", func(_ context.Context, ref string) bool { return ref == "sealed-logs" || ref == "sealed-input" })
 			})
 			w := httptest.NewRecorder()
 			mux.ServeHTTP(w, httptest.NewRequest("GET", "/v1/workspaces/"+tt.workspace+"/agents/"+tt.agent+"/jobs/job1", nil))
@@ -51,7 +51,7 @@ func TestOwnerJobDetails(t *testing.T) {
 				t.Fatalf("status = %d, body = %q", w.Code, w.Body.String())
 			}
 			if tt.status == http.StatusOK {
-				const want = `{"viewer_url":"https://viewer.example.test/jobs/workspace/agent/job1","state":"finished","content_ref":"sealed-input","logs_ref":"sealed-logs","exit_code":0}`
+				const want = `{"preview_viewer_url":"https://viewer.example.test/preview/jobs/workspace/agent/job1","input_viewer_url":"https://viewer.example.test/jobs/workspace/agent/job1/input","viewer_url":"https://viewer.example.test/jobs/workspace/agent/job1","state":"finished","content_ref":"sealed-input","logs_ref":"sealed-logs","exit_code":0}`
 				if got := strings.TrimSpace(w.Body.String()); got != want {
 					t.Fatalf("details = %q, want %q", got, want)
 				}

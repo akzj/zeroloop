@@ -36,17 +36,18 @@ type Sessions interface {
 }
 
 type Web struct {
-	flow         LoginFlow
-	sessions     Sessions
-	origin, host string
+	flow            LoginFlow
+	sessions        Sessions
+	origin, host    string
+	sessionSameSite http.SameSite
 }
 
-func NewWeb(flow LoginFlow, sessions Sessions, origin string) (*Web, error) {
+func NewWeb(flow LoginFlow, sessions Sessions, origin string, sessionSameSite http.SameSite) (*Web, error) {
 	u, err := url.Parse(origin)
 	if err != nil || !httpsURL(origin) || u.Path != "" || u.RawQuery != "" || u.ForceQuery || flow == nil || sessions == nil {
 		return nil, ErrDenied
 	}
-	return &Web{flow: flow, sessions: sessions, origin: origin, host: u.Host}, nil
+	return &Web{flow: flow, sessions: sessions, origin: origin, host: u.Host, sessionSameSite: sessionSameSite}, nil
 }
 
 func (w *Web) Routes() http.Handler {
@@ -78,7 +79,7 @@ func (w *Web) begin(out http.ResponseWriter, r *http.Request) {
 		http.Error(out, "login unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	cookie(out, bindingCookie, secret, int(flowLifetime/time.Second))
+	cookie(out, bindingCookie, secret, int(flowLifetime/time.Second), http.SameSiteLaxMode)
 	http.Redirect(out, r, dest, http.StatusSeeOther)
 }
 
@@ -103,8 +104,8 @@ func (w *Web) finish(out http.ResponseWriter, r *http.Request) {
 		http.Error(out, "login unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	cookie(out, bindingCookie, "", -1)
-	cookie(out, sessionCookie, secret, int(sessionLifetime/time.Second))
+	cookie(out, bindingCookie, "", -1, http.SameSiteLaxMode)
+	cookie(out, sessionCookie, secret, int(sessionLifetime/time.Second), w.sessionSameSite)
 	http.Redirect(out, r, "/", http.StatusSeeOther)
 }
 
@@ -118,7 +119,7 @@ func (w *Web) logout(out http.ResponseWriter, r *http.Request) {
 		http.Error(out, "logout unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	cookie(out, sessionCookie, "", -1)
+	cookie(out, sessionCookie, "", -1, w.sessionSameSite)
 	out.WriteHeader(http.StatusNoContent)
 }
 
@@ -146,8 +147,8 @@ func sessionHash(r *http.Request) [32]byte {
 	return sha256.Sum256([]byte(c.Value))
 }
 
-func cookie(w http.ResponseWriter, name, value string, max int) {
-	http.SetCookie(w, &http.Cookie{Name: name, Value: value, MaxAge: max, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+func cookie(w http.ResponseWriter, name, value string, max int, sameSite http.SameSite) {
+	http.SetCookie(w, &http.Cookie{Name: name, Value: value, MaxAge: max, Path: "/", Secure: true, HttpOnly: true, SameSite: sameSite})
 }
 
 // MemorySessions is development-only. It never stores the bearer cookie.

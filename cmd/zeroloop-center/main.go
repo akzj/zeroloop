@@ -202,7 +202,7 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	if err != nil {
 		return err
 	}
-	web, err := centeroidc.NewWeb(login, states, c.WebOrigin)
+	web, err := centeroidc.NewWeb(login, states, c.WebOrigin, http.SameSiteLaxMode)
 	if err != nil {
 		return err
 	}

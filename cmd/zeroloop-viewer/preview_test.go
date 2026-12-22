@@ -1,0 +1,70 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/akzj/zeroloop/internal/centerkeysvc"
+	"github.com/akzj/zeroloop/internal/centeroidc"
+	"github.com/akzj/zeroloop/internal/centerpolicy"
+)
+
+type previewLogin struct{ centeroidc.LoginFlow }
+
+func TestJobPreviewUsesViewerSessionAndEscapesContent(t *testing.T) {
+	origin := "https://viewer.example.test"
+	const parent = "https://center.example.test"
+	const path = "/preview/jobs/ws/agent/job"
+	user := centerpolicy.Subject{Issuer: "https://idp.example.test", ID: "owner"}
+	sessions := new(centeroidc.MemorySessions)
+	token := strings.Repeat("a", 43)
+	if err := sessions.Replace(t.Context(), [32]byte{}, sha256.Sum256([]byte(token)),
+		centeroidc.Session{Subject: user, ExpiresAt: time.Now().Add(time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	web, err := centeroidc.NewWeb(previewLogin{}, sessions, origin, http.SameSiteNoneMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	reader := func(_ context.Context, principal centerpolicy.Subject, job centerkeysvc.Job) ([]byte, error) {
+		calls++
+		if principal != user || job.ID != "job" || job.Workspace != "ws" || job.Agent != "agent" {
+			t.Fatalf("unexpected content scope: %+v %+v", principal, job)
+		}
+		return []byte("<b>original content</b>"), nil
+	}
+	mux := http.NewServeMux()
+	mux.Handle("GET /preview/jobs/{workspace}/{agent}/{job}", previewJob(web, reader, reader, []string{parent}))
+	mux.HandleFunc("GET /approvals", func(http.ResponseWriter, *http.Request) {})
+	handler := viewerHeaders(mux)
+
+	request := httptest.NewRequest(http.MethodGet, origin+path, nil)
+	request.Header.Set("Sec-Fetch-Dest", "iframe")
+	anonymous := httptest.NewRecorder()
+	handler.ServeHTTP(anonymous, request)
+	if calls != 0 || !strings.Contains(anonymous.Body.String(), "Open in Viewer") || anonymous.Header().Get("Location") != "" {
+		t.Fatalf("anonymous iframe initiated login or accessed content: %s", anonymous.Body.String())
+	}
+	request.AddCookie(&http.Cookie{Name: "__Host-zl-session", Value: token})
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK || calls != 2 ||
+		strings.Count(response.Body.String(), "&lt;b&gt;original content&lt;/b&gt;") != 2 ||
+		strings.Contains(response.Body.String(), "<b>original content</b>") {
+		t.Fatalf("incorrect frame content: %s", response.Body.String())
+	}
+	if got := response.Header().Get("Content-Security-Policy"); !strings.HasSuffix(got, "frame-ancestors "+parent) {
+		t.Fatalf("incorrect frame scope: %s", got)
+	}
+	approvals := httptest.NewRecorder()
+	handler.ServeHTTP(approvals, httptest.NewRequest(http.MethodGet, origin+"/approvals", nil))
+	if !strings.Contains(approvals.Header().Get("Content-Security-Policy"), "frame-ancestors 'none'") {
+		t.Fatal("approval routes must deny frames")
+	}
+}

@@ -25,7 +25,7 @@ func (f *testFlow) Finish(_ context.Context, browser, state, code string) (cente
 
 func TestWebSessionRotationAndLogout(t *testing.T) {
 	const origin = "https://center.fixture"
-	web, err := NewWeb(new(testFlow), new(MemorySessions), origin)
+	web, err := NewWeb(new(testFlow), new(MemorySessions), origin, http.SameSiteLaxMode)
 	if err != nil {
 		t.Fatal(err)
 	}

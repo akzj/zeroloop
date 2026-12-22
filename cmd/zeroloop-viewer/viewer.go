@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"html/template"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centeroidc"
+	"github.com/akzj/zeroloop/internal/centerpolicy"
 )
 
 const returnCookie = "__Host-zl-viewer-return"
@@ -46,7 +48,7 @@ func mountViewer(mux *http.ServeMux, web *centeroidc.Web, client *centerkeysvc.C
 		}
 		if cookie, err := r.Cookie(returnCookie); err == nil {
 			setReturn(w, "", -1)
-			if dest, err := url.ParseRequestURI(cookie.Value); err == nil && strings.HasPrefix(dest.Path, "/jobs/") &&
+			if dest, err := url.ParseRequestURI(cookie.Value); err == nil && (strings.HasPrefix(dest.Path, "/jobs/") || strings.HasPrefix(dest.Path, "/preview/jobs/")) &&
 				dest.Host == "" && dest.RawQuery == "" && !strings.ContainsAny(dest.Path, "\\\r\n") {
 				http.Redirect(w, r, dest.EscapedPath(), http.StatusSeeOther)
 				return
@@ -69,25 +71,8 @@ func mountViewer(mux *http.ServeMux, web *centeroidc.Web, client *centerkeysvc.C
 	if client == nil {
 		return
 	}
-	mux.HandleFunc("GET /jobs/{workspace}/{agent}/{job}", func(w http.ResponseWriter, r *http.Request) {
-		user, err := web.User(r)
-		if err != nil {
-			if dest := r.URL.EscapedPath(); len(dest) < 1024 {
-				setReturn(w, dest, 300)
-			}
-			http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
-			return
-		}
-		plain, err := client.Read(r.Context(), user, centerkeysvc.Job{
-			Workspace: r.PathValue("workspace"), Agent: r.PathValue("agent"), ID: r.PathValue("job"),
-		})
-		if err != nil {
-			viewerError(w, r, err)
-			return
-		}
-		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		_, _ = w.Write(plain)
-	})
+	mux.Handle("GET /jobs/{workspace}/{agent}/{job}", viewJobContent(web, client.Read))
+	mux.Handle("GET /jobs/{workspace}/{agent}/{job}/input", viewJobContent(web, client.ReadInput))
 	mux.HandleFunc("POST /approvals", func(w http.ResponseWriter, r *http.Request) {
 		user, err := web.User(r)
 		if err != nil || r.Header.Get("Origin") != origin {
@@ -109,6 +94,28 @@ func mountViewer(mux *http.ServeMux, web *centeroidc.Web, client *centerkeysvc.C
 			return
 		}
 		http.Redirect(w, r, "/", http.StatusSeeOther)
+	})
+}
+
+func viewJobContent(web *centeroidc.Web, read func(context.Context, centerpolicy.Subject, centerkeysvc.Job) ([]byte, error)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, err := web.User(r)
+		if err != nil {
+			if dest := r.URL.EscapedPath(); len(dest) < 1024 {
+				setReturn(w, dest, 300)
+			}
+			http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
+			return
+		}
+		plain, err := read(r.Context(), user, centerkeysvc.Job{
+			Workspace: r.PathValue("workspace"), Agent: r.PathValue("agent"), ID: r.PathValue("job"),
+		})
+		if err != nil {
+			viewerError(w, r, err)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = w.Write(plain)
 	})
 }
 

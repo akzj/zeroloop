@@ -74,11 +74,13 @@ func jobsGetHandler(web *centeroidc.Web, st *centerstoreunix.Client) http.Handle
 // ownerJobDetails is the metadata slice of owner access. Content grants will
 // be issued separately; this response never carries sealed envelopes or keys.
 type ownerJobDetails struct {
-	ViewerURL  string               `json:"viewer_url,omitempty"`
-	State      centerstore.JobState `json:"state"`
-	ContentRef string               `json:"content_ref,omitempty"`
-	LogsRef    string               `json:"logs_ref,omitempty"`
-	ExitCode   *int                 `json:"exit_code,omitempty"`
+	PreviewViewerURL string               `json:"preview_viewer_url,omitempty"`
+	InputViewerURL   string               `json:"input_viewer_url,omitempty"`
+	ViewerURL        string               `json:"viewer_url,omitempty"`
+	State            centerstore.JobState `json:"state"`
+	ContentRef       string               `json:"content_ref,omitempty"`
+	LogsRef          string               `json:"logs_ref,omitempty"`
+	ExitCode         *int                 `json:"exit_code,omitempty"`
 }
 
 type jobLookup func(context.Context, string) (centerstore.Job, error)
@@ -112,8 +114,17 @@ func serveOwnerJobDetails(out http.ResponseWriter, r *http.Request, owner center
 		return
 	}
 	details := ownerJobDetails{State: job.State, ContentRef: job.Spec.ContentRef, LogsRef: job.Result.LogsRef}
-	if viewerOrigin != "" && details.LogsRef != "" && canView(r.Context(), details.LogsRef) {
-		details.ViewerURL = viewerOrigin + "/jobs/" + url.PathEscape(scope.WorkspaceID) + "/" + url.PathEscape(scope.AgentID) + "/" + url.PathEscape(job.Spec.ID)
+	if viewerOrigin != "" {
+		jobPath := "/jobs/" + url.PathEscape(scope.WorkspaceID) + "/" + url.PathEscape(scope.AgentID) + "/" + url.PathEscape(job.Spec.ID)
+		if details.ContentRef != "" && canView(r.Context(), details.ContentRef) {
+			details.InputViewerURL = viewerOrigin + jobPath + "/input"
+		}
+		if details.LogsRef != "" && canView(r.Context(), details.LogsRef) {
+			details.ViewerURL = viewerOrigin + jobPath
+		}
+		if details.InputViewerURL != "" || details.ViewerURL != "" {
+			details.PreviewViewerURL = viewerOrigin + "/preview" + jobPath
+		}
 	}
 	if job.State == centerstore.Finished {
 		details.ExitCode = &job.Result.ExitCode

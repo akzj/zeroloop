@@ -18,10 +18,21 @@ import (
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
-type memoryStore map[string]centersecret.Envelope
+type memoryStore struct {
+	sealed map[string]centersecret.Envelope
+	jobs   map[string]centerstore.Job
+}
+
+func (m memoryStore) Job(_ context.Context, id string) (centerstore.Job, error) {
+	job, ok := m.jobs[id]
+	if !ok {
+		return job, centerstore.ErrNotFound
+	}
+	return job, nil
+}
 
 func (m memoryStore) GetSealed(_ context.Context, id string) (centersecret.Envelope, error) {
-	env, ok := m[id]
+	env, ok := m.sealed[id]
 	if !ok {
 		return env, centerstore.ErrNotFound
 	}
@@ -46,7 +57,7 @@ func (v testTransit) Unwrap(_ context.Context, _ string, binding, wrap []byte) (
 
 func TestFinalOutputAndDurableRecipientRelease(t *testing.T) {
 	ctx := context.Background()
-	store, vault := memoryStore{}, testTransit{}
+	store, vault := memoryStore{sealed: map[string]centersecret.Envelope{}}, testTransit{}
 	path := filepath.Join(t.TempDir(), "approvals.json")
 	owner := centerpolicy.Subject{Issuer: "https://idp.example", ID: "owner"}
 	other := centerpolicy.Subject{Issuer: owner.Issuer, ID: "other"}
@@ -72,7 +83,7 @@ func TestFinalOutputAndDurableRecipientRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store["job-logs"] = env
+	store.sealed["job-logs"] = env
 	if retry, err := s.Seal(ctx, "exec", job.ID, expected); err != nil || version(retry) != version(env) {
 		t.Fatal("seal retry changed the object")
 	}
@@ -88,7 +99,7 @@ func TestFinalOutputAndDurableRecipientRelease(t *testing.T) {
 	if _, err := s.Read(ctx, "", other, job); !errors.Is(err, ErrDenied) {
 		t.Fatal("other user read the output")
 	}
-	store["job2-logs"] = env
+	store.sealed["job2-logs"] = env
 	if _, err := s.Read(ctx, "", owner, job2); !errors.Is(err, ErrDenied) {
 		t.Fatal("cross-job envelope replay succeeded")
 	}
@@ -112,11 +123,11 @@ func TestFinalOutputAndDurableRecipientRelease(t *testing.T) {
 	tampered := env
 	tampered.Ciphertext = bytes.Clone(env.Ciphertext)
 	tampered.Ciphertext[0] ^= 1
-	store["job-logs"] = tampered
+	store.sealed["job-logs"] = tampered
 	if err := s.Decide(ctx, owner, "ticket", true); !errors.Is(err, ErrDenied) {
 		t.Fatal("approved a replaced object")
 	}
-	store["job-logs"] = env
+	store.sealed["job-logs"] = env
 	if err := s.Decide(ctx, other, "ticket", true); !errors.Is(err, ErrDenied) {
 		t.Fatal("non-owner approved")
 	}

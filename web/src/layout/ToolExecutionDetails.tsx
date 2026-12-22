@@ -59,7 +59,7 @@ function ExecutionFields({ call, workspace, agent }: Props) {
         <span>Status: {state}</span>
         {exitCode !== undefined && <span>Exit code: <code>{exitCode}</code></span>}
         {job?.logs_ref && <span>Log reference: <code>{job.logs_ref}</code></span>}
-        <span>{call.job_id ? 'Raw logs require a separate approved viewer.' : 'No raw output is available in tool history.'}</span>
+        <span>{job?.viewer_url ? <a href={job.viewer_url} rel="noreferrer">View final output</a> : 'Final output is currently unavailable in Viewer.'}</span>
         {call.job_id && !job && !error && <span role="status">Loading job references…</span>}
         {error && (
           <>

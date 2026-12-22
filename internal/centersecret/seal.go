@@ -3,6 +3,7 @@
 package centersecret
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
@@ -23,6 +24,9 @@ type Envelope struct {
 	Ciphertext []byte `json:"ciphertext"`
 	WrappedKey []byte `json:"wrapped_key"`
 }
+
+// IsTransitWrap reports whether the wrapped key uses the Vault Transit format.
+func IsTransitWrap(wrapped []byte) bool { return bytes.HasPrefix(wrapped, []byte("vault:v")) }
 
 // Seal encrypts plaintext with a fresh data key and wraps that key to recipient.
 func Seal(master []byte, recipientPub [32]byte, plaintext []byte) (Envelope, error) {

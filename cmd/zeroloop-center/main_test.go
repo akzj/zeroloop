@@ -113,20 +113,8 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	addresses := func() (string, string, string, string) {
-		t.Helper()
-		ports := make([]string, 4)
-		for i := range ports {
-			ln, err := net.Listen("tcp", "127.0.0.1:0")
-			if err != nil {
-				t.Fatal(err)
-			}
-			ports[i] = ln.Addr().String()
-			ln.Close()
-		}
-		return ports[0], ports[1], ports[2], ports[3]
-	}
-	a, b, e, w := addresses()
+	ports := centerTestPorts(t)
+	a, b, e, w := ports[0], ports[1], ports[2], ports[3]
 	cert, key := write("server.pem", "CERTIFICATE", serverDER), write("server-key.pem", "PRIVATE KEY", keyDER)
 	caPath, caKeyPath := write("ca.pem", "CERTIFICATE", caDER), write("ca-key.pem", "PRIVATE KEY", caKeyDER)
 	cfg := config{
@@ -333,4 +321,18 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	if _, _, err := conn.Read(ctx); err == nil || errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("node not closed after revoke: %v", err)
 	}
+}
+
+func centerTestPorts(t *testing.T) [4]string {
+	t.Helper()
+	var ports [4]string
+	for i := range ports {
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer listener.Close()
+		ports[i] = listener.Addr().String()
+	}
+	return ports
 }

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop"
+	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
@@ -287,17 +288,22 @@ func (t taskTools) readJob(ctx context.Context, source string, q toolRequest, of
 			return nil, err
 		}
 		var plain []byte
-		if read.Output != nil {
-			var err error
-			plain, err = centersecret.Open(t.jobs.SealMaster, t.jobs.SealRecipient, *read.Output)
-			if err != nil {
-				return nil, err
-			}
-			if read.Job.OutputBytes > 0 && len(plain) != read.Job.OutputBytes {
-				return nil, errors.New("invalid output length")
-			}
-		}
+		var err error
 		finished := read.Job.State == centerstore.Finished || read.Job.State == centerstore.Cancelled
+		switch {
+		case finished && read.Job.Result.LogsRef != "" && t.jobs.KeyService != nil:
+			plain, err = t.jobs.KeyService.Read(ctx, centerpolicy.Subject{}, centerkeysvc.Job{
+				ID: q.JobID, Workspace: q.WorkspaceID, Agent: q.AgentID, Executor: q.ExecutorID,
+			})
+		case read.Output != nil:
+			plain, err = centersecret.Open(t.jobs.SealMaster, t.jobs.SealRecipient, *read.Output)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if read.Job.OutputBytes > 0 && len(plain) != read.Job.OutputBytes {
+			return nil, errors.New("invalid output length")
+		}
 		if (!waitForFinish && len(plain) > offset) || finished || read.Job.State == centerstore.ResultUnknown || !time.Now().Before(deadline) {
 			end := offset
 			chunk := ""

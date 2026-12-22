@@ -117,15 +117,7 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ports := make([]string, 4)
-	for i := range ports {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		ports[i] = ln.Addr().String()
-		ln.Close()
-	}
+	ports := centerTestPorts(t)
 	cert, keyPath := write("server.pem", "CERTIFICATE", serverDER), write("server-key.pem", "PRIVATE KEY", keyDER)
 	caPath, caKeyPath := write("ca.pem", "CERTIFICATE", caDER), write("ca-key.pem", "PRIVATE KEY", caKeyDER)
 	cfg := config{

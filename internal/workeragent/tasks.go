@@ -14,6 +14,7 @@ import (
 
 	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/internal/centeridentity"
+	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centertask"
@@ -23,6 +24,7 @@ import (
 // JobClient submits Worker-signed jobs to Center over Worker mTLS.
 // Task names are sealed before submit; content_ref is an opaque sealed-object id.
 type JobClient struct {
+	KeyService    *centerkeysvc.Client
 	WorkerID      string
 	HTTP          *http.Client
 	BaseURL       string
@@ -50,6 +52,14 @@ func (c *JobClient) submit(ctx context.Context, ref zeroloop.AgentRef, executorI
 	}
 	if operation == centerpolicy.OperationShell {
 		if err := remoteexec.ValidateShell(input); err != nil {
+			return "", err
+		}
+	}
+	if c.KeyService != nil {
+		err := c.KeyService.Register(ctx, centerkeysvc.Job{
+			ID: jobID, Workspace: string(ref.WorkspaceID), Agent: string(ref.AgentID), Executor: executorID,
+		})
+		if err != nil {
 			return "", err
 		}
 	}

@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
+	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centerworker"
 	"github.com/akzj/zeroloop/internal/servicehttp"
 	"github.com/akzj/zeroloop/internal/workeragent"
@@ -51,6 +52,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	signKeyFile := flags.String("sign-key", "", "optional Ed25519 private key PEM for run_registered_task")
 	sealMasterEnv := flags.String("seal-master-env", "", "env var holding seal master secret (>=32 bytes); required with -sign-key")
 	sealRecipient := flags.String("seal-recipient", "", "32-byte recipient public key as hex; required with -sign-key")
+	keySocket := flags.String("key-service-socket", "", "Key Service Unix socket for final job logs")
 	stateDir := flags.String("state-dir", "", "required durable Agent directory")
 	maxActive := flags.Int("max-active", 32, "maximum Agent runs in flight")
 	if err := flags.Parse(args); err != nil {
@@ -59,7 +61,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		}
 		return 2
 	}
-	if *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || *config == "" || *stateDir == "" || *maxActive < 1 || flags.NArg() != 0 {
+	if *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || *config == "" || *stateDir == "" || *maxActive < 1 || (*keySocket != "" && *signKeyFile == "") || flags.NArg() != 0 {
 		flags.Usage()
 		return 2
 	}
@@ -129,6 +131,16 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 			WorkerID: workerID, HTTP: httpClient, BaseURL: httpOrigin, SignKey: signKey,
 			SealMaster: master, SealRecipient: recipient,
 		}
+		if *keySocket != "" {
+			keyClient, err := centerkeysvc.NewClient(*keySocket, os.Getenv("ZEROLOOP_KEY_SERVICE_TOKEN"))
+			if err != nil {
+				fmt.Fprintln(log, err)
+				return 2
+			}
+			defer keyClient.Close()
+			cfg.Jobs.KeyService = keyClient
+		}
+
 	}
 
 	stateCtx, stopState := context.WithCancel(ctx)

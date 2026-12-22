@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerexecutor"
+	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centertask"
@@ -34,6 +35,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, log io.Writer) int {
+	if len(args) > 0 && args[0] == "log-access" {
+		return logAccess(ctx, args[1:], log)
+	}
 	flags := flag.NewFlagSet("zeroloop-executor", flag.ContinueOnError)
 	flags.SetOutput(log)
 	flags.Usage = func() {
@@ -47,6 +51,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	config := flags.String("config", "", "operator-managed task registry")
 	replayFile := flags.String("replay-file", "", "optional durable replay guard path (default: in-memory)")
 	sealDir := flags.String("seal-dir", "", "optional local mirror directory for sealed stdout")
+	keySocket := flags.String("key-service-socket", "", "Key Service Unix socket for final job logs")
 	shellDir := flags.String("shell-dir", ".", "host working directory for shell jobs")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -61,8 +66,9 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	opts := connectOpts{
 		base: *base, certFile: *certFile, keyFile: *keyFile, caFile: *caFile,
 		workerTrustPath: *workerTrust, configPath: *config, replayFile: *replayFile,
-		sealDir:  *sealDir,
-		shellDir: *shellDir,
+		sealDir:   *sealDir,
+		shellDir:  *shellDir,
+		keySocket: *keySocket,
 	}
 	if err := connect(ctx, opts, log); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(log, err)
@@ -72,6 +78,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 }
 
 type connectOpts struct {
+	keySocket                                                                string
 	base, certFile, keyFile, caFile, workerTrustPath, configPath, replayFile string
 	sealDir                                                                  string
 	shellDir                                                                 string
@@ -138,6 +145,14 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 			return err
 		}
 	}
+	var keyClient *centerkeysvc.Client
+	if opts.keySocket != "" {
+		keyClient, err = centerkeysvc.NewClient(opts.keySocket, os.Getenv("ZEROLOOP_KEY_SERVICE_TOKEN"))
+		if err != nil {
+			return err
+		}
+		defer keyClient.Close()
+	}
 	client := &centerexecutor.Client{
 		HTTP:    httpClient,
 		BaseURL: origin,
@@ -197,7 +212,7 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 					return 1, "", err
 				}
 			}
-			logsRef, err := uploadSealedLogs(ctx, httpClient, httpsOrigin, opts, offer.JobID, result.output, master, recipient)
+			logsRef, err := uploadSealedLogs(ctx, httpClient, httpsOrigin, opts, offer.JobID, result.output, master, recipient, keyClient)
 			if err != nil {
 				return 1, "", err
 			}
@@ -217,27 +232,35 @@ func sealTaskOutput(opts connectOpts, jobID, stdout string, master []byte, recip
 	if err != nil {
 		return centersecret.Envelope{}, err
 	}
-	if opts.sealDir != "" {
-		if err := os.MkdirAll(opts.sealDir, 0o700); err != nil {
-			return centersecret.Envelope{}, err
-		}
-		path := filepath.Join(opts.sealDir, jobID+".sealed.json")
-		rawJSON, err := json.Marshal(env)
-		if err != nil {
-			return centersecret.Envelope{}, err
-		}
-		if err := os.WriteFile(path, rawJSON, 0o600); err != nil {
-			return centersecret.Envelope{}, err
-		}
-		if stdout != "" && bytes.Contains(rawJSON, []byte(stdout)) {
-			return centersecret.Envelope{}, errors.New("plaintext leaked into sealed blob")
-		}
-	}
-	return env, nil
+	return env, mirrorSealedLogs(opts, jobID, env)
 }
 
-func uploadSealedLogs(ctx context.Context, client *http.Client, httpsOrigin string, opts connectOpts, jobID, stdout string, master []byte, recipient [32]byte) (string, error) {
-	env, err := sealTaskOutput(opts, jobID, stdout, master, recipient)
+func mirrorSealedLogs(opts connectOpts, jobID string, env centersecret.Envelope) error {
+	if opts.sealDir == "" {
+		return nil
+	}
+	if err := os.MkdirAll(opts.sealDir, 0o700); err != nil {
+		return err
+	}
+	raw, err := json.Marshal(env)
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(opts.sealDir, jobID+".sealed.json")
+	return os.WriteFile(path, raw, 0o600)
+}
+
+func uploadSealedLogs(ctx context.Context, client *http.Client, httpsOrigin string, opts connectOpts, jobID, stdout string, master []byte, recipient [32]byte, keyClient *centerkeysvc.Client) (string, error) {
+	var env centersecret.Envelope
+	var err error
+	if keyClient == nil {
+		env, err = sealTaskOutput(opts, jobID, stdout, master, recipient)
+	} else {
+		env, err = keyClient.Seal(ctx, jobID, []byte(stdout))
+		if err == nil {
+			err = mirrorSealedLogs(opts, jobID, env)
+		}
+	}
 	if err != nil {
 		return "", err
 	}

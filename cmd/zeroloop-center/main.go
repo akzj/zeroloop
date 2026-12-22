@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -27,7 +28,6 @@ import (
 	"github.com/akzj/zeroloop/internal/centerenroll"
 	"github.com/akzj/zeroloop/internal/centerexecutor"
 	"github.com/akzj/zeroloop/internal/centeridentity"
-	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centernotifyunix"
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centeroidc/statewire"
@@ -55,6 +55,7 @@ type config struct {
 	ExecutorDomain  string         `json:"executor_domain"`
 	EnrollmentCA    string         `json:"enrollment_ca"`
 	EnrollmentCAKey string         `json:"enrollment_ca_key"`
+	ViewerOrigin    string         `json:"viewer_origin,omitempty"`
 	WebOrigin       string         `json:"web_origin"`
 	OIDCIssuer      string         `json:"oidc_issuer"`
 	OIDCClientID    string         `json:"oidc_client_id"`
@@ -136,6 +137,15 @@ func validate(c config) error {
 			return errors.New("incomplete or overlapping Center configuration")
 		}
 		addrs[key] = true
+	}
+	if c.ViewerOrigin != "" {
+		viewer, err := url.Parse(c.ViewerOrigin)
+		center, centerErr := url.Parse(c.WebOrigin)
+		if err != nil || centerErr != nil || viewer.Scheme != "https" || viewer.Hostname() == "" ||
+			strings.EqualFold(strings.TrimSuffix(viewer.Hostname(), "."), strings.TrimSuffix(center.Hostname(), ".")) ||
+			viewer.User != nil || viewer.Path != "" || viewer.RawQuery != "" || viewer.ForceQuery || viewer.Fragment != "" {
+			return errors.New("Viewer requires a separate HTTPS hostname")
+		}
 	}
 	u, err := url.Parse(c.WebOrigin)
 	if err != nil || u.Host != c.Web.Address || c.StoreSocket == "" || c.CenterID == "" ||
@@ -239,10 +249,6 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 		TrustDomain: c.ExecutorDomain,
 	}
 	stateDir := filepath.Dir(c.StoreSocket)
-	keysvc, err := centerkeysvc.Open(filepath.Join(stateDir, "keysvc.json"), keysvcWrapSealed(st))
-	if err != nil {
-		return err
-	}
 	alerts, err := centeralert.Open(filepath.Join(stateDir, "alerts.json"))
 	if err != nil {
 		return err
@@ -264,12 +270,8 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	webRoutes.Handle("POST /v1/admin/policy", admin(adminPolicyHandler(web, st)))
 	webRoutes.Handle("POST /v1/admin/workers", admin(adminCreateWorkerHandler(web, st, localCA)))
 	webRoutes.Handle("POST /v1/admin/worker/invites", admin(adminWorkerInviteHandler(web, enrollment.Enrollment)))
-	webRoutes.Handle("GET /v1/admin/keysvc/pending", admin(adminKeysvcPendingHandler(web, keysvc)))
-	webRoutes.Handle("POST /v1/admin/keysvc/submit", admin(adminKeysvcSubmitHandler(web, keysvc, st)))
-	webRoutes.Handle("POST /v1/admin/keysvc/approve", admin(adminKeysvcApproveHandler(web, keysvc)))
-	webRoutes.Handle("POST /v1/admin/keysvc/retry", admin(adminKeysvcRetryHandler(web, keysvc)))
 	webRoutes.Handle("GET /v1/admin/alerts", admin(adminAlertsHandler(web, alerts)))
-	mountJobsWebAPI(webRoutes, web, st)
+	mountJobsWebAPI(webRoutes, web, st, c.ViewerOrigin)
 	mountChatAPI(webRoutes, web, st)
 	webRoutes.HandleFunc("GET /v1/agent-state", streamAgentState(web, stateBroker))
 	webRoutes.HandleFunc("GET /v1/workspaces/{ws}/context-usage", workspaceContextHandler(web, st, workers))

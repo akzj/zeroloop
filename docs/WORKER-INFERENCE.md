@@ -20,7 +20,7 @@
 
 ## 本地闭环
 
-1. 起 `zeroloop-store`（Unix socket）与 `zeroloop-center`。Web TLS 可绑定明确的内网 IP 或回环 IP，`web_origin` 使用同一个 IP 和端口。Executor、Enrollment、Worker 三个 TLS 端口绑定回环。Enrollment CA 必须使用 Ed25519，开发配置中的 `executor_ca` 使用同一个证书以信任签发给 Worker 和 Executor 的客户端证书。服务端证书须包含对应的 IP SAN。开发 OIDC 可使用本地 Dex，注册 `<web_origin>/auth/callback`，由浏览器访问 Dex 的 HTTPS 入口，Center 和浏览器都需信任该证书。Center 配置 `admins` 使用登录后 `GET /v1/session` 返回的 issuer 和 subject ID。
+1. 起 `zeroloop-store`（Unix socket）与 `zeroloop-center`。Web TLS 可绑定明确的内网 IP 或回环 IP，`web_origin` 使用同一个 IP 和端口。Executor、Enrollment、Worker 三个 TLS 端口绑定回环。Enrollment CA 必须使用 Ed25519，开发配置中的 `executor_ca` 使用同一个证书以信任签发给 Worker 和 Executor 的客户端证书。服务端证书须包含对应的 IP SAN。开发 OIDC 使用下文的共享 IdP。Center 配置 `admins` 使用登录后 `GET /v1/session` 返回的 issuer 和 subject ID。
 2. 浏览器打开 Web origin，OIDC 登录（须为 admin 才能用 Admin 页）。
 3. **Admin → Worker invite**（正式路径）：`POST /v1/admin/worker/invites` 拿到一次性 id/token，本机兑换：
 
@@ -90,3 +90,62 @@ Executor 侧可用 `-replay-file` 持久化重放守卫，并从 Center `GET /v1
 - WebUI 通过 SSE 接收 Agent 的 `running`、`waiting`、`stopped` 和 `compacting` 状态。状态推送即时转发，采用有界内存缓冲。浏览器断开后重新订阅，等待下一次状态变化。
 
 - Agent 列表的圆环使用最近一次模型响应报告的 token 总数和 Worker 的上下文窗口。Codex TOML 使用 `model_context_window`。悬浮详情显示输入、输出以及模型上报的缓存和推理 token。
+
+## 开发环境共享 OIDC
+
+在宿主机运行 Dex v2.46.1，使用 HTTPS issuer 和 `memory` 存储。启用 `DEX_SESSIONS_ENABLED=true`，并在 Dex 的 `sessions` 中将 `ssoSharedWithDefault` 设为 `none`。为 Center 和 Viewer 分别注册 OIDC Client，每个 Client 配置独立的随机密钥、对应的 `<origin>/auth/callback`，并通过 `ssoSharedWith` 明确允许另一个 Client 复用登录。
+
+Center 的 `oidc_issuer` 和 Viewer 的 `-oidc-issuer` 使用同一个 issuer。Center 和 Viewer 使用不同的 HTTPS 主机名，让浏览器分别保存两站会话。浏览器及两个服务都需要信任开发 CA。若已有 Workspace，保留现有 issuer 及 IdP 用户标识可以维持原有归属。
+
+```sh
+go build -o zeroloop-viewer ./cmd/zeroloop-viewer
+# 通过服务环境注入 ZEROLOOP_VIEWER_OIDC_SECRET，并在需要时配置 SSL_CERT_FILE。
+./zeroloop-viewer \
+  -listen "$VIEWER_LISTEN" -origin "$VIEWER_ORIGIN" \
+  -tls-cert "$VIEWER_CERT" -tls-key "$VIEWER_KEY" \
+  -oidc-issuer "$OIDC_ISSUER" -oidc-client-id zeroloop-viewer-dev
+```
+
+用同一个浏览器登录 Center 后，直接打开 Viewer。两端的 `GET /v1/session` 应返回相同的 `Issuer` 和 `ID`，Viewer 应在无需再次输入密码的情况下建立自己的会话。Viewer 的执行输出和审批需要配置下文的 Key Service。Dex 使用内存保存单点登录会话，重启后需要重新建立 IdP 会话。
+
+## 开发环境 Key Service
+
+Key Service 在独立进程里运行。最终输出使用每对象数据密钥加密，Vault Transit 使用绑定到 Job 和密文版本的 context 封装密钥。Center Store 只保存最终输出密文。脚本输入和运行中输出快照仍走原有 Worker 与 Executor 的密封链路。
+
+在 Vault 启用 Transit，创建 `derived=true`、`exportable=false` 的 AEAD key。给 Key Service 发放只允许调用对应 `transit/encrypt/<key>` 和 `transit/decrypt/<key>` 的 Vault token，通过 `ZEROLOOP_VAULT_TOKEN` 注入。开发 Vault 可用宿主机文件后端和回环监听。独立 Vault 部署使用 HTTPS，定期轮换服务 token，并保管 Vault 的解封凭据。
+
+Key Service 使用独立目录中的 JSON 文件保存任务绑定、审批和发放结果。Workspace 归属由运维维护在 Key Service 配置内。每个启用的 Workspace 需登记 OIDC 所有者和 Worker，任务由该 Worker 登记。Executor 和 Viewer 分配独立的随机服务 token，Center 无需 Key Service 或 Vault 凭据。
+
+```json
+{
+  "Socket": "/private/key-service/service.sock",
+  "State": "/private/key-service/state.json",
+  "StoreSocket": "/private/center-store/store.sock",
+  "VaultAddress": "http://127.0.0.1:18200",
+  "VaultKey": "zeroloop-final-output",
+  "Workspaces": {
+    "dev-workspace": {
+      "Owner": { "Issuer": "https://idp.example/dex", "ID": "<OIDC subject>" },
+      "Worker": "dev-worker"
+    }
+  },
+  "Callers": [
+    { "Role": "worker", "Node": "dev-worker", "TokenEnv": "KEY_SERVICE_WORKER" },
+    { "Role": "executor", "Node": "dev-executor", "TokenEnv": "KEY_SERVICE_EXECUTOR" },
+    { "Role": "viewer", "TokenEnv": "KEY_SERVICE_VIEWER" }
+  ]
+}
+```
+
+运行 `zeroloop-key-service -config <file>`。启动 Worker、Executor 和 Viewer 时分别传 `-key-service-socket <socket>`，并通过各自的 `ZEROLOOP_KEY_SERVICE_TOKEN` 注入配置中的对应凭据。Center 的 `viewer_origin` 指向 Viewer 的独立 HTTPS 地址，用户可在工具详情打开最终输出。旧信封不提供 Viewer 链接。开发宿主使用同一系统账号和私有 Unix socket，因此这里的服务凭据隔离适用于接口权限。要求防护宿主机上同 UID 的进程失陷时，需要独立系统身份及相应的服务访问边界。
+
+在 Executor 主机使用对应节点的凭据发起申请。首次提交生成临时 X25519 私钥文件，重试需保留该文件。Viewer 首页列出当前所有者可审批的申请。
+
+```sh
+zeroloop-executor log-access submit -socket "$KEY_SERVICE_SOCKET" \
+  -job "$JOB_ID" -ticket "$TICKET_ID" -key "$PRIVATE_KEY_PATH" -purpose "诊断任务输出"
+zeroloop-executor log-access collect -socket "$KEY_SERVICE_SOCKET" \
+  -ticket "$TICKET_ID" -key "$PRIVATE_KEY_PATH"
+```
+
+审批和领取限于该 Job 的最终输出版本、申请节点和接收方。申请有效期为 15 分钟。同一申请在有效期内可重复领取原结果。应用日志记录读取、申请、决策和领取的结果，Vault 审计可独立记录 Transit 调用。

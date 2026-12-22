@@ -1,0 +1,362 @@
+package centerkeysvc
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdh"
+	"crypto/hpke"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"regexp"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centersecret"
+	"github.com/akzj/zeroloop/internal/centerstore"
+	"github.com/akzj/zeroloop/internal/jsonfile"
+	"golang.org/x/crypto/chacha20poly1305"
+)
+
+var (
+	ErrDenied      = errors.New("key service denied")
+	ErrUnavailable = errors.New("key service unavailable")
+	ErrMissing     = errors.New("final output unavailable")
+)
+
+var taskID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_:.-]{0,127}$`)
+
+type Workspace struct {
+	Owner  centerpolicy.Subject
+	Worker string
+}
+
+type Job struct {
+	ID, Workspace, Agent, Executor string
+}
+
+type Request struct {
+	JobID, TicketID, Purpose string
+	Recipient                []byte
+}
+
+type Ticket struct {
+	ID                                  string
+	Job                                 Job
+	Purpose, Fingerprint, ObjectVersion string
+	Status                              string
+	ExpiresAt                           time.Time
+	DecidedAt                           time.Time
+	DecidedBy                           centerpolicy.Subject
+}
+
+type Release struct {
+	SealedKey []byte
+	Log       centersecret.Envelope
+}
+
+type record struct {
+	Ticket
+	Recipient []byte
+	SealedKey []byte
+}
+
+type state struct {
+	Jobs    map[string]Job
+	Tickets map[string]record
+}
+
+type wrapper interface {
+	Wrap(context.Context, string, []byte, []byte) ([]byte, error)
+	Unwrap(context.Context, string, []byte, []byte) ([]byte, error)
+}
+
+type SealedStore interface {
+	GetSealed(context.Context, string) (centersecret.Envelope, error)
+}
+
+type Service struct {
+	mu         sync.Mutex
+	path, key  string
+	workspaces map[string]Workspace
+	executors  map[string]bool
+	state      state
+	vault      wrapper
+	store      SealedStore
+	now        func() time.Time
+}
+
+func Open(path, key string, workspaces map[string]Workspace, executors map[string]bool, vault wrapper, store SealedStore) (*Service, error) {
+	s := &Service{path: path, key: key, workspaces: workspaces, executors: executors, vault: vault, store: store, now: time.Now}
+	if err := jsonfile.Read(path, &s.state); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if s.state.Jobs == nil {
+		s.state.Jobs = map[string]Job{}
+	}
+	if s.state.Tickets == nil {
+		s.state.Tickets = map[string]record{}
+	}
+	return s, nil
+}
+
+func (s *Service) Register(worker string, job Job) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !taskID.MatchString(job.ID) || !taskID.MatchString(job.Workspace) || !taskID.MatchString(job.Agent) || worker == "" ||
+		s.workspaces[job.Workspace].Worker != worker || !s.executors[job.Executor] {
+		return ErrDenied
+	}
+	if old, exists := s.state.Jobs[job.ID]; exists {
+		if old == job {
+			return nil
+		}
+		return ErrDenied
+	}
+	s.state.Jobs[job.ID] = job
+	if err := s.persist(); err != nil {
+		delete(s.state.Jobs, job.ID)
+		return err
+	}
+	return nil
+}
+
+func (s *Service) persist() error {
+	if err := jsonfile.Write(s.path, s.state); err != nil {
+		return ErrUnavailable
+	}
+	return nil
+}
+
+func (s *Service) job(id string) Job {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state.Jobs[id]
+}
+
+func (s *Service) owns(job Job, user centerpolicy.Subject) bool {
+	return job.ID != "" && user.Issuer != "" && user.ID != "" && s.workspaces[job.Workspace].Owner == user
+}
+
+// Transit context binds the key to the authenticated job and exact data ciphertext.
+func binding(job Job, env centersecret.Envelope) []byte {
+	digest := sha256.Sum256(env.Ciphertext)
+	raw, _ := json.Marshal([]any{"zeroloop-final-output-v1", job, env.Nonce, digest})
+	sum := sha256.Sum256(raw)
+	return sum[:]
+}
+
+func version(env centersecret.Envelope) string {
+	raw, _ := json.Marshal(env)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *Service) sealed(ctx context.Context, id string) (centersecret.Envelope, error) {
+	env, err := s.store.GetSealed(ctx, id+"-logs")
+	if errors.Is(err, centerstore.ErrNotFound) || err == nil && !centersecret.IsTransitWrap(env.WrappedKey) {
+		return centersecret.Envelope{}, ErrMissing
+	}
+	if err != nil {
+		return centersecret.Envelope{}, ErrUnavailable
+	}
+	return env, nil
+}
+
+func (s *Service) Seal(ctx context.Context, executor, id string, plain []byte) (centersecret.Envelope, error) {
+	job := s.job(id)
+	if job.ID == "" || job.Executor != executor || len(plain) > centerstore.MaxJobOutput {
+		return centersecret.Envelope{}, ErrDenied
+	}
+	if old, err := s.sealed(ctx, id); err == nil {
+		actual, err := s.open(ctx, job, old)
+		if err != nil {
+			return centersecret.Envelope{}, err
+		}
+		if !bytes.Equal(actual, plain) {
+			return centersecret.Envelope{}, ErrDenied
+		}
+		return old, nil
+	} else if !errors.Is(err, ErrMissing) {
+		return centersecret.Envelope{}, err
+	}
+	var key [chacha20poly1305.KeySize]byte
+	rand.Read(key[:])
+	defer clear(key[:])
+	aead, err := chacha20poly1305.New(key[:])
+	if err != nil {
+		return centersecret.Envelope{}, err
+	}
+	env := centersecret.Envelope{Nonce: make([]byte, aead.NonceSize())}
+	rand.Read(env.Nonce)
+	env.Ciphertext = aead.Seal(nil, env.Nonce, plain, nil)
+	env.WrappedKey, err = s.vault.Wrap(ctx, s.key, binding(job, env), key[:])
+	return env, err
+}
+
+func (s *Service) open(ctx context.Context, job Job, env centersecret.Envelope) ([]byte, error) {
+	key, err := s.vault.Unwrap(ctx, s.key, binding(job, env), env.WrappedKey)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(key)
+	aead, err := chacha20poly1305.New(key)
+	if err != nil || len(env.Nonce) != chacha20poly1305.NonceSize {
+		return nil, ErrDenied
+	}
+	return aead.Open(nil, env.Nonce, env.Ciphertext, nil)
+}
+
+func (s *Service) Read(ctx context.Context, worker string, user centerpolicy.Subject, scope Job) ([]byte, error) {
+	job := s.job(scope.ID)
+	if job.ID == "" || job.Workspace != scope.Workspace || job.Agent != scope.Agent {
+		return nil, ErrDenied
+	}
+	if worker != "" {
+		if worker != s.workspaces[job.Workspace].Worker || job.Executor != scope.Executor {
+			return nil, ErrDenied
+		}
+	} else if !s.owns(job, user) {
+		return nil, ErrDenied
+	}
+	env, err := s.sealed(ctx, job.ID)
+	if err != nil {
+		return nil, err
+	}
+	return s.open(ctx, job, env)
+}
+
+func (s *Service) Submit(ctx context.Context, executor string, req Request) error {
+	job := s.job(req.JobID)
+	if job.ID == "" || executor != job.Executor || !identifier.MatchString(req.TicketID) || len(req.Purpose) == 0 || len(req.Purpose) > 512 {
+		return ErrDenied
+	}
+	pub, err := ecdh.X25519().NewPublicKey(req.Recipient)
+	if err != nil || bytes.Equal(pub.Bytes(), make([]byte, 32)) {
+		return ErrDenied
+	}
+	env, err := s.sealed(ctx, job.ID)
+	if err != nil {
+		return err
+	}
+	fp := sha256.Sum256(req.Recipient)
+	row := record{Ticket: Ticket{ID: req.TicketID, Job: job, Purpose: req.Purpose, Fingerprint: hex.EncodeToString(fp[:]),
+		ObjectVersion: version(env), Status: "pending", ExpiresAt: s.now().UTC().Add(15 * time.Minute)}, Recipient: bytes.Clone(req.Recipient)}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if old, exists := s.state.Tickets[req.TicketID]; exists {
+		if old.Job == job && old.Purpose == row.Purpose && old.ObjectVersion == row.ObjectVersion && bytes.Equal(old.Recipient, row.Recipient) {
+			return nil
+		}
+		return ErrDenied
+	}
+	s.state.Tickets[req.TicketID] = row
+	if err := s.persist(); err != nil {
+		delete(s.state.Tickets, req.TicketID)
+		return err
+	}
+	return nil
+}
+
+func (s *Service) Pending(user centerpolicy.Subject) []Ticket {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []Ticket{}
+	for _, r := range s.state.Tickets {
+		if r.Status == "pending" && s.now().Before(r.ExpiresAt) && s.owns(r.Job, user) {
+			out = append(out, r.Ticket)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ExpiresAt.Before(out[j].ExpiresAt) })
+	return out
+}
+
+func (s *Service) Decide(ctx context.Context, user centerpolicy.Subject, id string, approve bool) error {
+	s.mu.Lock()
+	row := s.state.Tickets[id]
+	s.mu.Unlock()
+	if !s.owns(row.Job, user) || !s.executors[row.Job.Executor] || !s.now().Before(row.ExpiresAt) {
+		return ErrDenied
+	}
+	status := "rejected"
+	if approve {
+		status = "released"
+	}
+	if row.Status == status && row.DecidedBy == user {
+		return nil
+	}
+	if row.Status != "pending" {
+		return ErrDenied
+	}
+	next := row
+	if approve {
+		env, err := s.sealed(ctx, row.Job.ID)
+		if err != nil {
+			return err
+		}
+		if version(env) != row.ObjectVersion {
+			return ErrDenied
+		}
+		dek, err := s.vault.Unwrap(ctx, s.key, binding(row.Job, env), env.WrappedKey)
+		if err != nil {
+			return err
+		}
+		defer clear(dek)
+		pub, err := ecdh.X25519().NewPublicKey(row.Recipient)
+		if err != nil {
+			return ErrDenied
+		}
+		pk, err := hpke.NewDHKEMPublicKey(pub)
+		if err != nil {
+			return ErrDenied
+		}
+		next.SealedKey, err = hpke.Seal(pk, hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), ReleaseInfo(row.Ticket), dek)
+		if err != nil {
+			return ErrDenied
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	current := s.state.Tickets[id]
+	if current.Status == status && current.DecidedBy == user && s.now().Before(row.ExpiresAt) {
+		return nil
+	}
+	if current.Status != "pending" || !s.now().Before(row.ExpiresAt) {
+		return ErrDenied
+	}
+	next.Status, next.DecidedBy, next.DecidedAt = status, user, s.now().UTC()
+	s.state.Tickets[id] = next
+	if err := s.persist(); err != nil {
+		s.state.Tickets[id] = row
+		return err
+	}
+	return nil
+}
+
+func ReleaseInfo(ticket Ticket) []byte {
+	raw, _ := json.Marshal([]string{"zeroloop-log-release-v1", ticket.ID, ticket.Job.ID, ticket.ObjectVersion})
+	return raw
+}
+
+func (s *Service) Collect(ctx context.Context, executor, id string) (Ticket, Release, error) {
+	s.mu.Lock()
+	row := s.state.Tickets[id]
+	s.mu.Unlock()
+	if executor == "" || row.Job.Executor != executor || !s.executors[executor] || row.Status != "released" || !s.owns(row.Job, row.DecidedBy) || !s.now().Before(row.ExpiresAt) {
+		return Ticket{}, Release{}, ErrDenied
+	}
+	env, err := s.sealed(ctx, row.Job.ID)
+	if err != nil {
+		return Ticket{}, Release{}, err
+	}
+	if version(env) != row.ObjectVersion || !s.now().Before(row.ExpiresAt) {
+		return Ticket{}, Release{}, ErrDenied
+	}
+	env.WrappedKey = nil
+	return row.Ticket, Release{SealedKey: bytes.Clone(row.SealedKey), Log: env}, nil
+}

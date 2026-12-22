@@ -12,8 +12,8 @@
 | 3a. 节点证书验证 | Worker / Executor 分角色身份、不可复用节点 ID 与公钥绑定、状态复查 | 有效 CA 证书也不能冒用其他节点/角色；撤销或登记不可用时拒绝 | 完成（组件） |
 | 3b. 接入与授权 | 内外监听、WSS/JSON、OIDC、注册邀请/CSR、用户与 Agent 授权和撤销 | 并发兑换；用户/节点撤销拦截排队操作；有效 Executor 无法向 Agent 投递 | 完成（开发宿主） |
 | 4. Worker 与受控执行 | Worker Agent 循环、模型夹具、签名与宿主机执行；CLI/Web UI 接线 | Center 不能伪造或篡改任务；目标不符或重放拒绝；使用固定本地任务验收 | 完成（开发宿主）；产品对话、落盘会话、`zeroloop-worker redeem` 邀请兑换 |
-| 5. 密文、审批与预警 | 异步日志和任务内容保护、独立密钥审批、IP 策略、审计与告警 UI | 磁盘镜像没有可读历史；Center 无法代批；换公钥请求失败；预警误判不导致未认证外部人封禁合法节点 | 完成（密封内容、审批 UI、告警 UI）；生产 Key Service / Vault / 公网拓扑未做 |
-| 5b. Agent 所有者查看执行详情 | 在 Tool calls 按需查看真实指令、输入及捕获的输出；所有者不需要逐任务人工审批 | 准确校验用户、Workspace、Agent 和任务归属；其他用户及错误范围不可读取；受信端解密，不把明文写入 Center 历史；缺失或未完成的输出有明确提示 | 开发中 |
+| 5. 密文、审批与预警 | 异步日志和任务内容保护、独立密钥审批、IP 策略、审计与告警 UI | 磁盘镜像没有可读历史；Center 无法代批；换公钥请求失败；预警误判不导致未认证外部人封禁合法节点 | 开发环境已接入独立 Key Service、Viewer 审批和 Vault Transit；生产拓扑未部署 |
+| 5b. Agent 所有者查看执行详情 | 在 Tool calls 按需查看真实指令、输入及捕获的输出；所有者不需要逐任务人工审批 | 准确校验用户、Workspace、Agent 和任务归属；其他用户及错误范围不可读取；受信端解密，不把明文写入 Center 历史；缺失或未完成的输出有明确提示 | 开发环境已支持最终输出；脚本和运行中快照待接入 Viewer |
 
 
 每阶段使用隔离临时目录、端口与假身份；禁止接触生产、部署、重启或写入 `.zeroloop`。先针对变更跑契约、竞态/故障测试，再做全量回归；未验证的能力不得对外开放。安全验收以已失陷身份为测试前提，采用固定防御性断言，不创建自主入侵流程。
@@ -83,7 +83,7 @@
 - Jobs 只读 Web：`GET /v1/jobs`、`GET /v1/jobs/{id}`（owner 会话匹配）；SPA Jobs 页。Executor mTLS `GET /v1/workers/{id}/sign-pub` 取 Worker 签名公钥 PEM。Executor 可选 `-replay-file` 持久重放守卫。
 - Worker→Executor 任务路由竖切：受控工具 `run_registered_task` → Worker 签名信封 → Center `POST /v1/jobs` 策略检查后 `Submit`，信封写入 Store（非内存 stash）→ Executor `GET …/signed` 验签执行。工具回 `{job_id}`；结果只进 `Store.Job`。Executor 用 `-worker-trust` 中该 Worker 的配置密封 stdout，可用 `-seal-dir` 镜像密文；`-replay-file` 持久重放守卫。开发宿主闭环（范围 A）已接线：RBAC、Worker invite/sign-pub、Jobs SPA、会话落盘、IP 规则、in-process keysvc。生产 IdP、公网拓扑、多副本 HA、Vault 未做。
 - 密封内容引用入库：`centerstore.SealedObjects`（`PutSealed`/`GetSealed`）把 `centersecret.Envelope` 写入开发 JSON Store；Unix `put-sealed`/`get-sealed` 不进跨主机 NetworkHandler。Worker 提交时密封任务名，`content_ref` 为不透明 id，`ContentHash`/`Purpose`/`Permission` 绑定密文与该 id；Center 只存密文、不持 master、不 `Open`。Executor 通过 `-worker-trust` 为每个 Worker 配置密封材料，从 `GET /v1/jobs/{id}/sealed` 取内容并解封后执行；`PUT /v1/jobs/{id}/logs` 上传密封 stdout，`logs_ref` 指向 Store。可选 `-seal-dir` 仅本地镜像。验收：定向竞态与宿主夹具通过；重开 `store.json` 无明文任务名作 content_ref；错接收方 `ErrDenied`。
-- 审批 UI（开发宿主）：`centerkeysvc` 持久化到 Store 同目录 `keysvc.json`；`Pending`/`RetryRelease`；Web `GET /v1/admin/keysvc/pending`、`POST …/approve`、`POST …/retry`（admin 闸门）。Submit 要求对应密封日志对象存在；Approve 发放 Store 中密封信封的 `wrapped_key`（不 `Open` 明文）。Admin SPA 队列展示 ticket/job/node/recipient 指纹与 Approve；响应无明文日志。仍为进程内 stand-in，非独立 Key Service / Vault。
+- 旧版审批 UI（现已移除）：`centerkeysvc` 持久化到 Store 同目录 `keysvc.json`；`Pending`/`RetryRelease`；Web `GET /v1/admin/keysvc/pending`、`POST …/approve`、`POST …/retry`（admin 闸门）。Submit 要求对应密封日志对象存在；Approve 发放 Store 中密封信封的 `wrapped_key`（不 `Open` 明文）。Admin SPA 队列展示 ticket/job/node/recipient 指纹与 Approve；响应无明文日志。仍为进程内 stand-in，非独立 Key Service / Vault。
 - Worker 邀请兑换 CLI：`zeroloop-worker redeem -enroll-url -ca -invite-id -token -out-dir` 生成 TLS 密钥/CSR 与 Ed25519 签名密钥，`POST` Enrollment `WorkerRedemptionPath`，落盘 `certificate.pem`/`key.pem`/`sign-key.pem`；同邀请换钥拒绝。Admin 一次性签发仍可用。
 - 告警 UI：`internal/centeralert` 持久化 `alerts.json`；IP 中间件对 reject/suspend 记账，有规则时对 unknown 记 alert，绝不因 IP 自动撤销；`GET /v1/admin/alerts` + SPA `/app/alerts`。suspend 仅记录，派发围栏仍走显式撤销。
 

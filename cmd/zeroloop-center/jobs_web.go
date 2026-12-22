@@ -5,17 +5,22 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centerstoreunix"
 )
 
-func mountJobsWebAPI(m *http.ServeMux, web *centeroidc.Web, st *centerstoreunix.Client) {
+func mountJobsWebAPI(m *http.ServeMux, web *centeroidc.Web, st *centerstoreunix.Client, viewerOrigin string) {
 	m.HandleFunc("GET /v1/jobs", jobsListHandler(web, st))
 	m.HandleFunc("GET /v1/jobs/{id}", jobsGetHandler(web, st))
-	m.HandleFunc("GET /v1/workspaces/{ws}/agents/{agent}/jobs/{id}", ownerJobDetailsHandler(web, st.Job))
+	m.HandleFunc("GET /v1/workspaces/{ws}/agents/{agent}/jobs/{id}", ownerJobDetailsHandler(web, st.Job, viewerOrigin, func(ctx context.Context, ref string) bool {
+		envelope, err := st.GetSealed(ctx, ref)
+		return err == nil && centersecret.IsTransitWrap(envelope.WrappedKey)
+	}))
 }
 
 func jobsListHandler(web *centeroidc.Web, st *centerstoreunix.Client) http.HandlerFunc {
@@ -69,6 +74,7 @@ func jobsGetHandler(web *centeroidc.Web, st *centerstoreunix.Client) http.Handle
 // ownerJobDetails is the metadata slice of owner access. Content grants will
 // be issued separately; this response never carries sealed envelopes or keys.
 type ownerJobDetails struct {
+	ViewerURL  string               `json:"viewer_url,omitempty"`
 	State      centerstore.JobState `json:"state"`
 	ContentRef string               `json:"content_ref,omitempty"`
 	LogsRef    string               `json:"logs_ref,omitempty"`
@@ -77,18 +83,18 @@ type ownerJobDetails struct {
 
 type jobLookup func(context.Context, string) (centerstore.Job, error)
 
-func ownerJobDetailsHandler(web *centeroidc.Web, lookup jobLookup) http.HandlerFunc {
+func ownerJobDetailsHandler(web *centeroidc.Web, lookup jobLookup, viewerOrigin string, canView func(context.Context, string) bool) http.HandlerFunc {
 	return func(out http.ResponseWriter, r *http.Request) {
 		out.Header().Set("Cache-Control", "no-store")
 		owner, ok := chatRequireUser(web, out, r)
 		if !ok {
 			return
 		}
-		serveOwnerJobDetails(out, r, owner, lookup)
+		serveOwnerJobDetails(out, r, owner, lookup, viewerOrigin, canView)
 	}
 }
 
-func serveOwnerJobDetails(out http.ResponseWriter, r *http.Request, owner centerpolicy.Subject, lookup jobLookup) {
+func serveOwnerJobDetails(out http.ResponseWriter, r *http.Request, owner centerpolicy.Subject, lookup jobLookup, viewerOrigin string, canView func(context.Context, string) bool) {
 	scope := centerstore.JobScope{User: owner, WorkspaceID: r.PathValue("ws"), AgentID: r.PathValue("agent")}
 	id := r.PathValue("id")
 	if id == "" || scope.WorkspaceID == "" || scope.AgentID == "" {
@@ -106,6 +112,9 @@ func serveOwnerJobDetails(out http.ResponseWriter, r *http.Request, owner center
 		return
 	}
 	details := ownerJobDetails{State: job.State, ContentRef: job.Spec.ContentRef, LogsRef: job.Result.LogsRef}
+	if viewerOrigin != "" && details.LogsRef != "" && canView(r.Context(), details.LogsRef) {
+		details.ViewerURL = viewerOrigin + "/jobs/" + url.PathEscape(scope.WorkspaceID) + "/" + url.PathEscape(scope.AgentID) + "/" + url.PathEscape(job.Spec.ID)
+	}
 	if job.State == centerstore.Finished {
 		details.ExitCode = &job.Result.ExitCode
 	}

@@ -184,6 +184,7 @@ export type OwnerJobDetails = {
   content_ref?: string
   logs_ref?: string
   exit_code?: number
+  viewer_url?: string
 }
 
 export function getOwnerJobDetails(workspace: string, agent: string, job: string, signal?: AbortSignal): Promise<OwnerJobDetails> {
@@ -228,36 +229,6 @@ export function createWorker(id: string): Promise<WorkerCredentials> {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ id }),
-  })
-}
-
-export type KeysvcPending = {
-  ticket_id: string
-  job_id: string
-  node_id: string
-  actor: string
-  logs_ref?: string
-  recipient_fp: string
-  submitted_at: string
-}
-
-export type KeysvcRelease = {
-  ticket_id: string
-  wrapped_key: string
-  approved_by: string
-  approved_at: string
-  logs_ref?: string
-}
-
-export function listKeysvcPending(): Promise<KeysvcPending[]> {
-  return api('/v1/admin/keysvc/pending')
-}
-
-export function approveKeysvc(ticketId: string): Promise<KeysvcRelease> {
-  return api('/v1/admin/keysvc/approve', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ticket_id: ticketId }),
   })
 }
 

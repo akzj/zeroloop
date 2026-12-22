@@ -39,9 +39,18 @@ func runRedeem(ctx context.Context, args []string, log io.Writer) int {
 		}
 		return 2
 	}
-	if *enrollURL == "" || *caFile == "" || *inviteID == "" || *token == "" || *outDir == "" || flags.NArg() != 0 {
+	if *enrollURL == "" || *caFile == "" || *inviteID == "" || *outDir == "" || flags.NArg() != 0 {
 		flags.Usage()
 		return 2
+	}
+	if *token == "" {
+		raw, err := io.ReadAll(io.LimitReader(os.Stdin, 256))
+		*token = strings.TrimSpace(string(raw))
+		clear(raw)
+		if err != nil || *token == "" {
+			fmt.Fprintln(log, "invitation token required on stdin")
+			return 2
+		}
 	}
 	if err := redeemWorker(ctx, redeemOpts{
 		enrollURL: *enrollURL, caFile: *caFile, inviteID: *inviteID, token: *token, outDir: *outDir,
@@ -89,7 +98,7 @@ func redeemWorker(ctx context.Context, opts redeemOpts, log io.Writer) error {
 	}
 	tr := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots}}
 	defer tr.CloseIdleConnections()
-	client := &http.Client{Transport: tr, Timeout: 15 * time.Second}
+	client := &http.Client{Transport: tr, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	url := strings.TrimRight(opts.enrollURL, "/") + centerenroll.WorkerRedemptionPath
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
@@ -126,7 +135,7 @@ func redeemWorker(ctx context.Context, opts redeemOpts, log io.Writer) error {
 		return err
 	}
 	writes := []struct {
-		name string
+		name  string
 		block *pem.Block
 	}{
 		{"certificate.pem", &pem.Block{Type: "CERTIFICATE", Bytes: out.Certificate}},

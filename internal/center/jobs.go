@@ -72,9 +72,9 @@ func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedu
 		spec.Authorization.User = scope.User
 		spec.SourceEventID = r.Header.Get("X-Zeroloop-Source-Event")
 		if spec.ID == "" || spec.ExecutorID == "" || spec.ContentRef == "" ||
-			len(sealedEnv.Ciphertext) == 0 || len(sealedEnv.Nonce) == 0 || len(sealedEnv.WrappedKey) == 0 ||
+			!sealedEnv.Valid() ||
 			env.JobID != spec.ID || env.TargetID != spec.ExecutorID || env.WorkerID != principal.Node().ID ||
-			env.ContentHash != centertask.HashContent(sealedEnv.Ciphertext) ||
+			env.ContentHash != centertask.HashContent(sealedEnv.SignedBytes()) ||
 			env.Purpose != spec.ContentRef || env.Permission != spec.ContentRef ||
 			!((env.Version == centertask.VersionTaskV1 && operation == centerpolicy.OperationTask) || (env.Version == centertask.VersionShellV1 && operation == centerpolicy.OperationShell)) ||
 			len(env.Signature) == 0 ||

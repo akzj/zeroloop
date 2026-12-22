@@ -10,12 +10,16 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centertask"
+	"github.com/akzj/zeroloop/internal/edgeauth"
+	"github.com/akzj/zeroloop/internal/jsonfile"
 	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/remoteexec"
 	"github.com/akzj/zeroloop/pkg/engine"
@@ -31,10 +35,12 @@ type JobKeyService interface {
 // Task names are sealed before submit; content_ref is an opaque sealed-object id.
 type JobClient struct {
 	KeyService JobKeyService
+	Keys       *edgeauth.Directory
 	WorkerID   string
 	HTTP       *http.Client
 	BaseURL    string
 	SignKey    ed25519.PrivateKey
+	PendingDir string
 }
 
 func (c *JobClient) SubmitRegistered(ctx context.Context, ref engine.AgentRef, executorID, task, sourceID, jobID string) (string, error) {
@@ -48,7 +54,7 @@ func (c *JobClient) submit(ctx context.Context, ref engine.AgentRef, executorID,
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if !idPattern.MatchString(string(ref.WorkspaceID)) || !idPattern.MatchString(string(ref.AgentID)) ||
-		!idPattern.MatchString(executorID) || (operation == centerpolicy.OperationTask && !idPattern.MatchString(input)) {
+		!idPattern.MatchString(jobID) || !idPattern.MatchString(executorID) || (operation == centerpolicy.OperationTask && !idPattern.MatchString(input)) {
 		return "", errors.New("invalid task request")
 	}
 	if operation == centerpolicy.OperationShell {
@@ -56,19 +62,15 @@ func (c *JobClient) submit(ctx context.Context, ref engine.AgentRef, executorID,
 			return "", err
 		}
 	}
-	contentRef, err := newJobID()
-	if err != nil {
-		return "", err
-	}
-	sealed, err := c.KeyService.SealInput(ctx, keyservice.Job{
-		ID: jobID, Workspace: string(ref.WorkspaceID), Agent: string(ref.AgentID), Executor: executorID,
-	}, contentRef, []byte(input))
+	job := keyservice.Job{ID: jobID, Workspace: string(ref.WorkspaceID), Agent: string(ref.AgentID), Executor: executorID}
+	pending, err := c.prepareInput(ctx, job, []byte(input))
+	contentRef, sealed := pending.Ref, pending.Envelope
 	if err != nil {
 		return "", err
 	}
 	payload := centertask.Payload{
 		WorkerID: c.WorkerID, Purpose: contentRef, Version: version,
-		ContentHash: centertask.HashContent(sealed.Ciphertext),
+		ContentHash: centertask.HashContent(sealed.SignedBytes()),
 		Permission:  contentRef, TargetID: executorID, JobID: jobID,
 		ExpiresAt: time.Now().Add(2 * time.Minute).UTC().Truncate(time.Second),
 	}
@@ -112,6 +114,7 @@ func (c *JobClient) submit(ctx context.Context, ref engine.AgentRef, executorID,
 	if json.Unmarshal(raw, &out) != nil || out.ID == "" {
 		return "", errors.New("invalid job submit response")
 	}
+	c.clearPendingInput(jobID)
 	return out.ID, nil
 }
 
@@ -147,4 +150,71 @@ func (t taskTools) result(ctx context.Context, ref engine.AgentRef, d engine.Del
 	}
 	_, err = t.post(ctx, ref, engine.Event{ID: d.ID + ":result", Kind: engine.ToolResult, CallID: d.Message.CallID, Payload: payload})
 	return err
+}
+
+type pendingInput struct {
+	Job      keyservice.Job
+	Ref      string
+	Envelope centersecret.Envelope
+}
+
+func (c *JobClient) prepareInput(ctx context.Context, job keyservice.Job, input []byte) (pendingInput, error) {
+	ref, err := newJobID()
+	if err != nil {
+		return pendingInput{}, err
+	}
+	if c.Keys == nil {
+		env, err := c.KeyService.SealInput(ctx, job, ref, input)
+		return pendingInput{job, ref, env}, err
+	}
+	registry, ok := c.KeyService.(interface {
+		Register(context.Context, keyservice.Job) error
+	})
+	if !ok || c.PendingDir == "" {
+		return pendingInput{}, errors.New("job registry and pending input directory required")
+	}
+	path := filepath.Join(c.PendingDir, job.ID+".json")
+	if err := os.MkdirAll(c.PendingDir, 0700); err != nil {
+		return pendingInput{}, err
+	}
+	target, err := c.Keys.Key(ctx, job.Executor, edgeauth.ExecutorInput)
+	if err != nil {
+		return pendingInput{}, err
+	}
+	service, err := c.Keys.Key(ctx, edgeauth.OutputSubject, edgeauth.Output)
+	if err != nil {
+		return pendingInput{}, err
+	}
+	var pending pendingInput
+	err = jsonfile.Read(path, &pending)
+	if errors.Is(err, os.ErrNotExist) {
+		env, err := centersecret.SealEdge(centersecret.Scope{JobID: job.ID, Purpose: centersecret.Input, Ref: ref}, input, target, service)
+		if err != nil {
+			return pendingInput{}, err
+		}
+		pending = pendingInput{job, ref, env}
+		if err := jsonfile.Write(path, pending); err != nil {
+			return pendingInput{}, err
+		}
+	} else if err != nil {
+		return pendingInput{}, err
+	} else if pending.Job != job || pending.Envelope.Version != centersecret.EdgeVersion || !pending.Envelope.Valid() || len(pending.Envelope.Recipients) != 2 {
+		return pendingInput{}, errors.New("pending input does not match job")
+	} else if pending.Envelope.Recipients[0].KeyID != centersecret.KeyID(target.Bytes()) ||
+		pending.Envelope.Recipients[1].KeyID != centersecret.KeyID(service.Bytes()) {
+		return pendingInput{}, errors.New("pending input uses superseded recipient keys; resubmit as a new job")
+	}
+	digest := centertask.HashContent(pending.Envelope.SignedBytes())
+	job.ContentRef = pending.Ref
+	job.ContentHash = hex.EncodeToString(digest[:])
+	if err := registry.Register(ctx, job); err != nil {
+		return pendingInput{}, err
+	}
+	return pending, nil
+}
+
+func (c *JobClient) clearPendingInput(jobID string) {
+	if c.PendingDir != "" && idPattern.MatchString(jobID) {
+		_ = os.Remove(filepath.Join(c.PendingDir, jobID+".json"))
+	}
 }

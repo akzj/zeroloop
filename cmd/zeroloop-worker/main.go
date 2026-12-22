@@ -22,6 +22,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerworker"
+	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/servicehttp"
 	"github.com/akzj/zeroloop/internal/workeragent"
@@ -49,6 +50,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	caFile := flags.String("ca", "", "Center server CA PEM")
 	config := flags.String("config", "", "model configuration (Codex TOML or Worker JSON)")
 	signKeyFile := flags.String("sign-key", "", "optional Ed25519 private key PEM for run_registered_task")
+	bindingRoot := flags.String("binding-root", "", "trusted HPKE binding signer public key PEM")
 	keySocket := flags.String("key-service-socket", "", "Key Service Unix socket for tasks and outputs")
 	stateDir := flags.String("state-dir", "", "required durable Agent directory")
 	maxActive := flags.Int("max-active", 32, "maximum Agent runs in flight")
@@ -118,8 +120,15 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 			return 2
 		}
 		defer keyClient.Close()
+		root, err := edgeauth.LoadPublic(*bindingRoot)
+		if err != nil {
+			fmt.Fprintln(log, "job submission requires a trusted binding root:", err)
+			return 1
+		}
 		cfg.Jobs = &workeragent.JobClient{
 			WorkerID: workerID, HTTP: httpClient, BaseURL: httpOrigin, SignKey: signKey, KeyService: keyClient,
+			Keys:       &edgeauth.Directory{HTTP: httpClient, Origin: httpOrigin, Root: root},
+			PendingDir: filepath.Join(*stateDir, "pending-jobs"),
 		}
 	}
 

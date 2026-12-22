@@ -18,7 +18,6 @@ import (
 
 	"github.com/akzj/zeroloop/internal/center/ui"
 	"github.com/akzj/zeroloop/internal/centeralert"
-	"github.com/akzj/zeroloop/internal/centerenroll"
 	"github.com/akzj/zeroloop/internal/centerexecutor"
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centernotifyunix"
@@ -29,6 +28,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centerstoreunix"
 	"github.com/akzj/zeroloop/internal/centerworker"
+	"github.com/akzj/zeroloop/internal/edgeauth"
 )
 
 type listenerConfig struct {
@@ -37,23 +37,24 @@ type listenerConfig struct {
 	Key         string `json:"key"`
 }
 type config struct {
-	CenterID        string         `json:"center_id"`
-	StoreSocket     string         `json:"store_socket"`
-	NotifySocket    string         `json:"notify_socket"`
-	Web             listenerConfig `json:"web"`
-	Executor        listenerConfig `json:"executor"`
-	Enrollment      listenerConfig `json:"enrollment"`
-	Worker          listenerConfig `json:"worker"`
-	ExecutorCA      string         `json:"executor_ca"`
-	ExecutorDomain  string         `json:"executor_domain"`
-	EnrollmentCA    string         `json:"enrollment_ca"`
-	EnrollmentCAKey string         `json:"enrollment_ca_key"`
-	ViewerOrigin    string         `json:"viewer_origin,omitempty"`
-	WebOrigin       string         `json:"web_origin"`
-	OIDCIssuer      string         `json:"oidc_issuer"`
-	OIDCClientID    string         `json:"oidc_client_id"`
-	OIDCSecretEnv   string         `json:"oidc_client_secret_env"`
-	Admins          []struct {
+	CenterID           string         `json:"center_id"`
+	StoreSocket        string         `json:"store_socket"`
+	NotifySocket       string         `json:"notify_socket"`
+	Web                listenerConfig `json:"web"`
+	Executor           listenerConfig `json:"executor"`
+	Enrollment         listenerConfig `json:"enrollment"`
+	Worker             listenerConfig `json:"worker"`
+	ExecutorCA         string         `json:"executor_ca"`
+	ExecutorDomain     string         `json:"executor_domain"`
+	EnrollmentSocket   string         `json:"enrollment_socket"`
+	EnrollmentUpstream string         `json:"enrollment_upstream"`
+	EnrollmentAdmin    string         `json:"enrollment_admin_origin"`
+	ViewerOrigin       string         `json:"viewer_origin,omitempty"`
+	WebOrigin          string         `json:"web_origin"`
+	OIDCIssuer         string         `json:"oidc_issuer"`
+	OIDCClientID       string         `json:"oidc_client_id"`
+	OIDCSecretEnv      string         `json:"oidc_client_secret_env"`
+	Admins             []struct {
 		Issuer string `json:"issuer"`
 		ID     string `json:"id"`
 	} `json:"admins"`
@@ -109,7 +110,7 @@ func validate(c config) error {
 		{c.Worker, false},
 	} {
 		endpoint, err := netip.ParseAddrPort(listener.Address)
-		if err != nil || endpoint.Port() == 0 || listener.Certificate == "" || listener.Key == "" {
+		if err != nil || endpoint.Port() == 0 || (listener.Address != c.Enrollment.Address && (listener.Certificate == "" || listener.Key == "")) {
 			return errors.New("dev Center requires four explicit numeric TLS endpoints with certificates")
 		}
 		addr := endpoint.Addr().Unmap()
@@ -133,8 +134,23 @@ func validate(c config) error {
 	}
 	u, err := url.Parse(c.WebOrigin)
 	if err != nil || u.Host != c.Web.Address || c.StoreSocket == "" || c.CenterID == "" ||
-		c.ExecutorCA == "" || c.EnrollmentCA == "" || c.EnrollmentCAKey == "" || c.OIDCSecretEnv == "" || c.ExecutorDomain == "" {
+		c.ExecutorCA == "" || !filepath.IsAbs(c.EnrollmentSocket) || c.OIDCSecretEnv == "" || c.ExecutorDomain == "" {
 		return errors.New("incomplete or overlapping Center configuration")
+	}
+	admin, err := url.Parse(c.EnrollmentAdmin)
+	if err != nil || admin.Scheme != "https" || admin.Hostname() == "" || admin.User != nil || admin.Path != "" ||
+		admin.RawQuery != "" || admin.Fragment != "" ||
+		strings.EqualFold(strings.TrimSuffix(admin.Hostname(), "."), strings.TrimSuffix(u.Hostname(), ".")) {
+		return errors.New("independent HTTPS enrollment admin hostname required")
+	}
+	if c.ViewerOrigin != "" {
+		viewer, _ := url.Parse(c.ViewerOrigin)
+		if strings.EqualFold(strings.TrimSuffix(admin.Hostname(), "."), strings.TrimSuffix(viewer.Hostname(), ".")) {
+			return errors.New("enrollment admin and Viewer require separate hostnames")
+		}
+	}
+	if host, port, err := net.SplitHostPort(c.EnrollmentUpstream); err != nil || host == "" || port == "" || c.EnrollmentUpstream == c.Enrollment.Address {
+		return errors.New("invalid enrollment TCP upstream")
 	}
 	return nil
 }
@@ -155,10 +171,6 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	if err != nil {
 		return err
 	}
-	enrollCert, err := tls.LoadX509KeyPair(c.Enrollment.Certificate, c.Enrollment.Key)
-	if err != nil {
-		return err
-	}
 	workerCert, err := tls.LoadX509KeyPair(c.Worker.Certificate, c.Worker.Key)
 	if err != nil {
 		return err
@@ -171,10 +183,8 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	if !roots.AppendCertsFromPEM(pem) {
 		return errors.New("no Executor CA certificates")
 	}
-	localCA, enrollRoots, err := centerenroll.LoadLocalCA(c.EnrollmentCA, c.EnrollmentCAKey, c.ExecutorDomain)
-	if err != nil {
-		return err
-	}
+	issuer := edgeauth.NewInternalClient(c.EnrollmentSocket)
+	defer issuer.HTTP.CloseIdleConnections()
 	st := centerstoreunix.NewClient(c.StoreSocket)
 	defer st.CloseIdleConnections()
 	if _, err := st.Expire(ctx); err != nil {
@@ -190,11 +200,11 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	if err != nil {
 		return err
 	}
-	identity, err := centeridentity.New(st, centeridentity.Executor, c.ExecutorDomain)
+	identity, err := centeridentity.New(issuer, centeridentity.Executor, c.ExecutorDomain)
 	if err != nil {
 		return err
 	}
-	workerIdentity, err := centeridentity.New(st, centeridentity.Worker, c.ExecutorDomain)
+	workerIdentity, err := centeridentity.New(issuer, centeridentity.Worker, c.ExecutorDomain)
 	if err != nil {
 		return err
 	}
@@ -226,12 +236,8 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	executorRoutes.Handle("POST /v1/jobs/{id}/{action}", executorTools)
 	mountExecutorSignPub(executorRoutes, identity, st)
 	executorRoutes.Handle("/", executor)
-	enrollment := centerenroll.Issuer{
-		Enrollment:  centerenroll.Service{Store: st},
-		Signer:      localCA,
-		Roots:       enrollRoots,
-		TrustDomain: c.ExecutorDomain,
-	}
+	mountEdge(workerRoutes, workerIdentity, issuer, false)
+	mountEdge(executorRoutes, identity, issuer, true)
 	stateDir := filepath.Dir(c.StoreSocket)
 	alerts, err := centeralert.Open(filepath.Join(stateDir, "alerts.json"))
 	if err != nil {
@@ -250,10 +256,10 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 		_ = json.NewEncoder(out).Encode(sub)
 	})
 	admin := func(h http.Handler) http.Handler { return requireAdmin(web, c.isAdmin, h) }
-	webRoutes.Handle("POST /v1/admin/executor/invites", admin(adminInviteHandler(web, enrollment.Enrollment)))
+	webRoutes.Handle("GET /v1/admin/enrollment", admin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, c.EnrollmentAdmin, http.StatusSeeOther)
+	})))
 	webRoutes.Handle("POST /v1/admin/policy", admin(adminPolicyHandler(web, st)))
-	webRoutes.Handle("POST /v1/admin/workers", admin(adminCreateWorkerHandler(web, st, localCA)))
-	webRoutes.Handle("POST /v1/admin/worker/invites", admin(adminWorkerInviteHandler(web, enrollment.Enrollment)))
 	webRoutes.Handle("GET /v1/admin/alerts", admin(adminAlertsHandler(web, alerts)))
 	mountJobsWebAPI(webRoutes, web, st, c.ViewerOrigin)
 	mountChatAPI(webRoutes, web, st)
@@ -269,15 +275,13 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	webRoutes.Handle("/", spa)
 	webTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{webCert}}
 	nodeTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{nodeCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, SessionTicketsDisabled: true}
-	enrollTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{enrollCert}}
 	workerTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{workerCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, SessionTicketsDisabled: true}
 	ipGate := ipPolicyMiddleware(centerpolicy.IPPolicy{Rules: c.IPRules}, alerts)
 	return serve(ctx, []endpoint{
 		{c.Web.Address, webTLS, webRoutes},
 		{c.Executor.Address, nodeTLS, ipGate(executorRoutes)},
-		{c.Enrollment.Address, enrollTLS, enrollment.RedemptionHandler()},
 		{c.Worker.Address, workerTLS, ipGate(workerRoutes)},
-	}, scheduler)
+	}, scheduler, c.Enrollment.Address, c.EnrollmentUpstream)
 }
 
 type endpoint struct {
@@ -286,12 +290,18 @@ type endpoint struct {
 	h    http.Handler
 }
 
-func serve(parent context.Context, ends []endpoint, s centerschedule.Scheduler) error {
+func serve(parent context.Context, ends []endpoint, s centerschedule.Scheduler, enrollAddress, enrollUpstream string) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	netCfg := net.ListenConfig{}
 	servers := make([]*http.Server, 0, len(ends))
-	done := make(chan error, len(ends)+1)
+	done := make(chan error, len(ends)+2)
+	relay, err := netCfg.Listen(ctx, "tcp", enrollAddress)
+	if err != nil {
+		return err
+	}
+	defer relay.Close()
+	go func() { done <- relayEnrollment(ctx, relay, enrollUpstream) }()
 	for _, e := range ends {
 		ln, err := netCfg.Listen(ctx, "tcp", e.addr)
 		if err != nil {
@@ -324,12 +334,6 @@ func serve(parent context.Context, ends []endpoint, s centerschedule.Scheduler) 
 		}
 		return err
 	}
-}
-
-type inviteBody struct {
-	ExecutorID string `json:"executor_id"`
-	Name       string `json:"name"`
-	ExpiresIn  int    `json:"expires_in_seconds"`
 }
 
 func requireAdmin(web *centeroidc.Web, isAdmin func(centerpolicy.Subject) bool, next http.Handler) http.Handler {
@@ -375,44 +379,6 @@ func ipPolicyMiddleware(policy centerpolicy.IPPolicy, alerts *centeralert.Log) f
 			next.ServeHTTP(out, r)
 		})
 	}
-}
-
-func adminInviteHandler(web *centeroidc.Web, svc centerenroll.Service) http.Handler {
-	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
-		out.Header().Set("Cache-Control", "no-store")
-		out.Header().Set("X-Content-Type-Options", "nosniff")
-		sub, err := web.User(r)
-		if err != nil {
-			http.Error(out, "login required", http.StatusUnauthorized)
-			return
-		}
-		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
-			http.Error(out, "HTTPS and a query-free URL required", http.StatusBadRequest)
-			return
-		}
-		dec := json.NewDecoder(io.LimitReader(r.Body, 2048))
-		dec.DisallowUnknownFields()
-		var body inviteBody
-		if dec.Decode(&body) != nil || body.ExecutorID == "" || body.Name == "" || body.ExpiresIn < 1 || body.ExpiresIn > 900 {
-			http.Error(out, "invalid invitation", http.StatusBadRequest)
-			return
-		}
-		creds, err := svc.Create(r.Context(), sub.ID, centerstore.InvitationSpec{
-			ExecutorID: body.ExecutorID,
-			Name:       body.Name,
-			ExpiresAt:  time.Now().Add(time.Duration(body.ExpiresIn) * time.Second),
-		})
-		if err != nil {
-			if errors.Is(err, centerstore.ErrConflict) || errors.Is(err, centerstore.ErrInvalid) {
-				http.Error(out, "invitation denied", http.StatusConflict)
-				return
-			}
-			http.Error(out, "invitation unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		out.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(out).Encode(creds)
-	})
 }
 
 type policyBody struct {

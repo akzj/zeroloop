@@ -266,6 +266,7 @@ func (t taskTools) submitJob(ctx context.Context, d engine.Delivery, q toolReque
 	if t.control != nil {
 		err := check()
 		if err == nil {
+			t.jobs.clearPendingInput(q.JobID)
 			return result, nil
 		}
 		if !errors.Is(err, toolHTTPError(http.StatusNotFound)) {
@@ -277,6 +278,7 @@ func (t taskTools) submitJob(ctx context.Context, d engine.Delivery, q toolReque
 		if t.control == nil || check() != nil {
 			return nil, err
 		}
+		t.jobs.clearPendingInput(q.JobID)
 	}
 	return result, nil
 }
@@ -308,7 +310,7 @@ func (t taskTools) readJob(ctx context.Context, source string, q toolRequest, of
 		if err != nil {
 			return nil, err
 		}
-		if read.Job.OutputBytes > 0 && len(plain) != read.Job.OutputBytes {
+		if !finished && read.Job.OutputBytes > 0 && len(plain) != read.Job.OutputBytes {
 			return nil, errors.New("invalid output length")
 		}
 		if (!waitForFinish && len(plain) > offset) || finished || read.Job.State == centerprotocol.ResultUnknown || !time.Now().Before(deadline) {

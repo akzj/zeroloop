@@ -19,7 +19,7 @@ func mountJobsWebAPI(m *http.ServeMux, web *centeroidc.Web, st *centerstoreunix.
 	m.HandleFunc("GET /v1/jobs/{id}", jobsGetHandler(web, st))
 	m.HandleFunc("GET /v1/workspaces/{ws}/agents/{agent}/jobs/{id}", ownerJobDetailsHandler(web, st.Job, viewerOrigin, func(ctx context.Context, ref string) bool {
 		envelope, err := st.GetSealed(ctx, ref)
-		return err == nil && centersecret.IsTransitWrap(envelope.WrappedKey)
+		return err == nil && (envelope.Version == centersecret.EdgeVersion || centersecret.IsTransitWrap(envelope.WrappedKey))
 	}))
 }
 

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,14 +19,13 @@ import (
 	"github.com/akzj/zeroloop/internal/centerexecutor"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/jobprocess"
-	"github.com/akzj/zeroloop/internal/keyservice"
 )
 
 type jobControl struct {
 	client *http.Client
 	origin string
 	offer  centerexecutor.Offer
-	keys   *keyservice.Client
+	key    *ecdh.PublicKey
 }
 
 func (c jobControl) call(ctx context.Context, action string, size int, env centersecret.Envelope, result any) error {
@@ -60,7 +60,7 @@ func (c jobControl) cancelled(ctx context.Context) (bool, error) {
 }
 
 func (c jobControl) publish(ctx context.Context, out string) error {
-	env, err := c.keys.SealSnapshot(ctx, c.offer.JobID, []byte(out))
+	env, err := centersecret.SealEdge(centersecret.Scope{JobID: c.offer.JobID, Purpose: centersecret.Snapshot}, []byte(out), c.key)
 	if err != nil {
 		return err
 	}
@@ -109,6 +109,7 @@ func trackJob(ctx context.Context, control jobControl, run func(context.Context,
 	ticker := time.NewTicker(350 * time.Millisecond)
 	defer ticker.Stop()
 	published := 0
+	var lastSnapshot time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -129,13 +130,11 @@ func trackJob(ctx context.Context, control jobControl, run func(context.Context,
 				return result, nil
 			}
 			snapshot := output.snapshot()
-			if len(snapshot) > published {
-				if err := control.publish(ctx, snapshot); err != nil {
-					cancel()
-					<-done
-					return executionResult{}, err
+			if len(snapshot) > published && time.Since(lastSnapshot) >= time.Second {
+				lastSnapshot = time.Now()
+				if err := control.publish(ctx, snapshot); err == nil {
+					published = len(snapshot)
 				}
-				published = len(snapshot)
 			}
 		}
 	}

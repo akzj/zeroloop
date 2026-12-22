@@ -56,7 +56,12 @@ func TestExecutorWSSAdmitsOnlyRepliesAndDisconnectsAfterRevocation(t *testing.T)
 		t.Fatal(err)
 	}
 	scheduler := centerschedule.Scheduler{CenterID: "center-a", Store: s}
-	server := httptest.NewUnstartedServer(Handler{Identity: a, Scheduler: scheduler, ReconcileInterval: 10 * time.Millisecond})
+	handler := Handler{Identity: a, Scheduler: scheduler, ReconcileInterval: 10 * time.Millisecond}
+	stopped := make(chan struct{}, 2)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() { stopped <- struct{}{} }()
+		handler.ServeHTTP(w, r)
+	}))
 	server.Config.ErrorLog = log.New(io.Discard, "", 0)
 	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots}
 	server.StartTLS()
@@ -121,6 +126,13 @@ func TestExecutorWSSAdmitsOnlyRepliesAndDisconnectsAfterRevocation(t *testing.T)
 	}
 	if _, _, err := aConn.Read(ctx); err == nil || ctx.Err() != nil {
 		t.Fatalf("revoked connection did not close: %v", err)
+	}
+	for range 2 {
+		select {
+		case <-stopped:
+		case <-ctx.Done():
+			t.Fatal("Executor handler did not finish")
+		}
 	}
 }
 

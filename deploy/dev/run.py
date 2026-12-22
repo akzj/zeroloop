@@ -1,20 +1,22 @@
-"""Run the Go services in the local development container."""
+"""Run one trust domain of the local development deployment."""
 
 import asyncio
 import json
 import os
 import signal
+import sys
 from pathlib import Path
 
 STACK = Path("/stack")
 RUNTIME = Path("/runtime")
 BIN = Path("/zeroloop-bin")
-CA = str(STACK / "web-ca.pem")
+CA = STACK / "web-ca.pem"
 KEY_SOCKET = RUNTIME / "keys/service.sock"
+ENROLL_SOCKET = RUNTIME / "enrollment-gateway/service.sock"
 
 
-async def relay(reader, writer, port):
-    async def pipe(source, target):
+async def relay(reader, writer, host, port):
+    async def copy(source, target):
         while data := await source.read(65536):
             target.write(data)
             await target.drain()
@@ -22,9 +24,9 @@ async def relay(reader, writer, port):
             target.write_eof()
 
     try:
-        upstream, downstream = await asyncio.open_connection("127.0.0.1", port)
+        upstream, downstream = await asyncio.open_connection(host, port)
         try:
-            await asyncio.gather(pipe(reader, downstream), pipe(upstream, writer))
+            await asyncio.gather(copy(reader, downstream), copy(upstream, writer))
         finally:
             downstream.close()
     except (ConnectionError, OSError):
@@ -33,14 +35,19 @@ async def relay(reader, writer, port):
         writer.close()
 
 
-async def supervise(name, args, secret_names=(), *, role=None, requires=()):
+async def listen(bind, port, host, upstream):
+    return await asyncio.start_server(lambda r, w: relay(r, w, host, upstream), bind, port)
+
+
+async def supervise(name, args, secrets=(), *, role=None, requires=()):
     while True:
         if all(path.exists() for path in requires):
-            secrets = json.loads((STACK / "secrets.json").read_text())
-            env = dict(os.environ, SSL_CERT_FILE=CA)
-            env.update({key: secrets[key] for key in secret_names if key})
-            if role:
-                env["ZEROLOOP_KEY_SERVICE_TOKEN"] = secrets[f"KEY_SERVICE_{role.upper()}"]
+            env = dict(os.environ, SSL_CERT_FILE=str(CA))
+            if secrets or role:
+                credentials = json.loads((STACK / "secrets.json").read_text())
+                env.update({key: credentials[key] for key in secrets if key})
+                if role:
+                    env["ZEROLOOP_KEY_SERVICE_TOKEN"] = credentials[f"KEY_SERVICE_{role.upper()}"]
             if name == "key-service":
                 env["ZEROLOOP_VAULT_TOKEN"] = (STACK / "vault-service-token").read_text().strip()
             with (RUNTIME / "logs" / f"{name}.log").open("ab", buffering=0) as log:
@@ -57,48 +64,69 @@ async def supervise(name, args, secret_names=(), *, role=None, requires=()):
         await asyncio.sleep(1)
 
 
-async def main():
-    os.umask(0o077)
-    for name in ("logs", "store", "notify", "keys", "workers", "executor", "tasks"):
-        (RUNTIME / name).mkdir(exist_ok=True, mode=0o700)
-    store_socket = RUNTIME / "store/store.sock"
-    for socket in (store_socket, RUNTIME / "notify/notify.sock", KEY_SOCKET):
-        socket.unlink(missing_ok=True)
-    cfg = json.loads((STACK / "center.json").read_text())
-    deployment = json.loads((STACK / "deployment.json").read_text())
-    worker = STACK / "worker"
-    executor = STACK / "executor"
-    servers = []
-    for internal_port, relay_port in zip(deployment["browser_ports"], (28443, 28447, 28448), strict=True):
-        servers.append(await asyncio.start_server(
-            lambda r, w, p=internal_port: relay(r, w, p), "0.0.0.0", relay_port
-        ))
+def private_dirs(*names):
+    for name in names:
+        path = RUNTIME / name
+        path.mkdir(exist_ok=True, mode=0o700)
+        path.chmod(0o700)
 
-    services = [
-        supervise("store", ["-dir", "/runtime/store"]),
-        supervise("notify", ["-dir", "/runtime/notify"]),
-        supervise("center", ["-config", STACK / "center.json"], ("CENTER_OIDC_SECRET",),
-                  requires=(store_socket, RUNTIME / "notify/notify.sock")),
-        supervise("key-service", ["-config", STACK / "key-service.json"],
-                  ("KEY_SERVICE_VIEWER", "KEY_SERVICE_WORKER", "KEY_SERVICE_EXECUTOR"),
-                  requires=(STACK / "vault-service-token", store_socket)),
-        supervise("viewer", ["-listen", deployment["viewer_listen"], "-origin", cfg["viewer_origin"],
-                             "-tls-cert", STACK / "web.pem", "-tls-key", STACK / "web-key.pem",
-                             "-oidc-issuer", cfg["oidc_issuer"], "-oidc-client-id", "zeroloop-viewer-dev",
-                             "-embed-origin", cfg["web_origin"], "-key-service-socket", KEY_SOCKET],
-                  ("ZEROLOOP_VIEWER_OIDC_SECRET",), role="viewer", requires=(KEY_SOCKET,)),
-        supervise("worker", ["-url", f"https://{cfg['worker']['address']}", "-cert", worker / "certificate.pem",
-                             "-key", worker / "key.pem", "-ca", CA, "-sign-key", worker / "sign-key.pem",
-                             "-key-service-socket", KEY_SOCKET, "-state-dir", "/runtime/workers",
-                             "-config", STACK / "model.toml"],
-                  (deployment["model_key_env"],), role="worker",
-                  requires=(worker / "certificate.pem", KEY_SOCKET)),
-        supervise("executor", ["-url", f"https://{cfg['executor']['address']}", "-cert", executor / "certificate.pem",
-                               "-key", executor / "key.pem", "-ca", CA, "-worker-trust", worker / "trust.json",
-                               "-key-service-socket", KEY_SOCKET, "-config", STACK / "tasks.json",
-                               "-shell-dir", "/runtime/tasks", "-replay-file", "/runtime/executor/replay.json"],
-                  role="executor", requires=(executor / "certificate.pem", worker / "trust.json", KEY_SOCKET)),
-    ]
+
+async def main(role):
+    os.umask(0o077)
+    private_dirs("logs")
+    servers = []
+    if role == "center":
+        cfg = json.loads((STACK / "center.json").read_text())
+        base = int(cfg["web"]["address"].split(":")[1])
+        for offset in range(4):
+            servers.append(await listen("0.0.0.0", 28443 + offset, "127.0.0.1", base + offset))
+        servers.append(await listen("127.0.0.1", base + 4, "app", 28447))
+        services = [supervise("center", ["-config", STACK / "center.json"], ("CENTER_OIDC_SECRET",),
+                              requires=(RUNTIME / "store/store.sock", RUNTIME / "notify/notify.sock", ENROLL_SOCKET))]
+    elif role == "executor":
+        private_dirs("executor", "tasks", "outbox")
+        executor = RUNTIME / "executor"
+        services = [supervise("executor", ["-url", "https://center:28444", "-cert", executor / "certificate.pem",
+                     "-key", executor / "key.pem", "-ca", CA, "-worker-trust", STACK / "trust.json",
+                     "-binding-root", STACK / "binding-public.pem", "-hpke-key", executor / "current.key",
+                     "-config", STACK / "tasks.json", "-shell-dir", "/runtime/tasks", "-outbox", "/runtime/outbox"],
+                     requires=(executor / "certificate.pem", STACK / "trust.json"))]
+    else:
+        private_dirs("store", "notify", "keys", "workers", "enrollment-gateway", "enrollment")
+        cfg = json.loads((STACK / "center.json").read_text())
+        deployment = json.loads((STACK / "deployment.json").read_text())
+        base = deployment["browser_ports"][0]
+        worker = STACK / "worker"
+        store_socket = RUNTIME / "store/store.sock"
+        for socket in (store_socket, RUNTIME / "notify/notify.sock", KEY_SOCKET, ENROLL_SOCKET):
+            socket.unlink(missing_ok=True)
+        for offset in (4, 5):
+            servers.append(await listen("0.0.0.0", 28443 + offset, "127.0.0.1", base + offset))
+        servers.append(await listen("0.0.0.0", 28449, "127.0.0.1", base + 6))
+        servers.append(await listen("127.0.0.1", base + 3, "center", 28446))
+        if deployment["fixture_model"]:
+            from fixture_model import start_fixture
+            start_fixture()
+        services = [
+            supervise("store", ["-dir", "/runtime/store"]),
+            supervise("notify", ["-dir", "/runtime/notify"]),
+            supervise("enrollment", ["-config", STACK / "enrollment.json"],
+                      ("ENROLLMENT_OIDC_SECRET", "KEY_SERVICE_AUTHORITY"), requires=(store_socket,)),
+            supervise("key-service", ["-config", STACK / "key-service.json"],
+                      ("KEY_SERVICE_VIEWER", "KEY_SERVICE_WORKER", "KEY_SERVICE_AUTHORITY"),
+                      requires=(STACK / "vault-service-token", store_socket, ENROLL_SOCKET)),
+            supervise("viewer", ["-listen", deployment["viewer_listen"], "-origin", cfg["viewer_origin"],
+                                 "-tls-cert", STACK / "web.pem", "-tls-key", STACK / "web-key.pem",
+                                 "-oidc-issuer", cfg["oidc_issuer"], "-oidc-client-id", "zeroloop-viewer-dev",
+                                 "-embed-origin", cfg["web_origin"], "-key-service-socket", KEY_SOCKET],
+                      ("ZEROLOOP_VIEWER_OIDC_SECRET",), role="viewer", requires=(KEY_SOCKET,)),
+            supervise("worker", ["-url", f"https://{cfg['worker']['address']}", "-cert", worker / "certificate.pem",
+                                 "-key", worker / "key.pem", "-ca", CA, "-sign-key", worker / "sign-key.pem",
+                                 "-key-service-socket", KEY_SOCKET, "-binding-root", STACK / "binding-public.pem",
+                                 "-state-dir", "/runtime/workers", "-config", STACK / "model.toml"],
+                      (deployment["model_key_env"],), role="worker",
+                      requires=(worker / "certificate.pem", KEY_SOCKET)),
+        ]
 
     tasks = asyncio.gather(*services)
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, tasks.cancel)
@@ -113,4 +141,4 @@ async def main():
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(main(sys.argv[1]))

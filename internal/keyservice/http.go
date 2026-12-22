@@ -18,9 +18,10 @@ import (
 type Identity struct{ Role, Node string }
 
 const (
-	Worker   = "worker"
-	Executor = "executor"
-	Viewer   = "viewer"
+	Worker    = "worker"
+	Executor  = "executor"
+	Viewer    = "viewer"
+	Authority = "authority"
 )
 
 type Caller struct {
@@ -29,6 +30,7 @@ type Caller struct {
 }
 
 type apiRequest struct {
+	Node       string
 	User       centerpolicy.Subject
 	Job        Job
 	ContentRef string
@@ -54,9 +56,9 @@ func (s *Service) Routes(callers []Caller) (http.Handler, error) {
 		if len(c.Token) < 32 || strings.ContainsAny(c.Token, " \r\n\t") || credentials[hash].Role != "" {
 			return nil, errors.New("invalid or duplicate Key Service credential")
 		}
-		if (c.Role == Viewer && c.Node != "") ||
+		if ((c.Role == Viewer || c.Role == Authority) && c.Node != "") ||
 			((c.Role == Worker || c.Role == Executor) && !identifier.MatchString(c.Node)) ||
-			(c.Role != Viewer && c.Role != Worker && c.Role != Executor) {
+			(c.Role != Viewer && c.Role != Worker && c.Role != Executor && c.Role != Authority) {
 			return nil, errors.New("invalid Key Service caller")
 		}
 		credentials[hash] = c.Identity
@@ -87,11 +89,15 @@ func (s *Service) Routes(callers []Caller) (http.Handler, error) {
 		switch operation {
 		case "read", "read-input", "open-input", "open-snapshot", "submit", "collect", "decide":
 			ticket, job := q.TicketID, q.Job.ID
+			node := principal.Node
+			if principal.Role == Authority {
+				node = q.Node
+			}
 			if operation == "submit" {
 				ticket, job = q.Approval.TicketID, q.Approval.JobID
 			}
 			slog.InfoContext(r.Context(), "key service access", "operation", operation, "role", principal.Role,
-				"node", principal.Node, "issuer", q.User.Issuer, "subject", q.User.ID, "job", job,
+				"node", node, "issuer", q.User.Issuer, "subject", q.User.ID, "job", job,
 				"ticket", ticket, "approve", q.Approve, "allowed", err == nil)
 		}
 		if err != nil {
@@ -115,6 +121,8 @@ func (s *Service) handle(ctx context.Context, principal Identity, operation stri
 	var r apiResponse
 	var err error
 	switch {
+	case principal.Role == Worker && operation == "register":
+		err = s.Register(ctx, principal.Node, q.Job)
 	case principal.Role == Worker && operation == "seal-input":
 		r.Envelope, err = s.SealInput(ctx, principal.Node, q.Job, q.ContentRef, q.Output)
 	case principal.Role == Executor && operation == "open-input":
@@ -131,8 +139,12 @@ func (s *Service) handle(ctx context.Context, principal Identity, operation stri
 		r.Output, err = s.ReadInput(ctx, q.User, q.Job)
 	case principal.Role == Viewer && operation == "read":
 		r.Output, err = s.Read(ctx, "", q.User, q.Job)
+	case principal.Role == Authority && operation == "submit":
+		err = s.Submit(ctx, q.Node, q.Approval)
 	case principal.Role == Executor && operation == "submit":
 		err = s.Submit(ctx, principal.Node, q.Approval)
+	case principal.Role == Authority && operation == "collect":
+		r.Ticket, r.Release, err = s.Collect(ctx, q.Node, q.TicketID)
 	case principal.Role == Executor && operation == "collect":
 		r.Ticket, r.Release, err = s.Collect(ctx, principal.Node, q.TicketID)
 	case principal.Role == Viewer && operation == "pending":

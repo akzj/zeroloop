@@ -22,19 +22,19 @@
 
 可通过仓库内的 [Docker Compose 开发环境](../deploy/dev/README.md) 启动以下闭环，包括 Dex、Vault、Viewer 和一个示例 Agent。
 
-1. 起 `zeroloop-store`（Unix socket）与 `zeroloop-center`。Web TLS 可绑定明确的内网 IP 或回环 IP，`web_origin` 使用同一个 IP 和端口。Executor、Enrollment、Worker 三个 TLS 端口绑定回环。Enrollment CA 必须使用 Ed25519，开发配置中的 `executor_ca` 使用同一个证书以信任签发给 Worker 和 Executor 的客户端证书。服务端证书须包含对应的 IP SAN。开发 OIDC 使用下文的共享 IdP。Center 配置 `admins` 使用登录后 `GET /v1/session` 返回的 issuer 和 subject ID。
+1. 起 `zeroloop-store`（Unix socket）与 `zeroloop-center`。Web TLS 可绑定明确的内网 IP 或回环 IP，`web_origin` 使用同一个 IP 和端口。Executor、Worker 运行入口和 Enrollment 的 TCP 透传入口绑定回环。独立签发服务终止 Enrollment TLS 并保管 Ed25519 节点 CA 私钥。Center 的 `executor_ca` 信任该 CA 签发的运行证书。服务端证书须包含对应的 IP SAN。开发 OIDC 使用下文的共享 IdP。Center 配置 `admins` 使用登录后 `GET /v1/session` 返回的 issuer 和 subject ID。
 2. 浏览器打开 Web origin，OIDC 登录（须为 admin 才能用 Admin 页）。
-3. **Admin → Worker invite**（正式路径）：`POST /v1/admin/worker/invites` 拿到一次性 id/token，本机兑换：
+3. **Enrollment → Worker invite** 在独立签发管理页创建一次性邀请，在 Worker 本机兑换。
 
 ```sh
 ./zeroloop-worker redeem \
   -enroll-url https://127.0.0.1:ENROLL_PORT \
-  -ca center-ca.pem \
-  -invite-id <id> -token <token> \
+  -ca enrollment-server-ca.pem \
+  -invite-id <id> \
   -out-dir ./worker-creds
 ```
 
-写出 `certificate.pem` / `key.pem` / `sign-key.pem`。开发仍可用 **Issue worker** 一次性下发 PEM。
+从 stdin 提供邀请 Token，命令写出 `certificate.pem`、`key.pem` 和 `sign-key.pem`。
 4. 起 Worker：
 
 ```sh
@@ -44,12 +44,13 @@
   -config ~/.codex/config.toml \
   -sign-key worker-sign-key.pem \
   -key-service-socket "$KEY_SERVICE_SOCKET" \
+  -binding-root "$BINDING_ROOT_PEM" \
   -state-dir ./worker-state
 ```
 
-`-sign-key`（Ed25519 私钥 PEM）启用 `run_registered_task`，并须同时提供 `-key-service-socket` 和该 Worker 的服务凭据。Worker 使用 Key Service 密封任务输入后再提交，`content_ref` 为不透明密文引用。`-state-dir` 为必填，Worker 在其中为每个 Agent 写独立 JSON，`-max-active` 默认 32。开发用空目录启动。Worker 从节点证书读取 `worker_id` 并写入任务签名。
+`-sign-key`（Ed25519 私钥 PEM）启用 `run_registered_task`，并须同时提供 `-key-service-socket`、`-binding-root` 和该 Worker 的服务凭据。Worker 用发布的 HPKE 公钥在本地密封输入，`content_ref` 为不透明密文引用。`-state-dir` 为必填，Worker 在其中为每个 Agent 写独立 JSON，`-max-active` 默认 32。开发用空目录启动。Worker 从节点证书读取 `worker_id` 并写入任务签名。
 
-5. Executor 使用 `-worker-trust ./workers.json` 配置允许提交任务的 Worker。每个条目对应一个注册的 Worker，公钥路径相对配置文件解析。为每个 Worker 配置其验签公钥即可共享同一 Executor。Executor 也须提供 `-key-service-socket` 和该节点的服务凭据。
+5. Executor 使用 `-worker-trust ./workers.json` 配置允许提交任务的 Worker。每个条目对应一个注册的 Worker，公钥路径相对配置文件解析。为每个 Worker 配置其验签公钥即可共享同一 Executor。Executor 启动时提供 `-binding-root`、`-hpke-key` 和 `-outbox`。注册和运行流程见 [边缘加密设计](EXECUTOR-EDGE-SECURITY.md)。
 
 ```json
 {
@@ -107,11 +108,11 @@ go build -o zeroloop-viewer ./cmd/zeroloop-viewer
 
 ## 开发环境 Key Service
 
-Key Service 在独立进程里运行。脚本、任务名、运行中输出快照和最终输出均使用每对象数据密钥加密。Vault Transit 使用绑定到 Job、用途和密文版本的 context 封装密钥，脚本还绑定签名信封引用的内容 ID。Center Store 保存密文。指定的 Executor 能解封任务输入并密封输出，登记该任务的 Worker 能解封运行中快照和最终输出。所有者可以在 Viewer 查看任务原始输入和最终输出。Executor 的例外审批只适用于最终输出。
+Worker 和 Executor 在本地用独立的对象密钥加密任务数据，并通过 HPKE 封装 DEK。Key Service 授权读取新信封和存量 Vault Transit 信封。登记任务的 Worker 可以解密快照和最终输出，工作区所有者也可以经 Viewer 查看输入和最终输出。Executor 的例外审批适用于最终输出。
 
 在 Vault 启用 Transit，创建 `derived=true`、`exportable=false` 的 AEAD key。给 Key Service 发放只允许调用对应 `transit/encrypt/<key>` 和 `transit/decrypt/<key>` 的 Vault token，通过 `ZEROLOOP_VAULT_TOKEN` 注入。开发 Vault 可用宿主机文件后端和回环监听。独立 Vault 部署使用 HTTPS，定期轮换服务 token，并保管 Vault 的解封凭据。
 
-Key Service 使用独立目录中的 JSON 文件保存任务绑定、审批和发放结果。Workspace 归属由运维维护在 Key Service 配置内。每个启用的 Workspace 需登记 OIDC 所有者和 Worker，任务由该 Worker 登记。Executor 和 Viewer 分配独立的随机服务 token，Center 无需 Key Service 或 Vault 凭据。
+Key Service 使用独立目录中的 JSON 文件保存任务绑定、审批和发放结果。Workspace 归属由运维维护在 Key Service 配置内。每个启用的 Workspace 需登记 OIDC 所有者和 Worker，任务由该 Worker 登记。Worker、Viewer 和独立签发服务各自配置最小权限的服务 token。签发服务的凭据仅用于转发已经独立验证的审批申请和领取。
 
 ```json
 {
@@ -120,6 +121,8 @@ Key Service 使用独立目录中的 JSON 文件保存任务绑定、审批和�
   "StoreSocket": "/private/center-store/store.sock",
   "VaultAddress": "http://127.0.0.1:18200",
   "VaultKey": "zeroloop-final-output",
+  "EdgeKeyDir": "/private/key-service/hpke",
+  "EnrollmentSocket": "/private/enrollment/service.sock",
   "Workspaces": {
     "dev-workspace": {
       "Owner": { "Issuer": "https://idp.example/dex", "ID": "<OIDC subject>" },
@@ -128,20 +131,22 @@ Key Service 使用独立目录中的 JSON 文件保存任务绑定、审批和�
   },
   "Callers": [
     { "Role": "worker", "Node": "dev-worker", "TokenEnv": "KEY_SERVICE_WORKER" },
-    { "Role": "executor", "Node": "dev-executor", "TokenEnv": "KEY_SERVICE_EXECUTOR" },
+    { "Role": "authority", "TokenEnv": "KEY_SERVICE_AUTHORITY" },
     { "Role": "viewer", "TokenEnv": "KEY_SERVICE_VIEWER" }
   ]
 }
 ```
 
-运行 `zeroloop-key-service -config <file>`。启动 Worker、Executor 和 Viewer 时分别传 `-key-service-socket <socket>`，并通过各自的 `ZEROLOOP_KEY_SERVICE_TOKEN` 注入配置中的对应凭据。Center 的 `viewer_origin` 指向 Viewer 的独立 HTTPS 地址，Viewer 支持在工具历史的悬浮卡片内显示原始脚本、注册任务名和最终输出。通过可重复的 `-embed-origin` 参数指定允许嵌入的 HTTPS WebUI 地址。预览使用 Viewer 的独立登录会话。浏览器阻止嵌入式会话时，卡片提供在 Viewer 标签页打开内容的入口。旧共享密钥信封不提供 Viewer 链接，也无需迁移。升级时应在无在途任务的窗口替换 Key Service、Worker 和 Executor。开发宿主使用同一系统账号和私有 Unix socket，因此这里的服务凭据隔离适用于接口权限。要求防护宿主机上同 UID 的进程失陷时，需要独立系统身份及相应的服务访问边界。
+运行 `zeroloop-key-service -config <file>`。Worker 和 Viewer 通过各自的 `ZEROLOOP_KEY_SERVICE_TOKEN` 设置对应凭据。Center 的 `viewer_origin` 指向独立 Viewer HTTPS 地址。Viewer 的 `-embed-origin` 配置允许嵌入的 HTTPS WebUI 地址。预览使用 Viewer 的独立登录会话。部署、配置隔离和遗留信封迁移见 [开发与上线计划](EXECUTOR-EDGE-IMPLEMENTATION.md)。
 
 在 Executor 主机使用对应节点的凭据发起申请。首次提交生成临时 X25519 私钥文件，重试需保留该文件。Viewer 首页列出当前所有者可审批的申请。
 
 ```sh
-zeroloop-executor log-access submit -socket "$KEY_SERVICE_SOCKET" \
+zeroloop-executor log-access submit -url "$CENTER_EXECUTOR_ORIGIN" \
+  -cert "$EXECUTOR_CERT" -tls-key "$EXECUTOR_TLS_KEY" -ca "$CENTER_CA" \
   -job "$JOB_ID" -ticket "$TICKET_ID" -key "$PRIVATE_KEY_PATH" -purpose "诊断任务输出"
-zeroloop-executor log-access collect -socket "$KEY_SERVICE_SOCKET" \
+zeroloop-executor log-access collect -url "$CENTER_EXECUTOR_ORIGIN" \
+  -cert "$EXECUTOR_CERT" -tls-key "$EXECUTOR_TLS_KEY" -ca "$CENTER_CA" \
   -ticket "$TICKET_ID" -key "$PRIVATE_KEY_PATH"
 ```
 

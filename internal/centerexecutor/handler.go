@@ -19,6 +19,7 @@ import (
 )
 
 const subprotocol = "zeroloop.executor.v1"
+const recoverProtocol = "zeroloop.executor.v2"
 
 type Handler struct {
 	Identity          *centeridentity.Authenticator
@@ -47,12 +48,12 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "node not admitted", http.StatusForbidden)
 		return
 	}
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{subprotocol}})
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{recoverProtocol, subprotocol}})
 	if err != nil {
 		return
 	}
 	defer ws.CloseNow()
-	if ws.Subprotocol() != subprotocol {
+	if ws.Subprotocol() != subprotocol && ws.Subprotocol() != recoverProtocol {
 		return
 	}
 	ws.SetReadLimit(2048)
@@ -82,6 +83,11 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeCtx, done := context.WithTimeout(ctx, 3*time.Second)
 		defer done()
 		return ws.Write(writeCtx, websocket.MessageText, body)
+	}
+	if ws.Subprotocol() == recoverProtocol {
+		if err := recoverResults(ctx, ws, c, check, write); err != nil {
+			return
+		}
 	}
 	done := make(chan error, 4)
 	resultWritten := make(chan struct{}, 1)
@@ -206,4 +212,37 @@ func decodeReply(kind websocket.MessageType, data []byte) (reply, error) {
 		return f, nil
 	}
 	return f, bad
+}
+
+func recoverResults(ctx context.Context, ws *websocket.Conn, c *centerschedule.Connection, check func() error, write func(outgoing) error) error {
+	readCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	for {
+		kind, data, err := ws.Read(readCtx)
+		if err != nil {
+			return err
+		}
+		if err := check(); err != nil {
+			return err
+		}
+		var ready reply
+		if kind == websocket.MessageText && json.Unmarshal(data, &ready) == nil &&
+			ready.Type == "ready" && ready.JobID == "" && ready.DispatchID == "" && ready.Result == nil {
+			return nil
+		}
+		frame, err := decodeReply(kind, data)
+		if err != nil || frame.Type != "result" {
+			return errors.New("invalid result recovery message")
+		}
+		stored, err := c.Finish(ctx, frame.JobID, frame.DispatchID, centerstore.Result{ExitCode: *frame.Result.ExitCode, LogsRef: frame.Result.LogsRef})
+		ack := outgoing{Type: "result_ack", JobID: frame.JobID, DispatchID: frame.DispatchID, State: stored.State}
+		if errors.Is(err, centerstore.ErrConflict) || errors.Is(err, centerstore.ErrNotFound) {
+			ack.Type = "result_conflict"
+		} else if err != nil {
+			return err
+		}
+		if err := write(ack); err != nil {
+			return err
+		}
+	}
 }

@@ -3,6 +3,7 @@ package center
 import (
 	"bytes"
 	"context"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
@@ -28,6 +29,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centerstoreunix"
+	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/coder/websocket"
 )
 
@@ -122,9 +124,9 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 		Web: listenerConfig{a, cert, key}, Executor: listenerConfig{b, cert, key}, Enrollment: listenerConfig{e, cert, key},
 		Worker:     listenerConfig{w, cert, key},
 		ExecutorCA: caPath, ExecutorDomain: "edge.fixture",
-		EnrollmentCA: caPath, EnrollmentCAKey: caKeyPath,
 		WebOrigin: "https://" + a, OIDCIssuer: idp.URL, OIDCClientID: "fixture", OIDCSecretEnv: "ZEROLOOP_TEST_OIDC_SECRET",
 	}
+	fixtureEnrollment(t, ctx, dir, &cfg, caPath, caKeyPath, store)
 	t.Setenv(cfg.OIDCSecretEnv, "fixture-only")
 	bad := cfg
 	bad.Web.Address = "0.0.0.0:10099"
@@ -283,6 +285,30 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	nodeClient := &http.Client{Transport: nodeTr, Timeout: time.Second}
 	get(nodeClient, "https://"+b+"/auth/login", 404)
 	get(nodeClient, "https://"+b+centerenroll.RedemptionPath, 404)
+	recipient, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var challenge edgeauth.Challenge
+	origin := "https://" + b
+	if err := edgeauth.Call(ctx, nodeClient, origin+edgeauth.ChallengePath, map[string]string{"operation": edgeauth.Bind}, &challenge); err != nil {
+		t.Fatal(err)
+	}
+	signed, err := edgeauth.SignRequest(nodeTr.TLSClientConfig.Certificates[0], edgeauth.Bind, challenge, recipient.PublicKey().Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	modified := signed
+	modified.Payload = []byte(`"changed after signing"`)
+	if err := edgeauth.Call(ctx, nodeClient, origin+edgeauth.BindPath, modified, &struct{}{}); err == nil {
+		t.Fatal("accepted modified key registration")
+	}
+	if err := edgeauth.Call(ctx, nodeClient, origin+edgeauth.BindPath, signed, &struct{}{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := edgeauth.Call(ctx, nodeClient, origin+edgeauth.BindPath, signed, &struct{}{}); err == nil {
+		t.Fatal("accepted replayed key registration")
+	}
 	conn, _, err := websocket.Dial(ctx, "wss://"+b+"/v1/executor", &websocket.DialOptions{HTTPClient: nodeClient, Subprotocols: []string{"zeroloop.executor.v1"}})
 	if err != nil {
 		t.Fatal(err)
@@ -314,6 +340,28 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	_, launchAck, err := conn.Read(ctx)
 	if err != nil || !strings.Contains(string(launchAck), `"type":"launch_ack"`) {
 		t.Fatalf("launch ack missing: %s %v", launchAck, err)
+	}
+	_ = conn.CloseNow()
+	conn, _, err = websocket.Dial(ctx, "wss://"+b+"/v1/executor", &websocket.DialOptions{HTTPClient: nodeClient, Subprotocols: []string{"zeroloop.executor.v2"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	result := []byte(`{"type":"result","job_id":"` + offer.JobID + `","dispatch_id":"` + offer.DispatchID + `","result":{"exit_code":0}}`)
+	for range 2 {
+		if err := conn.Write(ctx, websocket.MessageText, result); err != nil {
+			t.Fatal(err)
+		}
+		_, ack, err := conn.Read(ctx)
+		if err != nil || !strings.Contains(string(ack), `"type":"result_ack"`) {
+			t.Fatalf("recovered result acknowledgment: %s %v", ack, err)
+		}
+	}
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"ready"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if completed, err := store.Job(ctx, offer.JobID); err != nil || completed.State != centerstore.Finished {
+		t.Fatalf("recovered job was not finished: %+v %v", completed, err)
 	}
 	if _, err := store.RevokeExecutor(ctx, "operator", "node-a"); err != nil {
 		t.Fatal(err)

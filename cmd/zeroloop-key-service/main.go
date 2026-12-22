@@ -14,16 +14,19 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerstoreunix"
+	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/serviceunix"
 )
 
 type config struct {
-	Socket, State, StoreSocket string
-	VaultAddress, VaultKey     string
-	Workspaces                 map[string]keyservice.Workspace
-	Callers                    []struct {
+	Socket, State, StoreSocket   string
+	VaultAddress, VaultKey       string
+	EdgeKeyDir, EnrollmentSocket string
+	Workspaces                   map[string]keyservice.Workspace
+	Callers                      []struct {
 		keyservice.Identity
 		TokenEnv string
 	}
@@ -47,6 +50,9 @@ func run(ctx context.Context, path string) error {
 	for _, row := range c.Callers {
 		callers = append(callers, keyservice.Caller{Identity: row.Identity, Token: os.Getenv(row.TokenEnv)})
 		if row.Role == keyservice.Executor {
+			if c.EdgeKeyDir != "" {
+				return errors.New("Executor service credentials cannot be enabled with edge keys")
+			}
 			executors[row.Node] = true
 		}
 	}
@@ -59,6 +65,19 @@ func run(ctx context.Context, path string) error {
 	service, err := keyservice.Open(c.State, c.VaultKey, c.Workspaces, executors, vault, store)
 	if err != nil {
 		return err
+	}
+	if c.EdgeKeyDir != "" {
+		if !filepath.IsAbs(c.EdgeKeyDir) || !filepath.IsAbs(c.EnrollmentSocket) {
+			return errors.New("absolute edge key and enrollment paths required")
+		}
+		service.EdgeKeys, err = centersecret.LoadKeyRing(c.EdgeKeyDir)
+		if err != nil {
+			return err
+		}
+		if len(service.EdgeKeys) == 0 {
+			return errors.New("no Key Service HPKE private keys")
+		}
+		service.Registry = edgeauth.NewInternalClient(c.EnrollmentSocket)
 	}
 	handler, err := service.Routes(callers)
 	if err != nil {

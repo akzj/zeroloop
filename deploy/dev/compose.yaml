@@ -2,16 +2,47 @@ services:
   app:
     image: python:3-alpine
     init: true
-    command: [python, /runner/run.py]
+    command: [python, /runner/run.py, internal]
     ports:
-      - "127.0.0.1:${ZEROLOOP_DEV_PORT_BASE}:28443"
       - "127.0.0.1:${ZEROLOOP_DEV_DEX_PORT}:28447"
       - "127.0.0.1:${ZEROLOOP_DEV_VIEWER_PORT}:28448"
+      - "127.0.0.1:${ZEROLOOP_DEV_ENROLLMENT_ADMIN_PORT}:28449"
     volumes:
       - ${ZEROLOOP_DEV_STATE}/config:/stack:ro
       - ${ZEROLOOP_DEV_STATE}/bin:/zeroloop-bin:ro
       - .:/runner:ro
-      - runtime:/runtime
+      - internal:/runtime
+      - store:/runtime/store
+      - notify:/runtime/notify
+      - enrollment:/runtime/enrollment-gateway
+    networks: [services]
+  center:
+    image: python:3-alpine
+    init: true
+    command: [python, /runner/run.py, center]
+    ports:
+      - "127.0.0.1:${ZEROLOOP_DEV_PORT_BASE}:28443"
+    volumes:
+      - ${ZEROLOOP_DEV_STATE}/center:/stack:ro
+      - ${ZEROLOOP_DEV_STATE}/bin:/zeroloop-bin:ro
+      - .:/runner:ro
+      - center:/runtime
+      - store:/runtime/store
+      - notify:/runtime/notify
+      - enrollment:/runtime/enrollment-gateway:ro
+    networks: [services, edge]
+  executor:
+    build:
+      context: .
+      dockerfile: Executor.Dockerfile
+    init: true
+    command: [python, /runner/run.py, executor]
+    volumes:
+      - ${ZEROLOOP_DEV_STATE}/edge:/stack:ro
+      - ${ZEROLOOP_DEV_STATE}/bin:/zeroloop-bin:ro
+      - .:/runner:ro
+      - edge:/runtime
+    networks: [edge]
   dex:
     image: ghcr.io/dexidp/dex:v2.46.1
     network_mode: service:app
@@ -32,6 +63,16 @@ services:
       - ./vault.hcl:/vault/config/zeroloop.hcl:ro
       - vault:/vault/file
 
+networks:
+  services:
+  edge:
+    internal: true
+
 volumes:
-  runtime:
+  internal:
+  store:
+  notify:
+  enrollment:
+  center:
+  edge:
   vault:

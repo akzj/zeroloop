@@ -125,13 +125,13 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		Web: listenerConfig{ports[0], cert, keyPath}, Executor: listenerConfig{ports[1], cert, keyPath},
 		Enrollment: listenerConfig{ports[2], cert, keyPath}, Worker: listenerConfig{ports[3], cert, keyPath},
 		ExecutorCA: caPath, ExecutorDomain: "edge.fixture",
-		EnrollmentCA: caPath, EnrollmentCAKey: caKeyPath,
 		WebOrigin: "https://" + ports[0], OIDCIssuer: idp.URL, OIDCClientID: "fixture", OIDCSecretEnv: "ZEROLOOP_TEST_OIDC_SECRET",
 		Admins: []struct {
 			Issuer string `json:"issuer"`
 			ID     string `json:"id"`
 		}{{Issuer: idp.URL, ID: "user-a"}},
 	}
+	fixtureEnrollment(t, ctx, dir, &cfg, caPath, caKeyPath, store)
 	t.Setenv(cfg.OIDCSecretEnv, "fixture-only")
 	hostDone := make(chan error, 1)
 	go func() { hostDone <- run(ctx, cfg, idp.Client(), "") }()
@@ -273,21 +273,12 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		return data
 	}
 
-	doJSON(client, http.MethodPost, cfg.WebOrigin+"/v1/admin/workers", `{"id":"worker-b"}`, http.StatusUnauthorized)
-	doJSON(otherClient, http.MethodPost, cfg.WebOrigin+"/v1/admin/workers", `{"id":"worker-b"}`, http.StatusForbidden)
-	issued := doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/admin/workers", `{"id":"worker-b"}`, http.StatusOK)
-	var workerCreds struct {
-		ID             string `json:"id"`
-		CertificatePEM string `json:"certificate_pem"`
-		KeyPEM         string `json:"key_pem"`
-		SignKeyPEM     string `json:"sign_key_pem"`
-	}
-	if json.Unmarshal(issued, &workerCreds) != nil || workerCreds.ID != "worker-b" ||
-		!strings.Contains(workerCreds.CertificatePEM, "CERTIFICATE") || !strings.Contains(workerCreds.KeyPEM, "PRIVATE KEY") ||
-		!strings.Contains(workerCreds.SignKeyPEM, "PRIVATE KEY") {
-		t.Fatalf("admin worker issue: %s", issued)
-	}
-	doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/admin/workers", `{"id":"worker-b"}`, http.StatusConflict)
+	doJSON(client, http.MethodGet, cfg.WebOrigin+"/v1/admin/enrollment", "", http.StatusUnauthorized)
+	doJSON(otherClient, http.MethodGet, cfg.WebOrigin+"/v1/admin/enrollment", "", http.StatusForbidden)
+	redirectClient := *ownerClient
+	redirectClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	doJSON(&redirectClient, http.MethodGet, cfg.WebOrigin+"/v1/admin/enrollment", "", http.StatusSeeOther)
+	doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/admin/workers", `{"id":"worker-b"}`, http.StatusNotFound)
 
 	doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces", `{"id":"ws1"}`, http.StatusOK)
 	doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces/ws1/agents", `{"id":"agent","name":"bot"}`, http.StatusOK)

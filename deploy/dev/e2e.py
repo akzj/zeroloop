@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Run the isolated Executor flow against the real Compose services."""
+
+import argparse
+import json
+import os
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+
+from dev import AGENT, WORKSPACE, Stack
+
+
+def wait_for(check, description, timeout=35):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = check()
+        if value:
+            return value
+        time.sleep(0.2)
+    raise RuntimeError(f"timed out waiting for {description}")
+
+
+def verify(stack):
+    browser = stack.browser()
+    stack.login(browser, stack.center, True)
+    stack.login(browser, stack.viewer, False)
+    stack.login(browser, stack.enrollment, True)
+
+    def request(origin, path, value=None, forms=False):
+        data = None
+        content_type = "application/json"
+        if value is not None:
+            if forms:
+                data = urllib.parse.urlencode(value).encode()
+                content_type = "application/x-www-form-urlencoded"
+            else:
+                data = json.dumps(value).encode()
+        req = urllib.request.Request(origin + path, data, {"Origin": origin, "Content-Type": content_type})
+        with browser.open(req, timeout=10) as response:
+            return response.read()
+
+    def exec_edge(*args, **kwargs):
+        return stack.compose("exec", "-T", "executor", *args, text=True, stdout=subprocess.PIPE, **kwargs).stdout
+
+    def fixture(action, job_id):
+        return stack.compose("exec", "-T", "app", "/zeroloop-bin/edge-testfixture", action, job_id,
+                             text=True, stdout=subprocess.PIPE).stdout
+
+    def job_call(marker):
+        request(stack.center, f"/v1/workspaces/{WORKSPACE}/agents/{AGENT}/messages",
+                {"id": marker, "text": f"ZL_EDGE_RUN_{marker}"})
+
+    def jobs():
+        return json.loads(request(stack.center, "/v1/jobs"))
+
+    def new_job(previous):
+        return next((job for job in jobs() if job["spec"]["id"] not in previous), None)
+
+    def job(id):
+        return json.loads(request(stack.center, f"/v1/jobs/{id}"))
+
+    def cli(action, token, job_id=None):
+        args = ["log-access", action, "-url", "https://center:28444", "-ca", "/stack/web-ca.pem",
+                "-cert", "/runtime/executor/certificate.pem", "-tls-key", "/runtime/executor/key.pem",
+                "-ticket", token, "-key", f"/runtime/executor/{token}.key"]
+        if job_id:
+            args.extend(["-job", job_id, "-purpose", "e2e encrypted output"])
+        return exec_edge("/zeroloop-bin/zeroloop-executor", *args)
+
+    def key_service_signal(sig):
+        stack.compose("exec", "-T", "app", "python", "-c", """
+import os, signal
+from pathlib import Path
+import sys
+for cmd in Path('/proc').glob('[0-9]*/cmdline'):
+    try:
+        executable = cmd.read_bytes().split(b'\x00')[0]
+    except FileNotFoundError:
+        continue
+    if executable == b'/zeroloop-bin/zeroloop-key-service':
+        os.kill(int(cmd.parent.name), getattr(signal, sys.argv[1]))
+        break
+else:
+    raise SystemExit('Key Service process not found')
+""".replace("\x00", "\\x00"), sig)
+
+    def verify_final(marker, id):
+        final = wait_for(lambda: (item := job(id))["state"] == "finished" and item, "finished job")
+        assert final["result"]["exit_code"] == 0, final
+        assert final["result"]["logs_ref"] == id + "-logs", final
+        output = f"snapshot-{marker}\nfinal-{marker}\n".encode()
+        path = f"/jobs/{WORKSPACE}/{AGENT}/{id}"
+        assert request(stack.viewer, path) == output
+        assert f"echo snapshot-{marker}".encode() in request(stack.viewer, path + "/input")
+        assert exec_edge("cat", f"/runtime/tasks/{marker}.count") == "run\n"
+        return output
+
+    # Verify the edge container can locate Center and has no internal services or keys mounted.
+    exec_edge("python", "-c", """
+import socket
+from pathlib import Path
+socket.create_connection(('center', 28444), timeout=3).close()
+try:
+    socket.getaddrinfo('app', 28450)
+except socket.gaierror:
+    pass
+else:
+    raise SystemExit('internal app is reachable from the edge namespace')
+for path in ('/runtime/keys/service.sock', '/stack/enroll-key.pem', '/stack/secrets.json'):
+    assert not Path(path).exists(), path
+""")
+
+    marker = uuid.uuid4().hex[:12]
+    previous = {item["spec"]["id"] for item in jobs()}
+    job_call(marker)
+    first = wait_for(lambda: new_job(previous), "submitted job")
+    first_id = first["spec"]["id"]
+    wait_for(lambda: job(first_id).get("output_bytes"), "running output snapshot")
+    assert f"snapshot-{marker}" in fixture("snapshot", first_id)
+    result = verify_final(marker, first_id)
+    observe = lambda: stack.compose("exec", "-T", "app", "sh", "-c", "cat /runtime/fixture-observations 2>/dev/null || true",
+                                    text=True, stdout=subprocess.PIPE).stdout
+    wait_for(lambda: f"final-{marker}" in observe(), "Worker receipt of decrypted output")
+
+    ticket = "test-" + marker
+    cli("submit", ticket, first_id)
+    assert ticket.encode() in request(stack.viewer, "/")
+    request(stack.viewer, "/approvals", {"ticket": ticket, "decision": "approve"}, forms=True)
+    assert cli("collect", ticket).encode() == result
+
+    # Suspend only Key Service after the second task has launched and published output.
+    outage = uuid.uuid4().hex[:12]
+    previous.add(first_id)
+    job_call(outage)
+    second = wait_for(lambda: new_job(previous), "second submitted job")
+    second_id = second["spec"]["id"]
+    wait_for(lambda: job(second_id).get("output_bytes"), "output before Key Service outage")
+    key_service_signal("SIGSTOP")
+    try:
+        wait_for(lambda: job(second_id)["state"] == "finished", "completion while Key Service is stopped")
+    finally:
+        key_service_signal("SIGCONT")
+    verify_final(outage, second_id)
+
+    legacy = "legacy-" + marker
+    assert fixture("legacy", legacy) == "legacy Transit fixture\n"
+    assert request(stack.viewer, f"/jobs/{WORKSPACE}/{AGENT}/{legacy}") == b"legacy Transit fixture\n"
+
+    # Recreate a pending acknowledgment using the already persisted immutable envelope.
+    # A restart must recover the same Dispatch without rerunning the child.
+    exec_edge("sh", "-c", 'cat > "/runtime/outbox/$1.json"', "outbox", second_id,
+              input=fixture("recover-record", second_id))
+    # Rotate the node's input key, retain the previous private key and restart.
+    before_rotation = fixture("binding", "dev-executor")
+    exec_edge("sh", "-c", "mv /runtime/executor/current.key /runtime/executor/previous.key")
+    stack.compose("restart", "executor")
+    wait_for(lambda: exec_edge("sh", "-c", "test ! -f /runtime/executor/current.key || printf ready"), "rotated key")
+    wait_for(lambda: exec_edge("sh", "-c", 'test -f "/runtime/outbox/$1.json" || printf recovered',
+                               "outbox", second_id), "replayed persisted result")
+    assert exec_edge("cat", f"/runtime/tasks/{outage}.count") == "run\n"
+    wait_for(lambda: fixture("binding", "dev-executor") != before_rotation, "new signed input key")
+    request(stack.enrollment, "/revoke", {"role": "executor", "node": "dev-executor"}, forms=True)
+    try:
+        cli("collect", ticket)
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise RuntimeError("revoked Executor could still collect a release")
+
+    print("Isolated Executor end-to-end test passed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port-base", type=int, default=20543)
+    args = parser.parse_args()
+    os.umask(0o077)
+    project = "zl-e2e-" + uuid.uuid4().hex[:10]
+    with tempfile.TemporaryDirectory(prefix="zeroloop-edge-") as path:
+        directory = Path(path)
+        config = directory / "model.toml"
+        config.write_text('model = "fixture"\nmodel_provider = "fixture"\n[model_providers.fixture]\n'
+                          'base_url = "https://127.0.0.1:28900/v1"\nwire_api = "responses"\n')
+        stack = Stack(directory, project, args.port_base)
+        try:
+            stack.up(config)
+            verify(stack)
+        except Exception:
+            for role in ("center", "app", "executor"):
+                stack.compose("exec", "-T", role, "sh", "-c", "tail -50 /runtime/logs/* 2>/dev/null || true")
+            raise
+        finally:
+            stack.compose("down", "-v")
+
+
+if __name__ == "__main__":
+    main()

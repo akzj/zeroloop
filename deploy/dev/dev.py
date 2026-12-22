@@ -4,11 +4,14 @@
 import argparse
 import base64
 import http.cookiejar
+import http.client
 import json
 import os
 import re
 import secrets
 import ssl
+import socket
+import shutil
 import subprocess
 import sys
 import time
@@ -64,6 +67,9 @@ class Stack:
         self.center = f"https://127.0.0.1:{base}"
         self.issuer = f"https://127.0.0.1:{base + 4}/dex"
         self.viewer = f"https://localhost:{base + 5}"
+        self.enrollment = f"https://enrollment.localhost:{base + 6}"
+        self.center_files = state / "center"
+        self.edge_files = state / "edge"
         self.ca = self.config / "web-ca.pem"
         self.compose_env = dict(
             os.environ,
@@ -71,6 +77,7 @@ class Stack:
             ZEROLOOP_DEV_PORT_BASE=str(base),
             ZEROLOOP_DEV_DEX_PORT=str(base + 4),
             ZEROLOOP_DEV_VIEWER_PORT=str(base + 5),
+            ZEROLOOP_DEV_ENROLLMENT_ADMIN_PORT=str(base + 6),
             ZEROLOOP_DEV_UID=str(os.getuid()),
             ZEROLOOP_DEV_GID=str(os.getgid()),
         )
@@ -86,6 +93,8 @@ class Stack:
         if self.state.stat().st_mode & 0o077:
             raise RuntimeError(f"Development state must be private: chmod 700 {self.state}")
         self.config.mkdir(exist_ok=True, mode=0o700)
+        self.center_files.mkdir(exist_ok=True, mode=0o700)
+        self.edge_files.mkdir(exist_ok=True, mode=0o700)
         model = tomllib.loads(model_path.read_text())
         provider_name = model.get("model_provider")
         provider = model.get("model_providers", {}).get(provider_name, {})
@@ -98,6 +107,8 @@ class Stack:
         deployment_path = self.config / "deployment.json"
         if deployment_path.exists():
             deployment = read(deployment_path)
+            if deployment.get("version") != 2:
+                raise RuntimeError("This stack predates edge encryption. Use a new project and state directory.")
             if deployment["browser_ports"][0] != self.base or deployment["project"] != self.project:
                 raise RuntimeError("Use the original project and ports with this state directory")
             credentials = read(self.config / "secrets.json")
@@ -117,19 +128,26 @@ class Stack:
         write(self.config / "model.toml", "\n".join(lines) + "\n")
         write_json(self.config / "secrets.json", credentials)
         write_json(deployment_path, {
+            "version": 2,
             "project": self.project,
             "browser_ports": [self.base, self.base + 4, self.base + 5],
             "viewer_listen": f"127.0.0.1:{self.base + 5}",
             "model_key_env": key_env,
+            "fixture_model": provider["base_url"] == "https://127.0.0.1:28900/v1",
         })
+        for name in ("center.json", "center.pem", "center-key.pem", "web-ca.pem", "enroll-ca.pem"):
+            shutil.copyfile(self.config / name, self.center_files / name)
+        write_json(self.center_files / "secrets.json", {"CENTER_OIDC_SECRET": credentials["CENTER_OIDC_SECRET"]})
+        for name in ("web-ca.pem", "redemption-ca.pem", "binding-public.pem", "tasks.json"):
+            shutil.copyfile(self.config / name, self.edge_files / name)
 
     def initialize_config(self):
         cfg = self.config
         issuer_secret = "CENTER_OIDC_SECRET"
         viewer_secret = "ZEROLOOP_VIEWER_OIDC_SECRET"
-        roles = ("worker", "executor", "viewer")
+        roles = ("worker", "authority", "viewer")
         credentials = {name: secrets.token_urlsafe(32) for name in (
-            issuer_secret, viewer_secret, *(f"KEY_SERVICE_{role.upper()}" for role in roles)
+            issuer_secret, viewer_secret, "ENROLLMENT_OIDC_SECRET", *(f"KEY_SERVICE_{role.upper()}" for role in roles)
         )}
 
         private_ca_dir = self.state / "pki"
@@ -150,6 +168,28 @@ class Stack:
         openssl("x509", "-req", "-in", csr, "-CA", self.ca, "-CAkey", web_ca_key,
                 "-set_serial", str(secrets.randbits(128)), "-out", cfg / "web.pem",
                 "-days", 180, "-extfile", extensions)
+        def leaf(name, ca, ca_key, names):
+            leaf_key = cfg / f"{name}-key.pem"
+            openssl("genpkey", "-algorithm", "ED25519", "-out", leaf_key)
+            openssl("req", "-new", "-key", leaf_key, "-out", csr, "-subj", f"/CN={name}")
+            extensions.write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+                                  f"extendedKeyUsage=serverAuth\nsubjectAltName={names}\n")
+            openssl("x509", "-req", "-in", csr, "-CA", ca, "-CAkey", ca_key, "-set_serial",
+                    str(secrets.randbits(128)), "-out", cfg / f"{name}.pem", "-days", 180, "-extfile", extensions)
+
+        leaf("center", self.ca, web_ca_key, "DNS:center,IP:127.0.0.1")
+        leaf("enrollment-admin", self.ca, web_ca_key, "DNS:enrollment.localhost")
+        redemption_key = private_ca_dir / "redemption-ca-key.pem"
+        openssl("genpkey", "-algorithm", "ED25519", "-out", redemption_key)
+        openssl("req", "-x509", "-new", "-key", redemption_key, "-out", cfg / "redemption-ca.pem", "-days", 365,
+                "-subj", "/CN=ZeroLoop Development Enrollment Server CA", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+        leaf("redemption", cfg / "redemption-ca.pem", redemption_key, "DNS:center")
+        openssl("genpkey", "-algorithm", "ED25519", "-out", cfg / "binding-key.pem")
+        openssl("pkey", "-in", cfg / "binding-key.pem", "-pubout", "-out", cfg / "binding-public.pem")
+        key_dir = cfg / "hpke"
+        key_dir.mkdir(mode=0o700)
+        write(key_dir / "output.key", "")
+        (key_dir / "output.key").write_bytes(secrets.token_bytes(32))
         openssl("genpkey", "-algorithm", "ED25519", "-out", cfg / "enroll-key.pem")
         openssl("req", "-x509", "-new", "-key", cfg / "enroll-key.pem", "-out", cfg / "enroll-ca.pem",
                 "-days", 365, "-subj", "/CN=ZeroLoop Local Enrollment CA",
@@ -173,32 +213,47 @@ class Stack:
             "staticPasswords": [{"email": email, "username": "dev", "userID": user_id, "hash": htpasswd.strip().split(":", 1)[1]}],
             "staticClients": [
                 {"id": f"zeroloop-{role}-dev", "name": f"ZeroLoop {role.title()}", "secret": credentials[secret],
-                 "redirectURIs": [origin + "/auth/callback"], "ssoSharedWith": [f"zeroloop-{other}-dev"]}
+                 "redirectURIs": [origin + "/auth/callback"], **({"ssoSharedWith": [f"zeroloop-{other}-dev"]} if other else {})}
                 for role, origin, secret, other in (
                     ("center", self.center, issuer_secret, "viewer"),
                     ("viewer", self.viewer, viewer_secret, "center"),
+                    ("enrollment", self.enrollment, "ENROLLMENT_OIDC_SECRET", ""),
                 )
             ],
         })
         listeners = {
-            role: {"address": f"127.0.0.1:{self.base + offset}", "certificate": "/stack/web.pem", "key": "/stack/web-key.pem"}
+            role: {"address": f"127.0.0.1:{self.base + offset}", "certificate": "/stack/center.pem", "key": "/stack/center-key.pem"}
             for offset, role in enumerate(("web", "executor", "enrollment", "worker"))
         }
         write_json(cfg / "center.json", {
             **listeners, "center_id": "local-center", "store_socket": "/runtime/store/store.sock",
             "notify_socket": "/runtime/notify/notify.sock", "web_origin": self.center, "viewer_origin": self.viewer,
             "executor_domain": "zeroloop.local", "executor_ca": "/stack/enroll-ca.pem",
-            "enrollment_ca": "/stack/enroll-ca.pem", "enrollment_ca_key": "/stack/enroll-key.pem",
+            "enrollment_socket": "/runtime/enrollment-gateway/service.sock",
+            "enrollment_upstream": "app:28450", "enrollment_admin_origin": self.enrollment,
             "oidc_issuer": self.issuer, "oidc_client_id": "zeroloop-center-dev",
             "oidc_client_secret_env": issuer_secret, "admins": [owner],
+        })
+        write_json(cfg / "enrollment.json", {
+            "Directory": "/runtime/enrollment", "Socket": "/runtime/enrollment-gateway/service.sock",
+            "StoreSocket": "/runtime/store/store.sock", "KeyServiceSocket": "/runtime/keys/service.sock",
+            "CA": "/stack/enroll-ca.pem", "CAKey": "/stack/enroll-key.pem", "TrustDomain": "zeroloop.local",
+            "BindingKey": "/stack/binding-key.pem", "AdminOrigin": self.enrollment, "OIDCIssuer": self.issuer,
+            "OIDCClientID": "zeroloop-enrollment-dev", "OIDCSecretEnv": "ENROLLMENT_OIDC_SECRET",
+            "ApprovalTokenEnv": "KEY_SERVICE_AUTHORITY", "Admins": [owner],
+            "Admin": {"Address": f"127.0.0.1:{self.base + 6}", "Certificate": "/stack/enrollment-admin.pem",
+                      "Key": "/stack/enrollment-admin-key.pem"},
+            "Redemption": {"Address": "0.0.0.0:28450", "Certificate": "/stack/redemption.pem",
+                           "Key": "/stack/redemption-key.pem"},
         })
         write_json(cfg / "key-service.json", {
             "Socket": "/runtime/keys/service.sock", "State": "/runtime/keys/state.json",
             "StoreSocket": "/runtime/store/store.sock", "VaultAddress": "http://127.0.0.1:18200",
-            "VaultKey": "zeroloop-final-output", "Workspaces": {WORKSPACE: {"Owner": owner, "Worker": WORKER}},
+            "VaultKey": "zeroloop-final-output", "EdgeKeyDir": "/stack/hpke",
+            "EnrollmentSocket": "/runtime/enrollment-gateway/service.sock", "Workspaces": {WORKSPACE: {"Owner": owner, "Worker": WORKER}},
             "Callers": [
                 {"Role": role, "TokenEnv": f"KEY_SERVICE_{role.upper()}", **({"Node": node} if node else {})}
-                for role, node in (("worker", WORKER), ("executor", EXECUTOR), ("viewer", ""))
+                for role, node in (("worker", WORKER), ("authority", ""), ("viewer", ""))
             ],
         })
         write_json(cfg / "tasks.json", {
@@ -214,8 +269,12 @@ class Stack:
             raise RuntimeError(f"Unsupported Docker architecture: {machine}")
         output = self.state / "bin"
         output.mkdir(exist_ok=True)
+        target_env = dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOARCH=arch)
         subprocess.run(["go", "build", "-o", str(output) + "/", "./cmd/..."], cwd=ROOT,
-                       env=dict(os.environ, CGO_ENABLED="0", GOOS="linux", GOARCH=arch), check=True)
+                       env=target_env, check=True)
+        if read(self.config / "deployment.json")["fixture_model"]:
+            subprocess.run(["go", "build", "-o", str(output / "edge-testfixture"), "./deploy/dev/testfixture"],
+                           cwd=ROOT, env=target_env, check=True)
 
     def local_request(self, url, method, body=None, token=None):
         # The enrollment and Vault listeners are reachable from the app container.
@@ -267,9 +326,18 @@ class Stack:
         write(token_file, token["auth"]["client_token"] + "\n")
 
     def browser(self):
+        class LocalHTTPS(urllib.request.HTTPSHandler):
+            def https_open(self, req):
+                def connect(host, **kwargs):
+                    conn = http.client.HTTPSConnection(host, **kwargs)
+                    if conn.host == "enrollment.localhost":
+                        conn._create_connection = lambda address, *args: socket.create_connection(("127.0.0.1", address[1]), *args)
+                    return conn
+                return self.do_open(connect, req, context=self._context)
+
         return urllib.request.build_opener(
             urllib.request.ProxyHandler({}),
-            urllib.request.HTTPSHandler(context=ssl.create_default_context(cafile=self.ca)),
+            LocalHTTPS(context=ssl.create_default_context(cafile=self.ca)),
             urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
         )
 
@@ -306,6 +374,7 @@ class Stack:
             try:
                 self.login(browser, self.center, True)
                 self.login(browser, self.viewer, False)
+                self.login(browser, self.enrollment, True)
                 break
             except (urllib.error.URLError, ConnectionError):
                 if attempt == 29:
@@ -315,40 +384,45 @@ class Stack:
         if owner != read(self.config / "center.json")["admins"][0] or call("/v1/session", origin=self.viewer) != owner:
             raise RuntimeError("Unexpected Center or Viewer login identity")
 
-        worker = self.config / "worker"
-        worker.mkdir(exist_ok=True)
-        if not (worker / "certificate.pem").exists():
-            creds = call("/v1/admin/workers", {"id": WORKER})
-            write(worker / "key.pem", creds["key_pem"])
-            write(worker / "sign-key.pem", creds["sign_key_pem"])
-            write(worker / "certificate.pem", creds["certificate_pem"])
-        if not (worker / "trust.json").exists():
-            openssl("pkey", "-in", worker / "sign-key.pem", "-pubout", "-out", worker / "sign-public.pem")
-            write_json(worker / "trust.json", {
-                "workers": [{"worker_id": WORKER, "sign_public_key": "sign-public.pem"}],
-            })
+        def enrollment_form(path, values):
+            req = urllib.request.Request(self.enrollment + path, urllib.parse.urlencode(values).encode(),
+                                         {"Origin": self.enrollment, "Accept": "application/json"})
+            with browser.open(req, timeout=10) as response:
+                return json.load(response)
 
-        executor = self.config / "executor"
-        executor.mkdir(exist_ok=True)
-        if not (executor / "certificate.pem").exists():
-            key = executor / "key.pem"
-            if not key.exists():
-                openssl("genpkey", "-algorithm", "ED25519", "-out", key)
-            invite_path = executor / "invite.json"
-            if invite_path.exists() and time.time() - invite_path.stat().st_mtime < 300:
-                invite = read(invite_path)
-            else:
-                invite = call("/v1/admin/executor/invites", {
-                    "executor_id": EXECUTOR, "name": "local-dev-executor", "expires_in_seconds": 300,
-                })
-                write_json(invite_path, invite)
-            csr = subprocess.check_output(["openssl", "req", "-new", "-key", str(key), "-subj", f"/CN={EXECUTOR}", "-outform", "DER"])
-            response = self.local_request(
-                f"https://127.0.0.1:{self.base + 2}/v1/executor/enrollment/redeem", "POST",
-                {"invitation_id": invite["ID"], "token": invite["Token"], "csr_der": base64.b64encode(csr).decode()},
-            )
-            write(executor / "certificate.pem", ssl.DER_cert_to_PEM_cert(base64.b64decode(response["certificate_der"])))
-            invite_path.unlink()
+        output_key = self.compose("exec", "-T", "app", "/zeroloop-bin/zeroloop-executor", "hpke-keygen",
+                                  "/stack/hpke/output.key", text=True, stdout=subprocess.PIPE).stdout.strip()
+        enrollment_form("/output-key", {"public_key": output_key})
+
+        worker = self.config / "worker"
+        worker.mkdir(exist_ok=True, mode=0o700)
+        if not (worker / "certificate.pem").exists():
+            invite = enrollment_form("/invite", {"role": "worker", "node": WORKER})["Invite"]
+            # The development host prepares the Worker credentials. The edge
+            # Executor below redeems from its isolated network.
+            self.compose("exec", "-T", "app", "sh", "-c",
+                         'mkdir -p /runtime/workers/bootstrap; exec /zeroloop-bin/zeroloop-worker redeem "$@"',
+                         "redeem", "-enroll-url", "https://center:28445", "-ca", "/stack/redemption-ca.pem",
+                         "-invite-id", invite["ID"], "-out-dir", "/runtime/workers/bootstrap",
+                         input=invite["Token"], text=True)
+            for name in ("key.pem", "sign-key.pem", "certificate.pem"):
+                data = self.compose("exec", "-T", "app", "cat", f"/runtime/workers/bootstrap/{name}",
+                                    stdout=subprocess.PIPE).stdout
+                (worker / name).write_bytes(data)
+        openssl("pkey", "-in", worker / "sign-key.pem", "-pubout", "-out", self.edge_files / "sign-public.pem")
+        write_json(self.edge_files / "trust.json", {
+            "workers": [{"worker_id": WORKER, "sign_public_key": "sign-public.pem"}],
+        })
+
+        existing = self.compose("exec", "-T", "executor", "sh", "-c",
+                                'test ! -f /runtime/executor/certificate.pem || printf ready',
+                                text=True, stdout=subprocess.PIPE).stdout
+        if not existing:
+            invite = enrollment_form("/invite", {"role": "executor", "node": EXECUTOR, "name": "local-dev-executor"})["Invite"]
+            self.compose("exec", "-T", "executor", "/zeroloop-bin/zeroloop-executor", "redeem",
+                         "-enroll-url", "https://center:28445", "-ca", "/stack/redemption-ca.pem",
+                         "-invite-id", invite["ID"], "-out-dir", "/runtime/executor",
+                         input=invite["Token"], text=True)
 
         workspace_api = f"/v1/workspaces/{WORKSPACE}/agents"
         if not any(item["id"] == WORKSPACE for item in call("/v1/workspaces")):
@@ -358,9 +432,9 @@ class Stack:
         try:
             call("/v1/admin/policy", {"previous": 0, "grants": [{
                 "request": {"User": owner, "WorkspaceID": WORKSPACE, "AgentID": AGENT,
-                            "ExecutorID": EXECUTOR, "Operation": "task"},
+                            "ExecutorID": EXECUTOR, "Operation": operation},
                 "user_allows": True, "agent_allows": True, "executor_allows": True,
-            }]})
+            } for operation in (("task", "shell") if read(self.config / "deployment.json")["fixture_model"] else ("task",))]})
         except urllib.error.HTTPError as exc:
             if exc.code != 409:
                 raise
@@ -369,12 +443,13 @@ class Stack:
     def up(self, model_path):
         self.prepare(model_path)
         self.build()
-        self.compose("up", "-d", "--force-recreate")
+        self.compose("up", "-d", "--build", "--force-recreate")
         self.unseal()
         self.provision()
         self.compose("ps")
         print(f"Center  {self.center}/app/workspaces")
         print(f"Viewer  {self.viewer}/")
+        print(f"Enrollment  {self.enrollment}/")
         print(f"Login   {self.config / 'login.json'}")
         print(f"CA      {self.ca}")
 

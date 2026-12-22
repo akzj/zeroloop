@@ -13,6 +13,8 @@ import (
 )
 
 // Client is the Center-facing Executor adapter for zeroloop.executor.v1.
+var ErrResultConflict = errors.New("Executor result conflicts with committed dispatch")
+
 type Client struct {
 	HTTP    *http.Client
 	BaseURL string // https://loopback-or-private/host:port
@@ -20,7 +22,9 @@ type Client struct {
 	Launch  func(context.Context, Offer) (centertask.Payload, []byte, error)
 	Execute func(context.Context, Offer, centertask.Payload) (int, string, error)
 	// Replay rejects relaunch of the same job ID. Nil defaults to an in-memory guard.
-	Replay centertask.ReplayGuard
+	Replay      centertask.ReplayGuard
+	Recover     func(context.Context, func(Offer, int, string) error) error
+	Acknowledge func(Offer) error
 }
 
 type Offer struct {
@@ -36,15 +40,32 @@ func (c *Client) Run(ctx context.Context) error {
 	if c.Replay == nil {
 		c.Replay = centertask.NewMemoryReplay()
 	}
+	protocol := subprotocol
+	if c.Recover != nil {
+		protocol = recoverProtocol
+	}
 	conn, _, err := websocket.Dial(ctx, c.BaseURL+"/v1/executor", &websocket.DialOptions{
 		HTTPClient:   c.HTTP,
-		Subprotocols: []string{subprotocol},
+		Subprotocols: []string{protocol},
 	})
 	if err != nil {
 		return err
 	}
 	defer conn.CloseNow()
 	conn.SetReadLimit(8192)
+	if conn.Subprotocol() != protocol {
+		return errors.New("Executor protocol mismatch")
+	}
+	if c.Recover != nil {
+		if err := c.Recover(ctx, func(offer Offer, code int, ref string) error {
+			return c.finish(ctx, conn, offer, code, ref)
+		}); err != nil {
+			return err
+		}
+		if err := c.write(ctx, conn, map[string]string{"type": "ready"}); err != nil {
+			return err
+		}
+	}
 	for {
 		kind, data, err := conn.Read(ctx)
 		if err != nil {
@@ -93,6 +114,11 @@ func (c *Client) Run(ctx context.Context) error {
 		if err := c.finish(ctx, conn, offer, code, logsRef); err != nil {
 			return err
 		}
+		if c.Acknowledge != nil {
+			if err := c.Acknowledge(offer); err != nil {
+				return err
+			}
+		}
 	}
 }
 
@@ -104,6 +130,8 @@ func (c *Client) finish(ctx context.Context, conn *websocket.Conn, offer Offer, 
 	if err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
 	if err := conn.Write(ctx, websocket.MessageText, body); err != nil {
 		return err
 	}
@@ -127,6 +155,10 @@ func (c *Client) readAck(ctx context.Context, conn *websocket.Conn, want string,
 		return outgoing{}, err
 	}
 	var frame outgoing
+	if kind == websocket.MessageText && json.Unmarshal(data, &frame) == nil &&
+		frame.Type == "result_conflict" && want == "result_ack" && frame.JobID == offer.JobID && frame.DispatchID == offer.DispatchID {
+		return outgoing{}, ErrResultConflict
+	}
 	if kind != websocket.MessageText || json.Unmarshal(data, &frame) != nil || frame.Type != want || frame.JobID != offer.JobID || frame.DispatchID != offer.DispatchID {
 		return outgoing{}, fmt.Errorf("unexpected ack %s", data)
 	}

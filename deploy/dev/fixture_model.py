@@ -1,0 +1,64 @@
+"""Deterministic Responses fixture for the isolated development test."""
+
+import itertools
+import json
+import re
+import ssl
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+from threading import Thread
+
+COUNTER = itertools.count()
+REQUESTS = set()
+
+
+def tool(response_id, name, args):
+    return {"type": "function_call", "call_id": f"fixture-{response_id}-{name}",
+            "name": name, "arguments": json.dumps(args)}
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def do_POST(self):
+        if self.path != "/v1/responses":
+            self.send_error(404)
+            return
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        inputs = json.dumps(request.get("input", []))
+        for item in request.get("input", []):
+            if isinstance(item, dict) and item.get("type") == "function_call_output":
+                with Path("/runtime/fixture-observations").open("a") as output:
+                    output.write(json.dumps(item) + "\n")
+
+        number = next(COUNTER)
+        output = []
+        markers = re.findall(r"ZL_EDGE_(RUN|READ)_([a-zA-Z0-9]+)", inputs)
+        for action, value in reversed(markers):
+            if (action, value) in REQUESTS:
+                continue
+            REQUESTS.add((action, value))
+            if action == "RUN":
+                script = f"echo run >> {value}.count; echo snapshot-{value}; sleep 7; echo final-{value}"
+                output.append(tool(number, "exec_command", {"executor_id": "dev-executor", "shell": script,
+                                                            "intent": "verify encrypted output delivery"}))
+            else:
+                output.append(tool(number, "read_job", {"executor_id": "dev-executor", "job_id": value,
+                                                       "offset": 0, "size": 4096, "timeout_sec": 0}))
+            break
+        output.append(tool(number, "wait", {}))
+        raw = json.dumps({"id": f"fixture-{number}", "status": "completed", "output": output}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def log_message(self, *_):
+        pass
+
+
+def start_fixture():
+    server = HTTPServer(("127.0.0.1", 28900), Fixture)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain("/stack/web.pem", "/stack/web-key.pem")
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    Thread(target=server.serve_forever, daemon=True).start()

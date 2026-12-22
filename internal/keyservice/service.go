@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerstore"
@@ -40,6 +41,7 @@ type Workspace struct {
 type Job struct {
 	ID, Workspace, Agent, Executor string
 	Worker                         string `json:",omitempty"`
+	ContentRef, ContentHash        string `json:",omitempty"`
 }
 
 type Request struct {
@@ -92,6 +94,8 @@ type Service struct {
 	vault      wrapper
 	store      jobStore
 	now        func() time.Time
+	EdgeKeys   map[string]*ecdh.PrivateKey
+	Registry   centeridentity.Registry
 }
 
 func Open(path, key string, workspaces map[string]Workspace, executors map[string]bool, vault wrapper, store jobStore) (*Service, error) {
@@ -108,11 +112,32 @@ func Open(path, key string, workspaces map[string]Workspace, executors map[strin
 	return s, nil
 }
 
-func (s *Service) register(worker string, job Job) error {
+func (s *Service) executorEnabled(ctx context.Context, id string) bool {
+	if s.Registry == nil {
+		return s.executors[id]
+	}
+	b, err := s.Registry.Binding(ctx, centeridentity.Node{Role: centeridentity.Executor, ID: id})
+	return err == nil && b.Enabled
+}
+
+func (s *Service) Register(ctx context.Context, worker string, job Job) error {
+	if !taskID.MatchString(job.ContentRef) || len(job.ContentHash) != 64 {
+		return ErrDenied
+	}
+	if _, err := hex.DecodeString(job.ContentHash); err != nil {
+		return ErrDenied
+	}
+	return s.register(ctx, worker, job)
+}
+
+func (s *Service) register(ctx context.Context, worker string, job Job) error {
+	if !s.executorEnabled(ctx, job.Executor) {
+		return ErrDenied
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !taskID.MatchString(job.ID) || !taskID.MatchString(job.Workspace) || !taskID.MatchString(job.Agent) || worker == "" ||
-		s.workspaces[job.Workspace].Worker != worker || !s.executors[job.Executor] {
+		s.workspaces[job.Workspace].Worker != worker {
 		return ErrDenied
 	}
 	job.Worker = worker
@@ -173,9 +198,26 @@ func version(env centersecret.Envelope) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func readableEnvelope(env centersecret.Envelope) bool {
+	return env.Version == centersecret.EdgeVersion && env.Valid() || env.Version == 0 && centersecret.IsTransitWrap(env.WrappedKey)
+}
+
+func edgeScope(job Job, kind objectKind, ref string) centersecret.Scope {
+	scope := centersecret.Scope{JobID: job.ID, Ref: ref}
+	switch kind {
+	case taskInput:
+		scope.Purpose = centersecret.Input
+	case outputSnapshot:
+		scope.Purpose = centersecret.Snapshot
+	case finalOutput:
+		scope.Purpose = centersecret.FinalOutput
+	}
+	return scope
+}
+
 func (s *Service) sealed(ctx context.Context, id string) (centersecret.Envelope, error) {
 	env, err := s.store.GetSealed(ctx, id+"-logs")
-	if errors.Is(err, centerstore.ErrNotFound) || err == nil && !centersecret.IsTransitWrap(env.WrappedKey) {
+	if errors.Is(err, centerstore.ErrNotFound) || err == nil && !readableEnvelope(env) {
 		return centersecret.Envelope{}, ErrMissing
 	}
 	if err != nil {
@@ -208,7 +250,7 @@ func (s *Service) SealInput(ctx context.Context, worker string, job Job, ref str
 	if !taskID.MatchString(ref) || len(plain) == 0 || len(plain) > remoteexec.MaxShellBytes {
 		return centersecret.Envelope{}, ErrDenied
 	}
-	if err := s.register(worker, job); err != nil {
+	if err := s.register(ctx, worker, job); err != nil {
 		return centersecret.Envelope{}, err
 	}
 	return s.seal(ctx, s.job(job.ID), taskInput, ref, plain)
@@ -248,17 +290,17 @@ func (s *Service) ReadInput(ctx context.Context, user centerpolicy.Subject, scop
 		User: user, WorkspaceID: job.Workspace, AgentID: job.Agent, ExecutorID: job.Executor,
 	}
 	ref := stored.Spec.ContentRef
-	if stored.Spec.ID != job.ID || !ownerScope.Owns(stored) || !taskID.MatchString(ref) {
+	if stored.Spec.ID != job.ID || !ownerScope.Owns(stored) || !taskID.MatchString(ref) || (job.ContentRef != "" && job.ContentRef != ref) {
 		return nil, ErrDenied
 	}
 	env, err := s.store.GetSealed(ctx, ref)
-	if errors.Is(err, centerstore.ErrNotFound) || (err == nil && !centersecret.IsTransitWrap(env.WrappedKey)) {
+	if errors.Is(err, centerstore.ErrNotFound) || (err == nil && !readableEnvelope(env)) {
 		return nil, ErrMissing
 	}
 	if err != nil {
 		return nil, ErrUnavailable
 	}
-	if len(env.Ciphertext) > remoteexec.MaxShellBytes+16 {
+	if len(env.Ciphertext) > remoteexec.MaxShellBytes+16 || (job.ContentHash != "" && job.ContentHash != version(env)) {
 		return nil, ErrDenied
 	}
 	return s.open(ctx, job, taskInput, ref, env)
@@ -286,6 +328,16 @@ func (s *Service) seal(ctx context.Context, job Job, kind objectKind, ref string
 }
 
 func (s *Service) open(ctx context.Context, job Job, kind objectKind, ref string, env centersecret.Envelope) ([]byte, error) {
+	if env.Version == centersecret.EdgeVersion {
+		plain, err := centersecret.OpenEdge(edgeScope(job, kind, ref), env, s.EdgeKeys)
+		if err != nil {
+			return nil, ErrDenied
+		}
+		return plain, nil
+	}
+	if env.Version != 0 {
+		return nil, ErrDenied
+	}
 	key, err := s.vault.Unwrap(ctx, s.key, binding(job, kind, ref, env), env.WrappedKey)
 	if err != nil {
 		return nil, err
@@ -362,7 +414,7 @@ func (s *Service) Decide(ctx context.Context, user centerpolicy.Subject, id stri
 	s.mu.Lock()
 	row := s.state.Tickets[id]
 	s.mu.Unlock()
-	if !s.owns(row.Job, user) || !s.executors[row.Job.Executor] || !s.now().Before(row.ExpiresAt) {
+	if !s.owns(row.Job, user) || !s.executorEnabled(ctx, row.Job.Executor) || !s.now().Before(row.ExpiresAt) {
 		return ErrDenied
 	}
 	status := "rejected"
@@ -384,7 +436,15 @@ func (s *Service) Decide(ctx context.Context, user centerpolicy.Subject, id stri
 		if version(env) != row.ObjectVersion {
 			return ErrDenied
 		}
-		dek, err := s.vault.Unwrap(ctx, s.key, binding(row.Job, finalOutput, "", env), env.WrappedKey)
+		var dek []byte
+		if env.Version == centersecret.EdgeVersion {
+			dek, err = centersecret.UnwrapEdge(edgeScope(row.Job, finalOutput, ""), env, s.EdgeKeys)
+			if err != nil {
+				err = ErrDenied
+			}
+		} else {
+			dek, err = s.vault.Unwrap(ctx, s.key, binding(row.Job, finalOutput, "", env), env.WrappedKey)
+		}
 		if err != nil {
 			return err
 		}
@@ -429,7 +489,7 @@ func (s *Service) Collect(ctx context.Context, executor, id string) (Ticket, Rel
 	s.mu.Lock()
 	row := s.state.Tickets[id]
 	s.mu.Unlock()
-	if executor == "" || row.Job.Executor != executor || !s.executors[executor] || row.Status != "released" || !s.owns(row.Job, row.DecidedBy) || !s.now().Before(row.ExpiresAt) {
+	if executor == "" || row.Job.Executor != executor || !s.executorEnabled(ctx, executor) || row.Status != "released" || !s.owns(row.Job, row.DecidedBy) || !s.now().Before(row.ExpiresAt) {
 		return Ticket{}, Release{}, ErrDenied
 	}
 	env, err := s.sealed(ctx, row.Job.ID)
@@ -440,5 +500,6 @@ func (s *Service) Collect(ctx context.Context, executor, id string) (Ticket, Rel
 		return Ticket{}, Release{}, ErrDenied
 	}
 	env.WrappedKey = nil
+	env.Recipients = nil
 	return row.Ticket, Release{SealedKey: bytes.Clone(row.SealedKey), Log: env}, nil
 }

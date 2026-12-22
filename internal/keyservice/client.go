@@ -120,3 +120,23 @@ func (c *Client) Decide(ctx context.Context, user centerpolicy.Subject, ticket s
 	_, err := c.call(ctx, "decide", apiRequest{User: user, TicketID: ticket, Approve: approve})
 	return err
 }
+
+func (c *Client) Register(ctx context.Context, job Job) error {
+	_, err := c.call(ctx, "register", apiRequest{Job: job})
+	return err
+}
+
+func (c *Client) SubmitFor(ctx context.Context, node string, q Request) error {
+	_, err := c.call(ctx, "submit", apiRequest{Node: node, Approval: q})
+	return err
+}
+
+type Collection struct {
+	Ticket  Ticket
+	Release Release
+}
+
+func (c *Client) CollectFor(ctx context.Context, node, ticket string) (Collection, error) {
+	r, err := c.call(ctx, "collect", apiRequest{Node: node, TicketID: ticket})
+	return Collection{r.Ticket, r.Release}, err
+}

@@ -2,9 +2,7 @@ package main
 
 import (
 	"context"
-	"crypto/ecdh"
 	"crypto/hpke"
-	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,6 +10,7 @@ import (
 	"os"
 
 	"github.com/akzj/zeroloop/internal/centersecret"
+	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/keyservice"
 )
 
@@ -26,7 +25,10 @@ func logAccess(ctx context.Context, args []string, log io.Writer) int {
 func executeLogAccess(ctx context.Context, args []string, out, log io.Writer) error {
 	flags := flag.NewFlagSet("log-access", flag.ContinueOnError)
 	flags.SetOutput(log)
-	socket := flags.String("socket", "", "Key Service socket")
+	origin := flags.String("url", "", "Center Executor HTTPS origin")
+	certFile := flags.String("cert", "", "Executor client certificate PEM")
+	tlsKey := flags.String("tls-key", "", "Executor client private key PEM")
+	ca := flags.String("ca", "", "Center server CA PEM")
 	ticket := flags.String("ticket", "", "unique approval request identifier")
 	keyFile := flags.String("key", "", "local ephemeral private key file")
 	job := flags.String("job", "", "job identifier (submit)")
@@ -40,32 +42,37 @@ func executeLogAccess(ctx context.Context, args []string, out, log io.Writer) er
 	if *ticket == "" || *keyFile == "" || flags.NArg() != 0 {
 		return errors.New("log-access requires -ticket and -key")
 	}
-	client, err := keyservice.NewClient(*socket, os.Getenv("ZEROLOOP_KEY_SERVICE_TOKEN"))
+	client, cert, base, _, err := executorHTTP(*origin, *certFile, *tlsKey, *ca)
 	if err != nil {
 		return err
 	}
-	defer client.Close()
+	defer client.CloseIdleConnections()
 
 	switch args[0] {
 	case "submit":
 		if *job == "" || *purpose == "" {
 			return errors.New("submit requires -job and -purpose")
 		}
-		private, err := loadRecipient(*keyFile, true)
+		private, err := centersecret.LoadKey(*keyFile, true)
 		if err != nil {
 			return err
 		}
-		return client.Submit(ctx, keyservice.Request{
+		return edgeauth.SignedCall(ctx, client, base, edgeauth.SubmitPath, edgeauth.Submit, cert, keyservice.Request{
 			JobID: *job, TicketID: *ticket, Purpose: *purpose, Recipient: private.PublicKey().Bytes(),
-		})
+		}, &struct{}{})
 	case "collect":
-		private, err := loadRecipient(*keyFile, false)
+		private, err := centersecret.LoadKey(*keyFile, false)
 		if err != nil {
 			return err
 		}
-		metadata, release, err := client.Collect(ctx, *ticket)
+		var result keyservice.Collection
+		err = edgeauth.SignedCall(ctx, client, base, edgeauth.CollectPath, edgeauth.Collect, cert, *ticket, &result)
+		metadata, release := result.Ticket, result.Release
 		if err != nil {
 			return err
+		}
+		if metadata.ID != *ticket {
+			return errors.New("approval response refers to a different ticket")
 		}
 		key, err := hpke.NewDHKEMPrivateKey(private)
 		if err != nil {
@@ -76,7 +83,12 @@ func executeLogAccess(ctx context.Context, args []string, out, log io.Writer) er
 			return err
 		}
 		defer clear(dek)
-		plain, err := centersecret.Decrypt(dek, release.Log)
+		var plain []byte
+		if release.Log.Version == centersecret.EdgeVersion {
+			plain, err = centersecret.OpenEdgeData(centersecret.Scope{JobID: metadata.Job.ID, Purpose: centersecret.FinalOutput}, release.Log, dek)
+		} else {
+			plain, err = centersecret.Decrypt(dek, release.Log)
+		}
 		if err != nil {
 			return err
 		}
@@ -85,40 +97,4 @@ func executeLogAccess(ctx context.Context, args []string, out, log io.Writer) er
 	default:
 		return errors.New("log-access requires submit or collect")
 	}
-}
-
-func loadRecipient(path string, create bool) (*ecdh.PrivateKey, error) {
-	if info, err := os.Lstat(path); err == nil {
-		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() != 32 {
-			return nil, errors.New("recipient key must be a private X25519 key file")
-		}
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return nil, err
-		}
-		defer clear(raw)
-		return ecdh.X25519().NewPrivateKey(raw)
-	} else if !create || !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-
-	private, err := ecdh.X25519().GenerateKey(rand.Reader)
-	if err != nil {
-		return nil, err
-	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return nil, err
-	}
-	raw := private.Bytes()
-	defer clear(raw)
-	if _, err := f.Write(raw); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	return private, f.Close()
 }

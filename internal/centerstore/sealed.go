@@ -7,9 +7,6 @@ import (
 	"github.com/akzj/zeroloop/internal/centersecret"
 )
 
-// Cap sealed object ciphertext so the JSON development snapshot stays bounded.
-const maxSealedCiphertext = 1 << 20
-
 // SealedObjects persists centersecret envelopes. Center stores ciphertext only
 // and never holds the seal master.
 type SealedObjects interface {
@@ -29,15 +26,11 @@ func (s snapshot) validSealed() bool {
 }
 
 func validSealedEnvelope(env centersecret.Envelope) bool {
-	return len(env.Nonce) > 0 && len(env.Ciphertext) > 0 && len(env.Ciphertext) <= maxSealedCiphertext && len(env.WrappedKey) > 0
+	return env.Valid()
 }
 
 func cloneSealed(env centersecret.Envelope) centersecret.Envelope {
-	return centersecret.Envelope{
-		Nonce:      append([]byte(nil), env.Nonce...),
-		Ciphertext: append([]byte(nil), env.Ciphertext...),
-		WrappedKey: append([]byte(nil), env.WrappedKey...),
-	}
+	return env.Clone()
 }
 
 func (j *JSON) PutSealed(ctx context.Context, id string, env centersecret.Envelope) error {

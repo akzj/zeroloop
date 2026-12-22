@@ -1,10 +1,11 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { Link, Outlet, useMatch } from 'react-router-dom'
-import { listToolCalls, type ToolCall } from '../api'
+import { Link, Outlet, useMatch, useNavigate } from 'react-router-dom'
+import { listToolCalls, type Agent, type ToolCall } from '../api'
 import { loadCatalog, type Catalog, type WorkspaceRow } from './catalog'
 import { AgentStateBadge } from './AgentStateBadge'
 import { agentStateKey, useAgentStates, type AgentStates } from './useAgentStates'
 import styles from './Workbench.module.css'
+import { CreateAgentDialog } from './CreateAgentDialog'
 import { ToolPreviewCard } from './ToolPreviewCard'
 import { AgentContextLink } from './AgentContext'
 import { useWorkspaceContext } from './useWorkspaceContext'
@@ -16,6 +17,8 @@ function agentPath(workspace: string, agent: string) {
 }
 
 export function Workbench() {
+  const navigate = useNavigate()
+  const [createIn, setCreateIn] = useState<string | null>(null)
   const active = useMatch('/app/workspaces/:ws/agents/:agent')
   const ws = active?.params.ws
   const agent = active?.params.agent
@@ -51,6 +54,20 @@ export function Workbench() {
     })
   }
 
+  function agentCreated(workspace: string, created: Agent) {
+    setRows(current => current.map(row => row.workspace.id === workspace ? {
+      ...row, agents: [...row.agents.filter(agent => agent.agent_id !== created.agent_id), created],
+    } : row))
+    setCollapsed(current => {
+      const next = new Set(current)
+      next.delete(workspace)
+      return next
+    })
+    setCreateIn(null)
+    setPane('chat')
+    void navigate(agentPath(workspace, created.agent_id))
+  }
+
   return (
     <section className={styles.workbench} data-pane={pane} aria-label="Agent workbench">
       <nav className={styles.panes} aria-label="Workbench panels">
@@ -77,11 +94,15 @@ export function Workbench() {
               const open = !collapsed.has(workspace.id)
               return (
                 <div key={workspace.id} className={styles.group}>
-                  <button type="button" className={styles.workspace} aria-expanded={open} onClick={() => toggleWorkspace(workspace.id)}>
-                    <span aria-hidden="true" className={open ? styles.chevronOpen : styles.chevron} />
-                    <span aria-hidden="true" className={styles.folder} />
-                    <span className={styles.ellipsis} title={workspace.id}>{workspace.id}</span>
-                  </button>
+                  <div className={styles.workspaceRow}>
+                    <button type="button" className={styles.workspace} aria-expanded={open} onClick={() => toggleWorkspace(workspace.id)}>
+                      <span aria-hidden="true" className={open ? styles.chevronOpen : styles.chevron} />
+                      <span aria-hidden="true" className={styles.folder} />
+                      <span className={styles.ellipsis} title={workspace.id}>{workspace.id}</span>
+                    </button>
+                    <button type="button" className={styles.addAgent} aria-label={`Create agent in ${workspace.id}`}
+                      aria-haspopup="dialog" title="Create agent" onClick={() => setCreateIn(workspace.id)}>+</button>
+                  </div>
                   <WorkspaceAgents workspace={workspace.id} agents={agents} open={open} states={agentStates}
                     selectChat={() => setPane('chat')} />
                 </div>
@@ -102,6 +123,8 @@ export function Workbench() {
         {ws && agent ? <ToolHistory key={JSON.stringify([ws, agent])} workspace={ws} agent={agent} /> :
           <p className={styles.empty}>Open an Agent to see its tool calls.</p>}
       </aside>
+      {createIn !== null && <CreateAgentDialog key={createIn} workspace={createIn}
+        onDismiss={() => setCreateIn(null)} onCreated={created => agentCreated(createIn, created)} />}
     </section>
   )
 }

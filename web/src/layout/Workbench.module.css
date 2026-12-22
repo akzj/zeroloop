@@ -264,3 +264,30 @@
   border-radius: 5px;
   background: #1d1d22;
 }
+
+.workspaceRow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px; }
+.addAgent {
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  min-width: 32px;
+  padding: 3px 8px;
+  color: #c1c5d6;
+  font: inherit;
+  cursor: pointer;
+}
+.addAgent:hover:not(:disabled), .addAgent:focus-visible { background: #242428; color: #fff; border-color: #40404a; }
+.addAgent:disabled { opacity: .55; cursor: default; }
+.createAgentDialog {
+  box-sizing: border-box;
+  width: min(400px, calc(100vw - 32px));
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 20px;
+  color: #e7e7ed;
+  background: var(--panel);
+}
+.createAgentDialog::backdrop { background: #0009; }
+.createAgentDialog h2 { font-size: 17px; margin: 0 0 8px; }
+.createAgentDialog > p { margin: 0 0 16px; color: var(--muted); overflow-wrap: anywhere; }
+.createAgentActions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }

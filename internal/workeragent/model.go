@@ -101,7 +101,14 @@ func directModel(c Config) (zeroloop.Model, zeroloop.UpdateContext, func(), erro
 		})
 	}
 	if c.ToolHTTP != nil {
-		instructions += " Use " + centerprotocol.ToolSendTo + " to publish user-visible messages (id=user) or to message a peer Agent. You can send zero or more messages for any input. Use " + centerprotocol.ToolListExecutors + " before starting an Executor job."
+		instructions += " Use " + centerprotocol.ToolSendTo + " to publish user-visible messages (id=user) or to message a peer Agent. You can send zero or more messages for any input."
+		if c.Jobs != nil {
+			instructions += " Reuse an executor_id already known to support the operation in this workspace. Reuse the executor_id associated with a job when reading or cancelling it." +
+				" Call " + centerprotocol.ToolListExecutors + " only if you lack a suitable executor_id, need to select a different Executor, or a tool reports that the selected Executor is unavailable or unauthorized." +
+				" One successful lookup is enough for successive commands on the same Executor. Keep the executor_id and its allowed operations in working memory while the task continues." +
+				" Call " + centerprotocol.ToolReadJob + " only while a job is pending or running, when its current output or status is needed." +
+				" Stop polling as soon as a tool response or job_finished event reports a terminal state. Use any output already returned by " + centerprotocol.ToolExecCommand + " or earlier reads. Do not call " + centerprotocol.ToolReadJob + " again for that job."
+		}
 	}
 	for _, tool := range agentToolDefinitions(c) {
 		chatTools = append(chatTools, chatcompletions.Tool{Name: tool.name, Description: tool.description, Parameters: tool.schema})

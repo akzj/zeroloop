@@ -24,6 +24,8 @@ import (
 	"github.com/akzj/zeroloop/internal/remoteexec"
 )
 
+const execCommandWait = 15 * time.Second
+
 type toolClient struct {
 	http *http.Client
 	base string
@@ -229,7 +231,7 @@ func (t taskTools) runTool(ctx context.Context, ref zeroloop.AgentRef, d zeroloo
 			return nil, err
 		}
 		q.JobID = job["job_id"]
-		result, err := t.readJob(ctx, source, q, 0, 2048, 5*time.Second, true)
+		result, err := t.readJob(ctx, source, q, 0, 2048, execCommandWait, true)
 		if err != nil {
 			return job, nil
 		}
@@ -356,14 +358,14 @@ func agentToolDefinitions(c Config) []toolDefinition {
 	}
 	if c.ToolHTTP != nil && c.Jobs != nil {
 		tools = append(tools,
-			toolDefinition{centerprotocol.ToolExecCommand, fmt.Sprintf("Run Bash in the authorized Executor's host working directory. Multiline scripts and here-documents are accepted, up to %d KiB of script text. Returns output if available and a job_id within the initial five-second wait.", remoteexec.MaxShellBytes>>10), schema(map[string]any{
+			toolDefinition{centerprotocol.ToolExecCommand, fmt.Sprintf("Run Bash in the authorized Executor's host working directory. Multiline scripts and here-documents are accepted, up to %d KiB of script text. After submission, waits up to %s for completion and returns the job_id and any available output.", remoteexec.MaxShellBytes>>10, execCommandWait), schema(map[string]any{
 				"executor_id": text, "shell": text,
 				"intent": map[string]string{"type": "string", "description": fmt.Sprintf("One plain-language sentence, up to %d characters, explaining what this command will do. Use the user's language and omit credentials.", centerprotocol.MaxExecIntentChars)},
 			})},
-			toolDefinition{centerprotocol.ToolListExecutors, "List Executors and operations granted to this Agent.", schema(map[string]any{})},
+			toolDefinition{centerprotocol.ToolListExecutors, "Discover Executors and their allowed operations when no suitable executor_id is known, or refresh after a change in availability or authorization. Reuse a known executor_id for successive commands and job operations.", schema(map[string]any{})},
 			toolDefinition{centerprotocol.ToolJobs, "List this Agent's jobs on the given Executor.", schema(map[string]any{"executor_id": text})},
 			toolDefinition{centerprotocol.ToolCancelJob, "Request cancellation of this Agent's job on the specified Executor.", schema(map[string]any{"executor_id": text, "job_id": text})},
-			toolDefinition{centerprotocol.ToolReadJob, "Read a byte range of output and current job status. timeout_sec=null defaults to 5; range 0–5 seconds, size 1–8192.", schema(map[string]any{"executor_id": text, "job_id": text, "offset": number, "size": number, "timeout_sec": map[string]any{"type": []string{"integer", "null"}}})},
+			toolDefinition{centerprotocol.ToolReadJob, "Read new output or check status while a job is pending or running. Stop calling once any tool response or job_finished event reports a terminal state. Use next_offset for subsequent reads while the job is active. timeout_sec=null defaults to 5; range 0–5 seconds, size 1–8192.", schema(map[string]any{"executor_id": text, "job_id": text, "offset": number, "size": number, "timeout_sec": map[string]any{"type": []string{"integer", "null"}}})},
 		)
 	}
 	return tools

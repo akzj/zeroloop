@@ -78,7 +78,7 @@ func TestAgentJobToolsKeepScopeAndPersistState(t *testing.T) {
 		t.Fatal(err)
 	}
 	read, err := reopened.ReadAgentJob(ctx, JobReadRequest{Scope: scope, ID: "job"})
-	if err != nil || !read.Job.CancelRequested || read.Job.OutputBytes != 6 || read.Output == nil || !sealedEqual(*read.Output, content) {
+	if err != nil || !read.Job.CancelRequested || read.Job.OutputBytes != 6 || read.Output == nil || !read.Output.Equal(content) {
 		t.Fatalf("durable result: %+v %v", read, err)
 	}
 }

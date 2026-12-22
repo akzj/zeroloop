@@ -41,35 +41,30 @@
   -cert worker.pem -key worker-key.pem -ca center-ca.pem \
   -config ~/.codex/config.toml \
   -sign-key worker-sign-key.pem \
-  -seal-master-env ZEROLOOP_SEAL_MASTER \
-  -seal-recipient <32-byte-hex> \
+  -key-service-socket "$KEY_SERVICE_SOCKET" \
   -state-dir ./worker-state
 ```
 
-`-sign-key`（Ed25519 私钥 PEM）启用 `run_registered_task`，并须同时提供 `-seal-master-env` / `-seal-recipient`：任务名先密封再提交，`content_ref` 为不透明密文引用。`-state-dir` 为必填，Worker 在其中为每个 Agent 写独立 JSON，`-max-active` 默认 32。开发用空目录启动。Worker 从节点证书读取 `worker_id` 并写入任务签名。
+`-sign-key`（Ed25519 私钥 PEM）启用 `run_registered_task`，并须同时提供 `-key-service-socket` 和该 Worker 的服务凭据。Worker 使用 Key Service 密封任务输入后再提交，`content_ref` 为不透明密文引用。`-state-dir` 为必填，Worker 在其中为每个 Agent 写独立 JSON，`-max-active` 默认 32。开发用空目录启动。Worker 从节点证书读取 `worker_id` 并写入任务签名。
 
-5. Executor 使用 `-worker-trust ./workers.json` 配置允许提交任务的 Worker。每个条目对应一个注册的 Worker，公钥路径相对配置文件解析，密封配置与该 Worker 的启动参数匹配。为每个 Worker 提供独立的环境变量和签名密钥即可共享一个 Executor。
+5. Executor 使用 `-worker-trust ./workers.json` 配置允许提交任务的 Worker。每个条目对应一个注册的 Worker，公钥路径相对配置文件解析。为每个 Worker 配置其验签公钥即可共享同一 Executor。Executor 也须提供 `-key-service-socket` 和该节点的服务凭据。
 
 ```json
 {
   "workers": [
     {
       "worker_id": "worker-a",
-      "sign_public_key": "worker-a.pub.pem",
-      "seal_master_env": "ZEROLOOP_WORKER_A_SEAL_MASTER",
-      "seal_recipient": "<32-byte-hex>"
+      "sign_public_key": "worker-a.pub.pem"
     },
     {
       "worker_id": "worker-b",
-      "sign_public_key": "worker-b.pub.pem",
-      "seal_master_env": "ZEROLOOP_WORKER_B_SEAL_MASTER",
-      "seal_recipient": "<32-byte-hex>"
+      "sign_public_key": "worker-b.pub.pem"
     }
   ]
 }
 ```
 
-Center 根据 Worker 的 mTLS 身份和登记公钥检查任务签名。Executor 使用本地配置独立验签，并按签名中的 `worker_id` 选择任务输入和输出使用的密封配置。签名或密封配置校验失败时，任务以退出码 `125` 结束，连接继续处理后续任务。
+Center 根据 Worker 的 mTLS 身份和登记公钥检查任务签名。Executor 使用本地公钥配置独立验签，再以节点身份向 Key Service 解封签名绑定的任务输入。输入解封被拒绝时，任务以退出码 `125` 结束，连接继续处理后续任务。
 
 6. SPA 上打开 **Workspaces** 创建 Workspace 和 Agent，再进入聊天发消息。**Jobs** 展示本用户的任务。Worker 离线时，已接收消息在 Center 排队。
 
@@ -110,7 +105,7 @@ go build -o zeroloop-viewer ./cmd/zeroloop-viewer
 
 ## 开发环境 Key Service
 
-Key Service 在独立进程里运行。最终输出使用每对象数据密钥加密，Vault Transit 使用绑定到 Job 和密文版本的 context 封装密钥。Center Store 只保存最终输出密文。脚本输入和运行中输出快照仍走原有 Worker 与 Executor 的密封链路。
+Key Service 在独立进程里运行。脚本、任务名、运行中输出快照和最终输出均使用每对象数据密钥加密。Vault Transit 使用绑定到 Job、用途和密文版本的 context 封装密钥，脚本还绑定签名信封引用的内容 ID。Center Store 保存密文。指定的 Executor 能解封任务输入并密封输出，登记该任务的 Worker 能解封运行中快照和最终输出。Viewer 的所有者查看与审批继续限定为最终输出。
 
 在 Vault 启用 Transit，创建 `derived=true`、`exportable=false` 的 AEAD key。给 Key Service 发放只允许调用对应 `transit/encrypt/<key>` 和 `transit/decrypt/<key>` 的 Vault token，通过 `ZEROLOOP_VAULT_TOKEN` 注入。开发 Vault 可用宿主机文件后端和回环监听。独立 Vault 部署使用 HTTPS，定期轮换服务 token，并保管 Vault 的解封凭据。
 
@@ -137,7 +132,7 @@ Key Service 使用独立目录中的 JSON 文件保存任务绑定、审批和�
 }
 ```
 
-运行 `zeroloop-key-service -config <file>`。启动 Worker、Executor 和 Viewer 时分别传 `-key-service-socket <socket>`，并通过各自的 `ZEROLOOP_KEY_SERVICE_TOKEN` 注入配置中的对应凭据。Center 的 `viewer_origin` 指向 Viewer 的独立 HTTPS 地址，用户可在工具详情打开最终输出。旧信封不提供 Viewer 链接。开发宿主使用同一系统账号和私有 Unix socket，因此这里的服务凭据隔离适用于接口权限。要求防护宿主机上同 UID 的进程失陷时，需要独立系统身份及相应的服务访问边界。
+运行 `zeroloop-key-service -config <file>`。启动 Worker、Executor 和 Viewer 时分别传 `-key-service-socket <socket>`，并通过各自的 `ZEROLOOP_KEY_SERVICE_TOKEN` 注入配置中的对应凭据。Center 的 `viewer_origin` 指向 Viewer 的独立 HTTPS 地址，用户可在工具详情打开最终输出。旧共享密钥信封不提供 Viewer 链接，也无需迁移。升级时应在无在途任务的窗口替换 Key Service、Worker 和 Executor。开发宿主使用同一系统账号和私有 Unix socket，因此这里的服务凭据隔离适用于接口权限。要求防护宿主机上同 UID 的进程失陷时，需要独立系统身份及相应的服务访问边界。
 
 在 Executor 主机使用对应节点的凭据发起申请。首次提交生成临时 X25519 私钥文件，重试需保留该文件。Viewer 首页列出当前所有者可审批的申请。
 

@@ -1,7 +1,6 @@
 package centerstore
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 
@@ -51,7 +50,7 @@ func (j *JSON) PutSealed(ctx context.Context, id string, env centersecret.Envelo
 		return err
 	}
 	if existing, ok := j.state.Sealed[id]; ok {
-		if sealedEqual(existing, env) {
+		if existing.Equal(env) {
 			return nil
 		}
 		return ErrConflict
@@ -78,11 +77,6 @@ func (j *JSON) GetSealed(ctx context.Context, id string) (centersecret.Envelope,
 	return cloneSealed(env), nil
 }
 
-func sealedEqual(a, b centersecret.Envelope) bool {
-	return bytes.Equal(a.Nonce, b.Nonce) && bytes.Equal(a.Ciphertext, b.Ciphertext) && bytes.Equal(a.WrappedKey, b.WrappedKey)
-}
-
-// Marshal helpers keep HTTP adapters from depending on encoding details.
 func EncodeSealed(env centersecret.Envelope) ([]byte, error) {
 	if !validSealedEnvelope(env) {
 		return nil, ErrInvalid

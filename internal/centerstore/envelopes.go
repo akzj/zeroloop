@@ -51,7 +51,7 @@ func (j *JSON) SubmitSealedJob(ctx context.Context, q SealedJobSubmission) (Job,
 	}
 	if existing, ok := j.state.Jobs[q.Spec.ID]; ok {
 		if existing.Spec != q.Spec || !bytes.Equal(j.state.Envelopes[q.Spec.ID], q.Envelope) ||
-			!sealedEqual(j.state.Sealed[q.Spec.ContentRef], q.Content) {
+			!j.state.Sealed[q.Spec.ContentRef].Equal(q.Content) {
 			return Job{}, ErrConflict
 		}
 		return existing, nil

@@ -59,11 +59,11 @@ func TestFinalOutputAndDurableRecipientRelease(t *testing.T) {
 	job := Job{ID: "job", Workspace: "ws", Agent: "agent.v1", Executor: "exec"}
 	job2 := job
 	job2.ID = "job2"
-	if !errors.Is(s.Register("other", job), ErrDenied) {
+	if !errors.Is(s.register("other", job), ErrDenied) {
 		t.Fatal("wrong worker registered a job")
 	}
 	for _, j := range []Job{job, job2} {
-		if err := s.Register("worker", j); err != nil {
+		if err := s.register("worker", j); err != nil {
 			t.Fatal(err)
 		}
 	}

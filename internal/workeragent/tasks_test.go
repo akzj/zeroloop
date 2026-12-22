@@ -1,6 +1,7 @@
 package workeragent
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop"
+	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
@@ -101,14 +103,8 @@ func testSessionJob(t *testing.T, tool, operation, input string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	master := make([]byte, 32)
-	if _, err := rand.Read(master); err != nil {
-		t.Fatal(err)
-	}
-	var recipient [32]byte
-	if _, err := rand.Read(recipient[:]); err != nil {
-		t.Fatal(err)
-	}
+	dataKey := make([]byte, 32)
+	rand.Read(dataKey)
 	model := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" {
 			http.Error(w, "path", 404)
@@ -131,7 +127,7 @@ func testSessionJob(t *testing.T, tool, operation, input string) {
 		Provider: "chat", BaseURL: model.URL + "/v1", Model: "fixture", CAFile: ca, Timeout: 5 * time.Second,
 		Jobs: &JobClient{
 			WorkerID: "worker-a", HTTP: jobsSrv.Client(), BaseURL: jobsSrv.URL, SignKey: signKey,
-			SealMaster: master, SealRecipient: recipient,
+			KeyService: jobFixture{key: dataKey},
 		},
 	}
 	if tool == centerprotocol.ToolExecCommand {
@@ -179,11 +175,22 @@ func testSessionJob(t *testing.T, tool, operation, input string) {
 	if json.Unmarshal(sealedRaw, &sealed) != nil {
 		t.Fatalf("sealed: %s", sealedRaw)
 	}
-	plain, err := centersecret.Open(master, recipient, sealed)
+	plain, err := centersecret.Decrypt(dataKey, sealed)
 	if err != nil || string(plain) != input {
 		t.Fatalf("sealed input mismatch: got %d bytes, want %d, error %v", len(plain), len(input), err)
 	}
 	if centertask.HashContent(sealed.Ciphertext) == ([32]byte{}) {
 		t.Fatal("empty content hash")
 	}
+}
+
+type jobFixture struct {
+	JobKeyService
+	key []byte
+}
+
+func (f jobFixture) SealInput(_ context.Context, _ centerkeysvc.Job, _ string, plaintext []byte) (centersecret.Envelope, error) {
+	env, err := centersecret.Encrypt(f.key, plaintext)
+	env.WrappedKey = []byte("vault:v1:fixture")
+	return env, err
 }

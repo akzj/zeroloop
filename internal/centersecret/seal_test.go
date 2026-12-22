@@ -7,30 +7,22 @@ import (
 	"testing"
 )
 
-func TestSealRejectsRecipientSwap(t *testing.T) {
-	master := make([]byte, 32)
-	if _, err := rand.Read(master); err != nil {
-		t.Fatal(err)
-	}
-	var a, b [32]byte
-	if _, err := rand.Read(a[:]); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rand.Read(b[:]); err != nil {
-		t.Fatal(err)
-	}
-	env, err := Seal(master, a, []byte("task-script"))
+func TestDecryptRejectsWrongKey(t *testing.T) {
+	key, wrong := make([]byte, 32), make([]byte, 32)
+	rand.Read(key)
+	rand.Read(wrong)
+	env, err := Encrypt(key, []byte("task-script"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	pt, err := Open(master, a, env)
+	pt, err := Decrypt(key, env)
 	if err != nil || !bytes.Equal(pt, []byte("task-script")) {
 		t.Fatalf("open: %v %q", err, pt)
 	}
-	if _, err := Open(master, b, env); !errors.Is(err, ErrDenied) {
-		t.Fatalf("recipient swap accepted: %v", err)
+	if _, err := Decrypt(wrong, env); !errors.Is(err, ErrDenied) {
+		t.Fatalf("wrong key accepted: %v", err)
 	}
-	if bytes.Contains(env.Ciphertext, []byte("task-script")) || bytes.Contains(env.WrappedKey, []byte("task-script")) {
+	if bytes.Contains(env.Ciphertext, []byte("task-script")) {
 		t.Fatal("plaintext leaked into envelope")
 	}
 }

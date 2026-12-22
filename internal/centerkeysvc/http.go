@@ -34,12 +34,14 @@ type Caller struct {
 }
 
 type apiRequest struct {
-	User     centerpolicy.Subject
-	Job      Job
-	Output   []byte
-	Approval Request
-	TicketID string
-	Approve  bool
+	User       centerpolicy.Subject
+	Job        Job
+	ContentRef string
+	Envelope   centersecret.Envelope
+	Output     []byte
+	Approval   Request
+	TicketID   string
+	Approve    bool
 }
 
 type apiResponse struct {
@@ -79,7 +81,7 @@ func (s *Service) Routes(callers []Caller) (http.Handler, error) {
 			return
 		}
 		var q apiRequest
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 128<<10))
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
 		dec.DisallowUnknownFields()
 		if dec.Decode(&q) != nil || dec.Decode(new(any)) != io.EOF {
 			http.Error(w, "invalid request", http.StatusBadRequest)
@@ -88,7 +90,7 @@ func (s *Service) Routes(callers []Caller) (http.Handler, error) {
 		operation := r.PathValue("operation")
 		result, err := s.handle(r.Context(), principal, operation, q)
 		switch operation {
-		case "read", "submit", "collect", "decide":
+		case "read", "open-input", "open-snapshot", "submit", "collect", "decide":
 			ticket, job := q.TicketID, q.Job.ID
 			if operation == "submit" {
 				ticket, job = q.Approval.TicketID, q.Approval.JobID
@@ -118,8 +120,14 @@ func (s *Service) handle(ctx context.Context, principal Identity, operation stri
 	var r apiResponse
 	var err error
 	switch {
-	case principal.Role == Worker && operation == "register":
-		err = s.Register(principal.Node, q.Job)
+	case principal.Role == Worker && operation == "seal-input":
+		r.Envelope, err = s.SealInput(ctx, principal.Node, q.Job, q.ContentRef, q.Output)
+	case principal.Role == Executor && operation == "open-input":
+		r.Output, err = s.OpenInput(ctx, principal.Node, q.Job.ID, q.ContentRef, q.Envelope)
+	case principal.Role == Executor && operation == "seal-snapshot":
+		r.Envelope, err = s.SealSnapshot(ctx, principal.Node, q.Job.ID, q.Output)
+	case principal.Role == Worker && operation == "open-snapshot":
+		r.Output, err = s.OpenSnapshot(ctx, principal.Node, q.Job, q.Envelope)
 	case principal.Role == Executor && operation == "seal":
 		r.Envelope, err = s.Seal(ctx, principal.Node, q.Job.ID, q.Output)
 	case principal.Role == Worker && operation == "read":
@@ -189,9 +197,24 @@ func (c *Client) call(ctx context.Context, operation string, q apiRequest) (apiR
 	return out, err
 }
 
-func (c *Client) Register(ctx context.Context, job Job) error {
-	_, err := c.call(ctx, "register", apiRequest{Job: job})
-	return err
+func (c *Client) SealInput(ctx context.Context, job Job, ref string, data []byte) (centersecret.Envelope, error) {
+	result, err := c.call(ctx, "seal-input", apiRequest{Job: job, ContentRef: ref, Output: data})
+	return result.Envelope, err
+}
+
+func (c *Client) OpenInput(ctx context.Context, id, ref string, env centersecret.Envelope) ([]byte, error) {
+	result, err := c.call(ctx, "open-input", apiRequest{Job: Job{ID: id}, ContentRef: ref, Envelope: env})
+	return result.Output, err
+}
+
+func (c *Client) SealSnapshot(ctx context.Context, id string, data []byte) (centersecret.Envelope, error) {
+	result, err := c.call(ctx, "seal-snapshot", apiRequest{Job: Job{ID: id}, Output: data})
+	return result.Envelope, err
+}
+
+func (c *Client) OpenSnapshot(ctx context.Context, job Job, env centersecret.Envelope) ([]byte, error) {
+	result, err := c.call(ctx, "open-snapshot", apiRequest{Job: job, Envelope: env})
+	return result.Output, err
 }
 
 func (c *Client) Seal(ctx context.Context, id string, output []byte) (centersecret.Envelope, error) {

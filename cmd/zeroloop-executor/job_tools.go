@@ -15,17 +15,17 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerexecutor"
+	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/jobprocess"
 )
 
 type jobControl struct {
-	client    *http.Client
-	origin    string
-	offer     centerexecutor.Offer
-	master    []byte
-	recipient [32]byte
+	client *http.Client
+	origin string
+	offer  centerexecutor.Offer
+	keys   *centerkeysvc.Client
 }
 
 func (c jobControl) call(ctx context.Context, action string, size int, env centersecret.Envelope, result any) error {
@@ -60,7 +60,7 @@ func (c jobControl) cancelled(ctx context.Context) (bool, error) {
 }
 
 func (c jobControl) publish(ctx context.Context, out string) error {
-	env, err := centersecret.Seal(c.master, c.recipient, []byte(out))
+	env, err := c.keys.SealSnapshot(ctx, c.offer.JobID, []byte(out))
 	if err != nil {
 		return err
 	}

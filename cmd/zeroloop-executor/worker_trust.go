@@ -3,7 +3,6 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/x509"
-	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -19,17 +18,9 @@ import (
 type workerTrustConfig struct {
 	WorkerID      string `json:"worker_id"`
 	SignPublicKey string `json:"sign_public_key"`
-	SealMasterEnv string `json:"seal_master_env"`
-	SealRecipient string `json:"seal_recipient"`
 }
 
-type trustedWorker struct {
-	signKey   ed25519.PublicKey
-	master    []byte
-	recipient [32]byte
-}
-
-type workerTrust map[string]trustedWorker
+type workerTrust map[string]ed25519.PublicKey
 
 func loadWorkerTrust(path string) (workerTrust, error) {
 	f, err := os.Open(path)
@@ -62,14 +53,7 @@ func loadWorkerTrust(path string) (workerTrust, error) {
 		if err != nil {
 			return nil, fmt.Errorf("Worker %q signing key: %w", entry.WorkerID, err)
 		}
-		master := []byte(os.Getenv(entry.SealMasterEnv))
-		recipient, err := hex.DecodeString(entry.SealRecipient)
-		if err != nil || len(recipient) != 32 || len(master) < 32 {
-			return nil, fmt.Errorf("Worker %q requires a seal_master_env containing at least 32 bytes and a 32-byte hex seal_recipient", entry.WorkerID)
-		}
-		worker := trustedWorker{signKey: pub, master: master}
-		copy(worker.recipient[:], recipient)
-		trust[entry.WorkerID] = worker
+		trust[entry.WorkerID] = pub
 	}
 	return trust, nil
 }
@@ -79,7 +63,7 @@ func (trust workerTrust) verify(executorID string, p centertask.Payload, sig []b
 	if !ok || p.TargetID != executorID {
 		return centertask.ErrInvalid
 	}
-	return centertask.Verify(worker.signKey, p, sig, now, nil)
+	return centertask.Verify(worker, p, sig, now, nil)
 }
 
 func loadWorkerPub(path string) (ed25519.PublicKey, error) {

@@ -11,21 +11,19 @@ import (
 	"github.com/akzj/zeroloop/internal/centersecret"
 )
 
-func TestSealTaskOutputOmitsPlaintext(t *testing.T) {
+func TestMirrorSealedLogsOmitsPlaintext(t *testing.T) {
 	dir := t.TempDir()
-	var recipient [32]byte
-	if _, err := rand.Read(recipient[:]); err != nil {
-		t.Fatal(err)
-	}
-	master := make([]byte, 32)
-	if _, err := rand.Read(master); err != nil {
-		t.Fatal(err)
-	}
+	key := make([]byte, 32)
+	rand.Read(key)
 	marker := "SECRET-STDOUT-MARKER-42"
 	opts := connectOpts{sealDir: dir}
-	env, err := sealTaskOutput(opts, "job-seal-1", marker, master, recipient)
-	if err != nil || len(env.Ciphertext) == 0 {
-		t.Fatalf("seal: %+v %v", env, err)
+	env, err := centersecret.Encrypt(key, []byte(marker))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env.WrappedKey = []byte("vault:v1:sealed")
+	if err := mirrorSealedLogs(opts, "job-seal-1", env); err != nil {
+		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(dir, "job-seal-1.sealed.json"))
 	if err != nil {
@@ -38,7 +36,7 @@ func TestSealTaskOutputOmitsPlaintext(t *testing.T) {
 	if json.Unmarshal(raw, &disk) != nil {
 		t.Fatalf("disk json: %s", raw)
 	}
-	plain, err := centersecret.Open(master, recipient, disk)
+	plain, err := centersecret.Decrypt(key, disk)
 	if err != nil || string(plain) != marker {
 		t.Fatalf("open: %q %v", plain, err)
 	}

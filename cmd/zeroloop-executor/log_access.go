@@ -12,7 +12,7 @@ import (
 	"os"
 
 	"github.com/akzj/zeroloop/internal/centerkeysvc"
-	"golang.org/x/crypto/chacha20poly1305"
+	"github.com/akzj/zeroloop/internal/centersecret"
 )
 
 func logAccess(ctx context.Context, args []string, log io.Writer) int {
@@ -76,14 +76,7 @@ func executeLogAccess(ctx context.Context, args []string, out, log io.Writer) er
 			return err
 		}
 		defer clear(dek)
-		aead, err := chacha20poly1305.New(dek)
-		if err != nil {
-			return err
-		}
-		if len(release.Log.Nonce) != aead.NonceSize() {
-			return errors.New("invalid log envelope")
-		}
-		plain, err := aead.Open(nil, release.Log.Nonce, release.Log.Ciphertext, nil)
+		plain, err := centersecret.Decrypt(dek, release.Log)
 		if err != nil {
 			return err
 		}

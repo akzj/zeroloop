@@ -7,7 +7,6 @@ import (
 	"crypto/ed25519"
 	"crypto/tls"
 	"crypto/x509"
-	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"flag"
@@ -41,7 +40,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	flags := flag.NewFlagSet("zeroloop-worker", flag.ContinueOnError)
 	flags.SetOutput(log)
 	flags.Usage = func() {
-		fmt.Fprintln(log, "usage: zeroloop-worker -url URL -cert FILE -key FILE -ca FILE -config FILE [-sign-key FILE -seal-master-env NAME -seal-recipient HEX] -state-dir DIR [-max-active N]")
+		fmt.Fprintln(log, "usage: zeroloop-worker -url URL -cert FILE -key FILE -ca FILE -config FILE [-sign-key FILE -key-service-socket FILE] -state-dir DIR [-max-active N]")
 		fmt.Fprintln(log, "       zeroloop-worker redeem -enroll-url URL -ca FILE -invite-id ID -token TOKEN -out-dir DIR")
 	}
 	base := flags.String("url", "", "Center Worker HTTPS origin")
@@ -50,9 +49,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	caFile := flags.String("ca", "", "Center server CA PEM")
 	config := flags.String("config", "", "model configuration (Codex TOML or Worker JSON)")
 	signKeyFile := flags.String("sign-key", "", "optional Ed25519 private key PEM for run_registered_task")
-	sealMasterEnv := flags.String("seal-master-env", "", "env var holding seal master secret (>=32 bytes); required with -sign-key")
-	sealRecipient := flags.String("seal-recipient", "", "32-byte recipient public key as hex; required with -sign-key")
-	keySocket := flags.String("key-service-socket", "", "Key Service Unix socket for final job logs")
+	keySocket := flags.String("key-service-socket", "", "Key Service Unix socket for tasks and outputs")
 	stateDir := flags.String("state-dir", "", "required durable Agent directory")
 	maxActive := flags.Int("max-active", 32, "maximum Agent runs in flight")
 	if err := flags.Parse(args); err != nil {
@@ -61,7 +58,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		}
 		return 2
 	}
-	if *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || *config == "" || *stateDir == "" || *maxActive < 1 || (*keySocket != "" && *signKeyFile == "") || flags.NArg() != 0 {
+	if *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || *config == "" || *stateDir == "" || *maxActive < 1 || ((*keySocket == "") != (*signKeyFile == "")) || flags.NArg() != 0 {
 		flags.Usage()
 		return 2
 	}
@@ -110,37 +107,20 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 			fmt.Fprintln(log, "Worker certificate requires a Worker node ID")
 			return 1
 		}
-		if *sealMasterEnv == "" || *sealRecipient == "" {
-			fmt.Fprintln(log, "-sign-key requires -seal-master-env and -seal-recipient")
-			return 2
-		}
 		signKey, err := loadSignKey(*signKeyFile)
 		if err != nil {
 			fmt.Fprintln(log, err)
 			return 1
 		}
-		master := []byte(os.Getenv(*sealMasterEnv))
-		raw, err := hex.DecodeString(*sealRecipient)
-		if err != nil || len(raw) != 32 || len(master) < 32 {
-			fmt.Fprintln(log, "seal-master-env (>=32 bytes) and seal-recipient (32-byte hex) required")
+		keyClient, err := centerkeysvc.NewClient(*keySocket, os.Getenv("ZEROLOOP_KEY_SERVICE_TOKEN"))
+		if err != nil {
+			fmt.Fprintln(log, err)
 			return 2
 		}
-		var recipient [32]byte
-		copy(recipient[:], raw)
+		defer keyClient.Close()
 		cfg.Jobs = &workeragent.JobClient{
-			WorkerID: workerID, HTTP: httpClient, BaseURL: httpOrigin, SignKey: signKey,
-			SealMaster: master, SealRecipient: recipient,
+			WorkerID: workerID, HTTP: httpClient, BaseURL: httpOrigin, SignKey: signKey, KeyService: keyClient,
 		}
-		if *keySocket != "" {
-			keyClient, err := centerkeysvc.NewClient(*keySocket, os.Getenv("ZEROLOOP_KEY_SERVICE_TOKEN"))
-			if err != nil {
-				fmt.Fprintln(log, err)
-				return 2
-			}
-			defer keyClient.Close()
-			cfg.Jobs.KeyService = keyClient
-		}
-
 	}
 
 	stateCtx, stopState := context.WithCancel(ctx)

@@ -24,6 +24,7 @@ import (
 	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/internal/centerexecutor"
 	"github.com/akzj/zeroloop/internal/centeridentity"
+	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerschedule"
 	"github.com/akzj/zeroloop/internal/centersecret"
@@ -102,14 +103,15 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 	if err := s.BindWorkerSignKey(ctx, "worker-a", signPub); err != nil {
 		t.Fatal(err)
 	}
-	master, recipient := testSealMaterial(t)
+	dataKey := make([]byte, 32)
+	rand.Read(dataKey)
 
 	wTr := workerSrv.Client().Transport.(*http.Transport).Clone()
 	wTr.TLSClientConfig.Certificates = []tls.Certificate{workerCert}
 	defer wTr.CloseIdleConnections()
 	jobs := &workeragent.JobClient{
 		WorkerID: "worker-a", HTTP: &http.Client{Transport: wTr}, BaseURL: workerSrv.URL, SignKey: signKey,
-		SealMaster: master, SealRecipient: recipient,
+		KeyService: jobFixture{key: dataKey},
 	}
 	ref := zeroloop.AgentRef{WorkspaceID: "ws1", AgentID: "agent"}
 	jobs.WorkerID = "worker-b"
@@ -141,7 +143,7 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, err := centersecret.Open(master, recipient, sealedEnv)
+	plain, err := centersecret.Decrypt(dataKey, sealedEnv)
 	if err != nil || string(plain) != "uptime" {
 		t.Fatalf("open sealed content: %q %v", plain, err)
 	}
@@ -170,7 +172,7 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 				return loadSignedOffer(ctx, httpClient, execSrv.URL, offer)
 			},
 			Execute: func(ctx context.Context, offer centerexecutor.Offer, p centertask.Payload) (int, string, error) {
-				task, err := openSealedTask(ctx, httpClient, execSrv.URL, offer, p, master, recipient)
+				task, err := openSealedTask(ctx, httpClient, execSrv.URL, offer, p, dataKey)
 				if err != nil || task != "uptime" {
 					return 0, "", err
 				}
@@ -281,13 +283,14 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 	if err := s.BindWorkerSignKey(ctx, "worker-a", signKey.Public().(ed25519.PublicKey)); err != nil {
 		t.Fatal(err)
 	}
-	master, recipient := testSealMaterial(t)
+	dataKey := make([]byte, 32)
+	rand.Read(dataKey)
 	wTr := workerSrv.Client().Transport.(*http.Transport).Clone()
 	wTr.TLSClientConfig.Certificates = []tls.Certificate{workerCert}
 	defer wTr.CloseIdleConnections()
 	jobs := &workeragent.JobClient{
 		WorkerID: "worker-a", HTTP: &http.Client{Transport: wTr}, BaseURL: workerSrv.URL, SignKey: signKey,
-		SealMaster: master, SealRecipient: recipient,
+		KeyService: jobFixture{key: dataKey},
 	}
 	if _, err := jobs.SubmitRegistered(ctx, zeroloop.AgentRef{WorkspaceID: "ws1", AgentID: "agent"}, "node-a", "uptime", "event-1", "job-1"); err == nil {
 		t.Fatal("policy deny expected")
@@ -383,8 +386,9 @@ func TestJobsRejectTamperedEnvelope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	master, recipient := testSealMaterial(t)
-	sealed, err := centersecret.Seal(master, recipient, []byte("uptime"))
+	dataKey := make([]byte, 32)
+	rand.Read(dataKey)
+	sealed, err := (jobFixture{key: dataKey}).SealInput(ctx, centerkeysvc.Job{}, "", []byte("uptime"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -459,7 +463,7 @@ func loadSignedOffer(ctx context.Context, client *http.Client, httpsOrigin strin
 	return p, append([]byte(nil), env.Signature...), nil
 }
 
-func openSealedTask(ctx context.Context, client *http.Client, httpsOrigin string, offer centerexecutor.Offer, p centertask.Payload, master []byte, recipient [32]byte) (string, error) {
+func openSealedTask(ctx context.Context, client *http.Client, httpsOrigin string, offer centerexecutor.Offer, p centertask.Payload, dataKey []byte) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, httpsOrigin+"/v1/jobs/"+offer.JobID+"/sealed", nil)
 	if err != nil {
 		return "", err
@@ -483,24 +487,11 @@ func openSealedTask(ctx context.Context, client *http.Client, httpsOrigin string
 	if p.ContentHash != centertask.HashContent(env.Ciphertext) {
 		return "", centertask.ErrInvalid
 	}
-	plain, err := centersecret.Open(master, recipient, env)
+	plain, err := centersecret.Decrypt(dataKey, env)
 	if err != nil {
 		return "", err
 	}
 	return string(plain), nil
-}
-
-func testSealMaterial(t *testing.T) ([]byte, [32]byte) {
-	t.Helper()
-	master := make([]byte, 32)
-	if _, err := rand.Read(master); err != nil {
-		t.Fatal(err)
-	}
-	var recipient [32]byte
-	if _, err := rand.Read(recipient[:]); err != nil {
-		t.Fatal(err)
-	}
-	return master, recipient
 }
 
 type jobsExecPins struct {
@@ -558,4 +549,15 @@ func seedJobOrigin(ctx context.Context, t *testing.T, s *centerstore.JSON, owner
 	if _, err := s.AcknowledgeInbox(ctx, centerstore.InboxReceipt{WorkspaceID: "ws1", WorkerID: "worker-a", Through: batch[0].WorkspaceSeq}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+type jobFixture struct {
+	workeragent.JobKeyService
+	key []byte
+}
+
+func (f jobFixture) SealInput(_ context.Context, _ centerkeysvc.Job, _ string, plaintext []byte) (centersecret.Envelope, error) {
+	env, err := centersecret.Encrypt(f.key, plaintext)
+	env.WrappedKey = []byte("vault:v1:fixture")
+	return env, err
 }

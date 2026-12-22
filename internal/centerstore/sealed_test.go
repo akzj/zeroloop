@@ -19,29 +19,25 @@ func TestSealedPutGetIdempotentConflictAndReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	master := make([]byte, 32)
-	if _, err := rand.Read(master); err != nil {
-		t.Fatal(err)
-	}
-	var recipient [32]byte
-	if _, err := rand.Read(recipient[:]); err != nil {
-		t.Fatal(err)
-	}
+	key := make([]byte, 32)
+	rand.Read(key)
 	marker := "SECRET-TASK-NAME-uptime"
-	env, err := centersecret.Seal(master, recipient, []byte(marker))
+	env, err := centersecret.Encrypt(key, []byte(marker))
 	if err != nil {
 		t.Fatal(err)
 	}
+	env.WrappedKey = []byte("vault:v1:opaque")
 	if err := s.PutSealed(ctx, "content-a", env); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.PutSealed(ctx, "content-a", env); err != nil {
 		t.Fatalf("idempotent: %v", err)
 	}
-	other, err := centersecret.Seal(master, recipient, []byte("other-task"))
+	other, err := centersecret.Encrypt(key, []byte("other-task"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	other.WrappedKey = []byte("vault:v1:opaque-other")
 	if err := s.PutSealed(ctx, "content-a", other); !errors.Is(err, ErrConflict) {
 		t.Fatalf("conflict: %v", err)
 	}
@@ -75,14 +71,11 @@ func TestSealedPutGetIdempotentConflictAndReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain, err := centersecret.Open(master, recipient, again)
+	plain, err := centersecret.Decrypt(key, again)
 	if err != nil || string(plain) != marker {
 		t.Fatalf("open: %q %v", plain, err)
 	}
-	var otherRecipient [32]byte
-	copy(otherRecipient[:], recipient[:])
-	otherRecipient[0] ^= 0xff
-	if _, err := centersecret.Open(master, otherRecipient, again); !errors.Is(err, centersecret.ErrDenied) {
-		t.Fatalf("wrong recipient: %v", err)
+	if !bytes.Equal(again.WrappedKey, env.WrappedKey) {
+		t.Fatal("stored wrapped key changed")
 	}
 }

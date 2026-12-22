@@ -20,7 +20,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/jsonfile"
-	"golang.org/x/crypto/chacha20poly1305"
+	"github.com/akzj/zeroloop/internal/remoteexec"
 )
 
 var (
@@ -38,6 +38,7 @@ type Workspace struct {
 
 type Job struct {
 	ID, Workspace, Agent, Executor string
+	Worker                         string `json:",omitempty"`
 }
 
 type Request struct {
@@ -105,13 +106,14 @@ func Open(path, key string, workspaces map[string]Workspace, executors map[strin
 	return s, nil
 }
 
-func (s *Service) Register(worker string, job Job) error {
+func (s *Service) register(worker string, job Job) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !taskID.MatchString(job.ID) || !taskID.MatchString(job.Workspace) || !taskID.MatchString(job.Agent) || worker == "" ||
 		s.workspaces[job.Workspace].Worker != worker || !s.executors[job.Executor] {
 		return ErrDenied
 	}
+	job.Worker = worker
 	if old, exists := s.state.Jobs[job.ID]; exists {
 		if old == job {
 			return nil
@@ -143,10 +145,22 @@ func (s *Service) owns(job Job, user centerpolicy.Subject) bool {
 	return job.ID != "" && user.Issuer != "" && user.ID != "" && s.workspaces[job.Workspace].Owner == user
 }
 
-// Transit context binds the key to the authenticated job and exact data ciphertext.
-func binding(job Job, env centersecret.Envelope) []byte {
+type objectKind string
+
+const (
+	finalOutput    objectKind = "zeroloop-final-output-v1"
+	taskInput      objectKind = "zeroloop-task-input-v1"
+	outputSnapshot objectKind = "zeroloop-output-snapshot-v1"
+)
+
+// The Transit context binds the key to the job, purpose and exact ciphertext.
+func binding(job Job, kind objectKind, ref string, env centersecret.Envelope) []byte {
 	digest := sha256.Sum256(env.Ciphertext)
-	raw, _ := json.Marshal([]any{"zeroloop-final-output-v1", job, env.Nonce, digest})
+	fields := []any{kind, job, env.Nonce, digest}
+	if ref != "" {
+		fields = append(fields, ref)
+	}
+	raw, _ := json.Marshal(fields)
 	sum := sha256.Sum256(raw)
 	return sum[:]
 }
@@ -174,7 +188,7 @@ func (s *Service) Seal(ctx context.Context, executor, id string, plain []byte) (
 		return centersecret.Envelope{}, ErrDenied
 	}
 	if old, err := s.sealed(ctx, id); err == nil {
-		actual, err := s.open(ctx, job, old)
+		actual, err := s.open(ctx, job, finalOutput, "", old)
 		if err != nil {
 			return centersecret.Envelope{}, err
 		}
@@ -185,31 +199,63 @@ func (s *Service) Seal(ctx context.Context, executor, id string, plain []byte) (
 	} else if !errors.Is(err, ErrMissing) {
 		return centersecret.Envelope{}, err
 	}
-	var key [chacha20poly1305.KeySize]byte
+	return s.seal(ctx, job, finalOutput, "", plain)
+}
+
+func (s *Service) SealInput(ctx context.Context, worker string, job Job, ref string, plain []byte) (centersecret.Envelope, error) {
+	if !taskID.MatchString(ref) || len(plain) == 0 || len(plain) > remoteexec.MaxShellBytes {
+		return centersecret.Envelope{}, ErrDenied
+	}
+	if err := s.register(worker, job); err != nil {
+		return centersecret.Envelope{}, err
+	}
+	return s.seal(ctx, s.job(job.ID), taskInput, ref, plain)
+}
+
+func (s *Service) OpenInput(ctx context.Context, executor, id, ref string, env centersecret.Envelope) ([]byte, error) {
+	job := s.job(id)
+	if job.ID == "" || job.Executor != executor || !taskID.MatchString(ref) || len(env.Ciphertext) > remoteexec.MaxShellBytes+16 {
+		return nil, ErrDenied
+	}
+	return s.open(ctx, job, taskInput, ref, env)
+}
+
+func (s *Service) SealSnapshot(ctx context.Context, executor, id string, plain []byte) (centersecret.Envelope, error) {
+	job := s.job(id)
+	if job.ID == "" || job.Executor != executor || len(plain) == 0 || len(plain) > centerstore.MaxJobOutput {
+		return centersecret.Envelope{}, ErrDenied
+	}
+	return s.seal(ctx, job, outputSnapshot, "", plain)
+}
+
+func (s *Service) OpenSnapshot(ctx context.Context, worker string, scope Job, env centersecret.Envelope) ([]byte, error) {
+	job := s.job(scope.ID)
+	if job.ID == "" || job.Workspace != scope.Workspace || job.Agent != scope.Agent || job.Executor != scope.Executor ||
+		worker == "" || job.Worker != worker || s.workspaces[job.Workspace].Worker != worker || len(env.Ciphertext) > centerstore.MaxJobOutput+16 {
+		return nil, ErrDenied
+	}
+	return s.open(ctx, job, outputSnapshot, "", env)
+}
+
+func (s *Service) seal(ctx context.Context, job Job, kind objectKind, ref string, plain []byte) (centersecret.Envelope, error) {
+	var key [32]byte
 	rand.Read(key[:])
 	defer clear(key[:])
-	aead, err := chacha20poly1305.New(key[:])
+	env, err := centersecret.Encrypt(key[:], plain)
 	if err != nil {
 		return centersecret.Envelope{}, err
 	}
-	env := centersecret.Envelope{Nonce: make([]byte, aead.NonceSize())}
-	rand.Read(env.Nonce)
-	env.Ciphertext = aead.Seal(nil, env.Nonce, plain, nil)
-	env.WrappedKey, err = s.vault.Wrap(ctx, s.key, binding(job, env), key[:])
+	env.WrappedKey, err = s.vault.Wrap(ctx, s.key, binding(job, kind, ref, env), key[:])
 	return env, err
 }
 
-func (s *Service) open(ctx context.Context, job Job, env centersecret.Envelope) ([]byte, error) {
-	key, err := s.vault.Unwrap(ctx, s.key, binding(job, env), env.WrappedKey)
+func (s *Service) open(ctx context.Context, job Job, kind objectKind, ref string, env centersecret.Envelope) ([]byte, error) {
+	key, err := s.vault.Unwrap(ctx, s.key, binding(job, kind, ref, env), env.WrappedKey)
 	if err != nil {
 		return nil, err
 	}
 	defer clear(key)
-	aead, err := chacha20poly1305.New(key)
-	if err != nil || len(env.Nonce) != chacha20poly1305.NonceSize {
-		return nil, ErrDenied
-	}
-	return aead.Open(nil, env.Nonce, env.Ciphertext, nil)
+	return centersecret.Decrypt(key, env)
 }
 
 func (s *Service) Read(ctx context.Context, worker string, user centerpolicy.Subject, scope Job) ([]byte, error) {
@@ -218,7 +264,7 @@ func (s *Service) Read(ctx context.Context, worker string, user centerpolicy.Sub
 		return nil, ErrDenied
 	}
 	if worker != "" {
-		if worker != s.workspaces[job.Workspace].Worker || job.Executor != scope.Executor {
+		if worker != job.Worker || worker != s.workspaces[job.Workspace].Worker || job.Executor != scope.Executor {
 			return nil, ErrDenied
 		}
 	} else if !s.owns(job, user) {
@@ -228,7 +274,7 @@ func (s *Service) Read(ctx context.Context, worker string, user centerpolicy.Sub
 	if err != nil {
 		return nil, err
 	}
-	return s.open(ctx, job, env)
+	return s.open(ctx, job, finalOutput, "", env)
 }
 
 func (s *Service) Submit(ctx context.Context, executor string, req Request) error {
@@ -302,7 +348,7 @@ func (s *Service) Decide(ctx context.Context, user centerpolicy.Subject, id stri
 		if version(env) != row.ObjectVersion {
 			return ErrDenied
 		}
-		dek, err := s.vault.Unwrap(ctx, s.key, binding(row.Job, env), env.WrappedKey)
+		dek, err := s.vault.Unwrap(ctx, s.key, binding(row.Job, finalOutput, "", env), env.WrappedKey)
 		if err != nil {
 			return err
 		}

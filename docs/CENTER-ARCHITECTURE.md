@@ -27,7 +27,7 @@ Agent 是 `(workspace_id, agent_id)` 标识的逻辑实体。一个 Worker 承�
 |---|---|
 | Store | 同一存储域内的状态、版本、条件修改和幂等。业务接口表达动作及其不变量，不暴露 SQL、表、通用事务。开发以单进程 JSON 文件开始；一台 Store 可服务多个 Center，但不是 Store 高可用。未来后端跑同一套契约测试。 |
 | Notify | 只发状态变化的提示，携带必要的 ID/版本，不传敏感载荷。可重复、乱序或丢失；Center 启动、重连或定期从 Store 补查。PG NOTIFY、Redis 或其他传输可互换，不负责权威状态。 |
-| Key Service | 独立部署和信任配置；Viewer 提供独立的 OIDC 会话和审批 UI，Key Service 负责授权和审计并持有最终日志的 Vault Transit 权限。共享后端不等于共享写权限，Center 不能改审批记录。 |
+| Key Service | 独立部署和信任配置；Viewer 提供独立的 OIDC 会话和审批 UI，Key Service 负责授权和审计并持有任务输入和输出的 Vault Transit 权限。共享后端不等于共享写权限，Center 不能改审批记录。 |
 
 示例：Worker 在 Center A，Executor 在 Center B。A 先写 Store 再提醒 B；没有通知 B 也能补查。B 经条件更新取得派发权；连接属于 B，并不属于 Store。旧连接被取代后不能领取新任务。已可能投递但没有确认或执行结果的任务进入「结果未知」，不自动重派；只有已经明确未投递时才可考虑再次调度。重复结果须幂等，迟到结果只可在协议定义的原派发上对账，不能清出一个新的可执行任务。重放保护在 Executor 启动前登记，需覆盖签名的有效期和重启。副本状态读不到时不继续派发。
 

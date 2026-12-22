@@ -21,16 +21,20 @@ import (
 	"github.com/akzj/zeroloop/internal/remoteexec"
 )
 
+type JobKeyService interface {
+	SealInput(context.Context, centerkeysvc.Job, string, []byte) (centersecret.Envelope, error)
+	OpenSnapshot(context.Context, centerkeysvc.Job, centersecret.Envelope) ([]byte, error)
+	Read(context.Context, centerpolicy.Subject, centerkeysvc.Job) ([]byte, error)
+}
+
 // JobClient submits Worker-signed jobs to Center over Worker mTLS.
 // Task names are sealed before submit; content_ref is an opaque sealed-object id.
 type JobClient struct {
-	KeyService    *centerkeysvc.Client
-	WorkerID      string
-	HTTP          *http.Client
-	BaseURL       string
-	SignKey       ed25519.PrivateKey
-	SealMaster    []byte
-	SealRecipient [32]byte
+	KeyService JobKeyService
+	WorkerID   string
+	HTTP       *http.Client
+	BaseURL    string
+	SignKey    ed25519.PrivateKey
 }
 
 func (c *JobClient) SubmitRegistered(ctx context.Context, ref zeroloop.AgentRef, executorID, task, sourceID, jobID string) (string, error) {
@@ -38,11 +42,8 @@ func (c *JobClient) SubmitRegistered(ctx context.Context, ref zeroloop.AgentRef,
 }
 
 func (c *JobClient) submit(ctx context.Context, ref zeroloop.AgentRef, executorID, input, operation, version, sourceID, jobID string) (string, error) {
-	if c == nil || c.HTTP == nil || c.BaseURL == "" || len(c.SignKey) != ed25519.PrivateKeySize || !centeridentity.ValidNodeID(c.WorkerID) {
+	if c == nil || c.HTTP == nil || c.KeyService == nil || c.BaseURL == "" || len(c.SignKey) != ed25519.PrivateKeySize || !centeridentity.ValidNodeID(c.WorkerID) {
 		return "", errors.New("job client unavailable")
-	}
-	if len(c.SealMaster) < 32 {
-		return "", errors.New("seal master required")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -55,19 +56,13 @@ func (c *JobClient) submit(ctx context.Context, ref zeroloop.AgentRef, executorI
 			return "", err
 		}
 	}
-	if c.KeyService != nil {
-		err := c.KeyService.Register(ctx, centerkeysvc.Job{
-			ID: jobID, Workspace: string(ref.WorkspaceID), Agent: string(ref.AgentID), Executor: executorID,
-		})
-		if err != nil {
-			return "", err
-		}
-	}
 	contentRef, err := newJobID()
 	if err != nil {
 		return "", err
 	}
-	sealed, err := centersecret.Seal(c.SealMaster, c.SealRecipient, []byte(input))
+	sealed, err := c.KeyService.SealInput(ctx, centerkeysvc.Job{
+		ID: jobID, Workspace: string(ref.WorkspaceID), Agent: string(ref.AgentID), Executor: executorID,
+	}, contentRef, []byte(input))
 	if err != nil {
 		return "", err
 	}

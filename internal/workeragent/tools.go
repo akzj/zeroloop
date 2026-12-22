@@ -281,22 +281,28 @@ func (t taskTools) submitJob(ctx context.Context, d zeroloop.Delivery, q toolReq
 }
 
 func (t taskTools) readJob(ctx context.Context, source string, q toolRequest, offset, size int, timeout time.Duration, waitForFinish bool) (any, error) {
+	if t.jobs == nil || t.jobs.KeyService == nil {
+		return nil, errors.New("job key service unavailable")
+	}
 	deadline := time.Now().Add(timeout)
+	scope := centerkeysvc.Job{ID: q.JobID, Workspace: q.WorkspaceID, Agent: q.AgentID, Executor: q.ExecutorID}
+	var snapshot *centersecret.Envelope
+	var plain []byte
 	for {
 		var read centerstore.JobRead
 		if err := t.control.call(ctx, source, centerprotocol.ToolReadJob, q, &read); err != nil {
 			return nil, err
 		}
-		var plain []byte
 		var err error
 		finished := read.Job.State == centerstore.Finished || read.Job.State == centerstore.Cancelled
 		switch {
-		case finished && read.Job.Result.LogsRef != "" && t.jobs.KeyService != nil:
-			plain, err = t.jobs.KeyService.Read(ctx, centerpolicy.Subject{}, centerkeysvc.Job{
-				ID: q.JobID, Workspace: q.WorkspaceID, Agent: q.AgentID, Executor: q.ExecutorID,
-			})
-		case read.Output != nil:
-			plain, err = centersecret.Open(t.jobs.SealMaster, t.jobs.SealRecipient, *read.Output)
+		case finished && read.Job.Result.LogsRef != "":
+			plain, err = t.jobs.KeyService.Read(ctx, centerpolicy.Subject{}, scope)
+		case read.Output == nil:
+			snapshot, plain = nil, nil
+		case snapshot == nil || !snapshot.Equal(*read.Output):
+			plain, err = t.jobs.KeyService.OpenSnapshot(ctx, scope, *read.Output)
+			snapshot = read.Output
 		}
 		if err != nil {
 			return nil, err

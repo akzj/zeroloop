@@ -54,6 +54,9 @@ func (v *transit) call(ctx context.Context, action, key string, binding []byte, 
 		return response.Data, ErrUnavailable
 	}
 	defer res.Body.Close()
+	if action == "decrypt" && res.StatusCode == http.StatusBadRequest {
+		return response.Data, ErrDenied
+	}
 	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 8192)).Decode(&response) != nil {
 		return response.Data, ErrUnavailable
 	}

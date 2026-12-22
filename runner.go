@@ -142,18 +142,12 @@ func (e *engine) deferDelivery(ctx context.Context, ref AgentRef) error {
 }
 
 func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
-	first := true
 	modelCalls := 0
 	for ctx.Err() == nil {
 		if err := e.deliver(ctx, ref, a); err != nil {
 			return fmt.Errorf("deliver output: %w", err)
 		}
-		if first {
-			// A restored agent may already be over its host's threshold.
-			e.updateContext(ctx, ref, a)
-			first = false
-		}
-		input, err := e.prepare(ctx, ref, a)
+		prepared, err := e.prepare(ctx, ref, a)
 		if err != nil {
 			return fmt.Errorf("checkpoint before model: %w", err)
 		}
@@ -163,6 +157,10 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 		if e.options.MaxModelCalls > 0 && modelCalls >= e.options.MaxModelCalls {
 			return fmt.Errorf("activation exceeded its model call limit")
 		}
+		input := e.updateContext(ctx, ref, a, prepared)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		modelCalls++
 		output, err := e.options.Model.Generate(ctx, input)
 		if traceErr := e.recordExchange(ctx, ref, a, output.Exchange); traceErr != nil && err == nil {
@@ -171,7 +169,7 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 		if err != nil {
 			return fmt.Errorf("generate model response: %w", err)
 		}
-		hasWait, err := e.accept(ctx, ref, a, output)
+		hasWait, err := e.accept(ctx, ref, a, input.History.Through(), output)
 		if err != nil {
 			return fmt.Errorf("commit model response: %w", err)
 		}
@@ -179,7 +177,6 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 		if err := e.deliver(ctx, ref, a); err != nil {
 			return fmt.Errorf("deliver output: %w", err)
 		}
-		e.updateContext(ctx, ref, a)
 		if hasWait {
 			parked, err := e.parkIfIdle(ctx, ref, a)
 			if err != nil {
@@ -193,19 +190,13 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 	return ctx.Err()
 }
 
-func (e *engine) updateContext(ctx context.Context, ref AgentRef, a *agent) {
-	update := e.options.UpdateContext
-	if update == nil {
-		return
-	}
-	a.mu.Lock()
-	record, err := e.running(ctx, ref)
-	a.mu.Unlock()
+func (e *engine) updateContext(ctx context.Context, ref AgentRef, a *agent, record AgentRecord) ModelInput {
 	cp := record.Checkpoint
-	if err != nil || len(cp.Deliveries) != 0 || cp.ContextUsage == nil {
-		return
-	}
 	input := e.modelInput(ref, cp)
+	update := e.options.UpdateContext
+	if update == nil || len(cp.Deliveries) != 0 || cp.ContextUsage == nil {
+		return input
+	}
 	usage := *cp.ContextUsage
 	compacting := false
 	setCompacting := func(active bool) {
@@ -222,7 +213,7 @@ func (e *engine) updateContext(ctx context.Context, ref AgentRef, a *agent) {
 		}
 	}
 	defer setCompacting(false)
-	update(context.WithValue(ctx, compactionContextKey{}, setCompacting), input, &usage, func(summary string, from history.Seq) error {
+	update(context.WithValue(ctx, compactionContextKey{}, setCompacting), input, &usage, func(summary string, remove []history.Seq) error {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		current, err := e.running(ctx, ref)
@@ -232,34 +223,39 @@ func (e *engine) updateContext(ctx context.Context, ref AgentRef, a *agent) {
 		if current.Revision != record.Revision {
 			return fmt.Errorf("%w: checkpoint changed during context update", ErrConflict)
 		}
-		return e.applyActiveContext(ctx, ref, current, summary, from)
+		next, err := e.applyActiveContext(ctx, ref, current, summary, remove)
+		if err == nil {
+			input = e.modelInput(ref, next)
+		}
+		return err
 	})
+	return input
 }
 
-func (e *engine) prepare(ctx context.Context, ref AgentRef, a *agent) (ModelInput, error) {
+func (e *engine) prepare(ctx context.Context, ref AgentRef, a *agent) (AgentRecord, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	record, err := e.running(ctx, ref)
 	if err != nil {
-		return ModelInput{}, err
+		return AgentRecord{}, err
 	}
 	next := record.Checkpoint
 	events, err := e.options.Store.ReadAfter(ctx, ref, next.ConsumedThrough)
 	if err != nil {
-		return ModelInput{}, err
+		return AgentRecord{}, err
 	}
 	messages := make([]Message, 0, len(events))
 	for _, event := range events {
 		if event.Seq <= next.ConsumedThrough {
-			return ModelInput{}, fmt.Errorf("%w: unordered mailbox sequence %d", ErrConflict, event.Seq)
+			return AgentRecord{}, fmt.Errorf("%w: unordered mailbox sequence %d", ErrConflict, event.Seq)
 		}
 		if err := validateEvent(event.Event); err != nil {
-			return ModelInput{}, err
+			return AgentRecord{}, err
 		}
 		if event.Kind == ToolResult {
 			resultID, known := next.ToolCalls[event.CallID]
 			if !known || resultID != "" {
-				return ModelInput{}, fmt.Errorf("%w: unexpected result for tool call %q", ErrConflict, event.CallID)
+				return AgentRecord{}, fmt.Errorf("%w: unexpected result for tool call %q", ErrConflict, event.CallID)
 			}
 			next.ToolCalls[event.CallID] = event.ID
 		} else {
@@ -276,23 +272,24 @@ func (e *engine) prepare(ctx context.Context, ref AgentRef, a *agent) (ModelInpu
 		next.ConsumedThrough = event.Seq
 	}
 	next.HistoryThrough += history.Seq(len(messages))
-	if _, err := e.options.Store.Commit(ctx, ref, record.Revision, next, messages); err != nil {
-		return ModelInput{}, err
+	revision, err := e.options.Store.Commit(ctx, ref, record.Revision, next, messages)
+	if err != nil {
+		return AgentRecord{}, err
 	}
-	return e.modelInput(ref, next), nil
+	return AgentRecord{Revision: revision, Checkpoint: next}, nil
 }
 
 func (e *engine) modelInput(ref AgentRef, cp Checkpoint) ModelInput {
 	return ModelInput{
-		Agent:          ref,
-		History:        modelcontext.Snapshot(e.options.Store, ref, cp.HistoryThrough),
-		ModelState:     cp.ModelState,
-		ContextSummary: cp.ContextSummary,
-		ContextFrom:    cp.ContextFrom,
+		Agent:                 ref,
+		History:               modelcontext.Snapshot(e.options.Store, ref, cp.HistoryThrough, cp.ContextRemoved),
+		ModelState:            cp.ModelState,
+		ContextSummary:        cp.ContextSummary,
+		LastModelInputThrough: cp.LastModelInputThrough,
 	}
 }
 
-func (e *engine) accept(ctx context.Context, ref AgentRef, a *agent, output ModelOutput) (bool, error) {
+func (e *engine) accept(ctx context.Context, ref AgentRef, a *agent, inputThrough history.Seq, output ModelOutput) (bool, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	record, err := e.running(ctx, ref)
@@ -303,6 +300,10 @@ func (e *engine) accept(ctx context.Context, ref AgentRef, a *agent, output Mode
 	if !validPayload(output.ModelState) {
 		return false, fmt.Errorf("%w: invalid model state JSON", ErrModelProtocol)
 	}
+	if inputThrough != next.HistoryThrough || inputThrough < next.LastModelInputThrough {
+		return false, fmt.Errorf("%w: model input history changed", ErrConflict)
+	}
+	next.LastModelInputThrough = inputThrough
 	next.ModelState = output.ModelState
 	next.ContextUsage = output.Usage
 	next.LastExchange = modelExchange(output.Exchange)

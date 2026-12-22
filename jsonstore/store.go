@@ -132,7 +132,7 @@ func (s *Store) read(ref protocol.AgentRef) (*record, error) {
 		return nil, storeError(err)
 	}
 	if r.Ref != ref || r.Revision == 0 || r.Checkpoint.ConsumedThrough > r.LastSequence ||
-		r.Checkpoint.HistoryThrough != history.Seq(len(r.History)) ||
+		r.Checkpoint.HistoryThrough != history.Seq(len(r.History)) || r.Checkpoint.LastModelInputThrough > r.Checkpoint.HistoryThrough ||
 		protocol.EventSeq(len(r.Pending)) != r.LastSequence-r.Checkpoint.ConsumedThrough {
 		return nil, fmt.Errorf("invalid record for %v", ref)
 	}
@@ -222,7 +222,8 @@ func (s *Store) Commit(ctx context.Context, ref protocol.AgentRef, expected prot
 		return 0, err
 	}
 	if r.Revision != expected || next.ConsumedThrough < r.Checkpoint.ConsumedThrough ||
-		next.ConsumedThrough > r.LastSequence || next.HistoryThrough != r.Checkpoint.HistoryThrough+history.Seq(len(messages)) {
+		next.ConsumedThrough > r.LastSequence || next.LastModelInputThrough < r.Checkpoint.LastModelInputThrough ||
+		next.LastModelInputThrough > r.Checkpoint.HistoryThrough || next.HistoryThrough != r.Checkpoint.HistoryThrough+history.Seq(len(messages)) {
 		return 0, protocol.ErrConflict
 	}
 	for _, message := range messages {

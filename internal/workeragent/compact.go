@@ -16,22 +16,22 @@ import (
 )
 
 func autoCompact(cfg Config, client openairesponses.Client) zeroloop.UpdateContext {
-	compactor := compact.NewIGC()
 	completer := responsesCompleter{client: client, model: cfg.Model, effort: responses.ReasoningEffort(cfg.ReasoningEffort)}
-	return func(ctx context.Context, in zeroloop.ModelInput, usage *modelcontext.Usage, apply func(string, history.Seq) error) {
+	return func(ctx context.Context, in zeroloop.ModelInput, usage *modelcontext.Usage, apply func(string, []history.Seq) error) {
 		if usage.TotalTokens < cfg.AutoCompactLimit {
 			return
 		}
 		ctx, cancel := context.WithTimeout(ctx, cfg.Timeout/2)
 		defer cancel()
-		entries, err := modelcontext.ReadActive(ctx, in.History, in.ContextFrom)
+		entries, err := in.History.ReadAfter(ctx, 0)
 		if err != nil {
 			log.Print("Worker could not read active context for compaction")
 			return
 		}
 		zeroloop.SetCompacting(ctx, true)
-		result, err := compactor.Compact(ctx, compact.Input{
-			PreviousSummary: in.ContextSummary, Entries: entries, Completer: completer, KeepRecentTurns: 1,
+		result, err := compact.Compact(ctx, compact.Input{
+			PreviousSummary: in.ContextSummary, LastModelInputThrough: in.LastModelInputThrough,
+			Entries: entries, Completer: completer, TotalTokens: usage.TotalTokens,
 		})
 		if err != nil {
 			if !errors.Is(err, compact.ErrNothingToCompact) {
@@ -39,7 +39,7 @@ func autoCompact(cfg Config, client openairesponses.Client) zeroloop.UpdateConte
 			}
 			return
 		}
-		if err := apply(result.Summary, result.ContextFrom); err != nil {
+		if err := apply(result.Summary, result.Remove); err != nil {
 			log.Print("Worker could not apply compacted context")
 		}
 	}

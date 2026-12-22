@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sync"
 
 	"github.com/akzj/zeroloop/checkpoint"
 	"github.com/akzj/zeroloop/history"
+	"github.com/akzj/zeroloop/modelcontext"
 	"github.com/akzj/zeroloop/protocol"
 )
 
@@ -201,7 +203,7 @@ func (e *engine) checkpointStatus(ctx context.Context, ref AgentRef) (Status, Ev
 	return Status{
 		State: cp.State, Revision: record.Revision,
 		ResumeRequested: cp.ResumeRequested, Failure: cp.Failure,
-		ContextFrom: cp.ContextFrom, ContextUsage: cp.ContextUsage,
+		ContextRemoved: cp.ContextRemoved, ContextUsage: cp.ContextUsage,
 	}, cp.ConsumedThrough, nil
 }
 
@@ -213,11 +215,8 @@ func (e *engine) Resume(ctx context.Context, ref AgentRef) error {
 	return e.changeState(ctx, ref, true)
 }
 
-// ApplyActiveContext installs host-produced working memory and a keep-from
-// cursor. The agent must be idle (waiting, no outstanding deliveries).
-// The sequence immediately after the history tail keeps only working memory.
-// Empty summary with fromSeq zero restores a full-history view.
-func (e *engine) ApplyActiveContext(ctx context.Context, ref AgentRef, summary string, fromSeq history.Seq) error {
+// ApplyActiveContext adjusts the model view while the Agent is waiting.
+func (e *engine) ApplyActiveContext(ctx context.Context, ref AgentRef, summary string, remove []history.Seq) error {
 	if err := e.begin(); err != nil {
 		return err
 	}
@@ -242,26 +241,42 @@ func (e *engine) ApplyActiveContext(ctx context.Context, ref AgentRef, summary s
 	if len(cp.Deliveries) != 0 {
 		return fmt.Errorf("%w: outstanding deliveries", ErrInvalidState)
 	}
-	return e.applyActiveContext(ctx, ref, record, summary, fromSeq)
+	_, err = e.applyActiveContext(ctx, ref, record, summary, remove)
+	return err
 }
 
 // applyActiveContext is called under the agent lock.
-func (e *engine) applyActiveContext(ctx context.Context, ref AgentRef, record AgentRecord, summary string, fromSeq history.Seq) error {
-	cp := record.Checkpoint
-	if summary == "" && fromSeq == 0 {
-		// clear compact
-	} else if fromSeq == 0 || cp.HistoryThrough == 0 || fromSeq-1 > cp.HistoryThrough {
-		return fmt.Errorf("%w: context_from %d out of range (history_through %d)", ErrInvalid, fromSeq, cp.HistoryThrough)
-	} else if summary == "" {
-		return fmt.Errorf("%w: context summary is required when context_from is set", ErrInvalid)
+func (e *engine) applyActiveContext(ctx context.Context, ref AgentRef, record AgentRecord, summary string, remove []history.Seq) (Checkpoint, error) {
+	next := record.Checkpoint
+	if len(remove) != 0 {
+		entries, err := e.modelInput(ref, next).History.ReadAfter(ctx, 0)
+		if err != nil {
+			return Checkpoint{}, err
+		}
+		protected := modelcontext.ProtectedEntries(entries, next.LastModelInputThrough)
+		for _, seq := range remove {
+			if seq == 0 || seq > next.HistoryThrough {
+				return Checkpoint{}, fmt.Errorf("%w: removed history sequence %d outside history through %d", ErrInvalid, seq, next.HistoryThrough)
+			}
+			if reason := protected[seq]; reason != "" {
+				return Checkpoint{}, fmt.Errorf("%w: cannot remove history sequence %d (%s)", ErrInvalid, seq, reason)
+			}
+		}
 	}
-	next := cp
+	if summary == "" && len(remove) == 0 {
+		next.ContextRemoved = nil
+	} else {
+		removed := slices.Concat(next.ContextRemoved, remove)
+		slices.Sort(removed)
+		next.ContextRemoved = slices.Compact(removed)
+	}
 	next.ContextSummary = summary
-	next.ContextFrom = fromSeq
 	next.ModelState = nil
 	next.ContextUsage = nil // The last measurement belonged to the old context.
-	_, err := e.options.Store.Commit(ctx, ref, record.Revision, next, nil)
-	return err
+	if _, err := e.options.Store.Commit(ctx, ref, record.Revision, next, nil); err != nil {
+		return Checkpoint{}, err
+	}
+	return next, nil
 }
 
 func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool) error {

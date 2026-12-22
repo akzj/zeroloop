@@ -17,11 +17,11 @@ func TestDumpRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := compact.Snapshot{At: time.Now().UTC(), Entries: []history.Entry{{Seq: 1}}, Blocks: nil}
-	after := compact.Snapshot{At: time.Now().UTC(), Summary: "mem", ContextFrom: 2}
-	if err := compact.DumpRun(run, before, after, "intent body"); err != nil {
+	after := compact.Snapshot{At: time.Now().UTC(), Summary: "mem", BlocksToRemove: []string{"1"}}
+	if err := compact.DumpRun(run, before, after); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"before.json", "after.json", "intent.txt"} {
+	for _, name := range []string{"before.json", "after.json"} {
 		if _, err := os.Stat(filepath.Join(run, name)); err != nil {
 			t.Fatal(err)
 		}

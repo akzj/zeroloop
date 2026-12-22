@@ -28,10 +28,9 @@ type Status struct {
 	ResumeRequested bool
 	// Failure describes the last run failure. It is cleared on explicit resume.
 	Failure string
-	// ContextFrom is the first retained history entry after the summary, or
-	// zero when the model sees the full history.
-	ContextFrom  history.Seq         `json:"context_from,omitempty"`
-	ContextUsage *modelcontext.Usage `json:"context_usage,omitempty"`
+	// ContextRemoved lists raw history sequences omitted from the model view.
+	ContextRemoved []history.Seq       `json:"context_removed,omitempty"`
+	ContextUsage   *modelcontext.Usage `json:"context_usage,omitempty"`
 }
 
 // Delivery.ID is stable across retries and unique within an agent.
@@ -55,10 +54,12 @@ type Checkpoint struct {
 	ConsumedThrough protocol.EventSeq `json:"consumed_through,omitempty"`
 	SourceEventID   string            `json:"source_event_id,omitempty"`
 	RetryAfter      time.Time         `json:"retry_after,omitzero"`
-	// ContextSummary is host-supplied working memory that replaces history
-	// before ContextFrom. Empty with ContextFrom zero means use full history.
+	// LastModelInputThrough advances when a response is accepted, to the
+	// history tail of its request before appending its output.
+	LastModelInputThrough history.Seq `json:"last_model_input_through,omitempty"`
+	// ContextSummary is optional working memory for omitted entries.
 	ContextSummary string              `json:"context_summary,omitempty"`
-	ContextFrom    history.Seq         `json:"context_from,omitempty"`
+	ContextRemoved []history.Seq       `json:"context_removed,omitempty"`
 	ModelState     json.RawMessage     `json:"model_state,omitempty"`
 	ContextUsage   *modelcontext.Usage `json:"context_usage,omitempty"`
 	// LastExchange is the most recent provider payload pair. It is overwritten

@@ -233,9 +233,7 @@ func TestLocalReplayRejectsReasoningWithoutEncryptedContent(t *testing.T) {
 
 func TestResponsesReplaysSummaryWithoutRawHistory(t *testing.T) {
 	for _, remote := range []bool{false, true} {
-		log := &testHistory{messages: []zeroloop.Message{
-			{Kind: zeroloop.UserMessage, Payload: json.RawMessage(`"original text"`)},
-		}}
+		log := &testHistory{}
 		client := stubClient(func(params responses.ResponseNewParams) (*responses.Response, error) {
 			raw, err := json.Marshal(params.Input)
 			if err != nil {
@@ -256,7 +254,7 @@ func TestResponsesReplaysSummaryWithoutRawHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 		if _, err := model.Generate(t.Context(), zeroloop.ModelInput{
-			History: log, ContextSummary: "summarized task", ContextFrom: 2,
+			History: log, ContextSummary: "summarized task",
 		}); err != nil {
 			t.Fatal(err)
 		}

@@ -41,21 +41,42 @@ func TestResponsesSessionCompactsAtThreshold(t *testing.T) {
 		n := requests.Add(1)
 		text, tokens := "answer", 9
 		switch n {
-		case 2:
+		case 6:
 			tokens = 10
-		case 3:
-			text = `{"keep_from":"none","intent":"keep the relevant facts"}`
-		case 4:
-			text = "saved memory"
-		case 5:
+		case 7:
+			var input string
+			var prompt struct {
+				Blocks []struct {
+					Content   string
+					Protected bool
+					Reason    string `json:"protection_reason"`
+				}
+			}
+			if json.Unmarshal(body.Input, &input) != nil || json.Unmarshal([]byte(input), &prompt) != nil {
+				t.Error("invalid compaction prompt")
+			}
+			found := false
+			for _, block := range prompt.Blocks {
+				if strings.Contains(block.Content, "next-turn") {
+					found = block.Protected && block.Reason == "new_input"
+				}
+				if strings.Contains(block.Content, "recent-six") && block.Protected {
+					t.Error("already processed recent input was protected")
+				}
+			}
+			if !found {
+				t.Error("next-turn was not marked as protected new input")
+			}
+			text = `{"blocks_to_remove":["1","7"],"summary":"saved memory"}`
+		case 8:
 			input := string(body.Input)
-			if !strings.Contains(input, "saved memory") || !strings.Contains(input, "recent-turn") ||
-				strings.Contains(input, "old-turn") {
-				t.Error("the next turn must use the summary and only the recent history")
+			if !strings.Contains(input, "saved memory") || !strings.Contains(input, "recent-six") ||
+				!strings.Contains(input, "next-turn") || !strings.Contains(input, "keep-middle") || strings.Contains(input, "old-one") || strings.Contains(input, "old-three") {
+				t.Error("the next turn must replay only the selected history and summary")
 			}
 		}
 		output := fmt.Sprintf(`{"type":"message","content":[{"type":"output_text","text":%q}]}`, text)
-		if n != 3 && n != 4 {
+		if n != 7 {
 			if len(body.Tools) != 1 || !body.Tools[0].Strict || string(body.Tools[0].Parameters.Required) != "[]" {
 				t.Error("strict wait tool must declare an empty required list")
 			}
@@ -80,12 +101,12 @@ func TestResponsesSessionCompactsAtThreshold(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer session.Close(ctx)
-	for _, text := range []string{"old-turn", "recent-turn", "next-turn"} {
+	for _, text := range []string{"old-one", "keep-middle", "old-three", "keep-four", "keep-five", "recent-six", "next-turn"} {
 		if reply, err := session.testMessage(ctx, "ws", "agent", text, centerpolicy.Subject{}); err != nil || reply != "answer" {
 			t.Fatalf("%s: reply=%q err=%v", text, reply, err)
 		}
 	}
-	if got := requests.Load(); got != 5 {
-		t.Fatalf("got %d Responses calls, want 3 turns and 2 compaction calls", got)
+	if got := requests.Load(); got != 8 {
+		t.Fatalf("got %d Responses calls, want 7 turns and one compaction call", got)
 	}
 }

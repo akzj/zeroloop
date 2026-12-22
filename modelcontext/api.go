@@ -4,7 +4,6 @@ package modelcontext
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 
 	"github.com/akzj/zeroloop/history"
 	"github.com/akzj/zeroloop/protocol"
@@ -21,10 +20,18 @@ type snapshot struct {
 	reader  history.Reader
 	agent   protocol.AgentRef
 	through history.Seq
+	removed map[history.Seq]struct{}
 }
 
-func Snapshot(reader history.Reader, agent protocol.AgentRef, through history.Seq) History {
-	return snapshot{reader: reader, agent: agent, through: through}
+func Snapshot(reader history.Reader, agent protocol.AgentRef, through history.Seq, remove []history.Seq) History {
+	s := snapshot{reader: reader, agent: agent, through: through}
+	if len(remove) != 0 {
+		s.removed = make(map[history.Seq]struct{}, len(remove))
+		for _, seq := range remove {
+			s.removed[seq] = struct{}{}
+		}
+	}
+	return s
 }
 
 func (s snapshot) Through() history.Seq { return s.through }
@@ -32,30 +39,26 @@ func (s snapshot) ReadAfter(ctx context.Context, after history.Seq) ([]history.E
 	if after >= s.through {
 		return nil, ctx.Err()
 	}
-	return s.reader.ReadHistory(ctx, s.agent, after, s.through)
+	entries, err := s.reader.ReadHistory(ctx, s.agent, after, s.through)
+	if err != nil || len(s.removed) == 0 {
+		return entries, err
+	}
+	active := make([]history.Entry, 0, len(entries))
+	for _, entry := range entries {
+		if _, omit := s.removed[entry.Seq]; !omit {
+			active = append(active, entry)
+		}
+	}
+	return active, nil
 }
 
 type Input struct {
 	Agent      protocol.AgentRef
 	History    History
 	ModelState json.RawMessage
-	// ContextSummary, when set, is working memory that replaces history before
-	// ContextFrom. Adapters should prepend it and only replay from ContextFrom.
-	ContextSummary string
-	ContextFrom    history.Seq
-}
-
-// ReadActive returns history entries that belong in the model context: those
-// with Seq >= from when from > 0, otherwise the full committed prefix.
-func ReadActive(ctx context.Context, hist History, from history.Seq) ([]history.Entry, error) {
-	if hist == nil {
-		return nil, fmt.Errorf("missing model history")
-	}
-	after := history.Seq(0)
-	if from > 0 {
-		after = from - 1
-	}
-	return hist.ReadAfter(ctx, after)
+	// ContextSummary is working memory prepended to the filtered History.
+	ContextSummary        string
+	LastModelInputThrough history.Seq
 }
 
 // Exchange is the provider request/response pair for debugging. Adapters should

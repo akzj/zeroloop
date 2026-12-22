@@ -70,11 +70,9 @@ type Engine interface {
 	Status(context.Context, AgentRef) (Status, error)
 	Stop(context.Context, AgentRef) error
 	Resume(context.Context, AgentRef) error
-	// ApplyActiveContext replaces the model-facing context prefix with summary
-	// and keeps history from fromSeq onward. One past the current history tail
-	// keeps only the summary until new entries arrive. Clears ModelState so
-	// adapters do not continue into the compacted-away prefix.
-	ApplyActiveContext(ctx context.Context, ref AgentRef, summary string, fromSeq history.Seq) error
+	// ApplyActiveContext installs working memory and adds omitted sequences.
+	// An empty summary and removal list clears the active-context changes.
+	ApplyActiveContext(ctx context.Context, ref AgentRef, summary string, remove []history.Seq) error
 	Close(context.Context) error
 }
 
@@ -90,7 +88,7 @@ type Handler interface {
 // synchronously apply a new active context using apply, or leave it unchanged.
 // The engine does not choose when or how to compact. Apply is scoped to this
 // invocation and rejects a stopped run or a changed checkpoint.
-type UpdateContext func(ctx context.Context, input ModelInput, usage *modelcontext.Usage, apply func(summary string, from history.Seq) error)
+type UpdateContext func(ctx context.Context, input ModelInput, usage *modelcontext.Usage, apply func(summary string, remove []history.Seq) error)
 
 type compactionContextKey struct{}
 

@@ -38,7 +38,7 @@ func TestHistoryAndCheckpointCommitTogether(t *testing.T) {
 	}
 	rev, err := store.Commit(ctx, ref, 1, next, messages)
 	check(t, err)
-	snapshot := modelcontext.Snapshot(store, ref, 1)
+	snapshot := modelcontext.Snapshot(store, ref, 1, nil)
 	next.HistoryThrough++
 	if _, err := store.Commit(ctx, ref, rev, next, []protocol.Message{{Kind: protocol.Wait}}); err != nil {
 		t.Fatal(err)

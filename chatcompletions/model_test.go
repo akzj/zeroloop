@@ -115,7 +115,6 @@ func TestChatReplaysHistoryWithoutRemoteState(t *testing.T) {
 
 func TestChatReplaysFromContextSummary(t *testing.T) {
 	log := &testHistory{messages: []zeroloop.Message{
-		{Kind: zeroloop.UserMessage, Payload: json.RawMessage(`"old"`)},
 		{Kind: zeroloop.UserMessage, Payload: json.RawMessage(`"kept"`)},
 	}}
 	client := stubClient(func(params openai.ChatCompletionNewParams) (*openai.ChatCompletion, error) {
@@ -137,7 +136,7 @@ func TestChatReplaysFromContextSummary(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err = model.Generate(t.Context(), zeroloop.ModelInput{
-		History: log, ContextSummary: "prior notes", ContextFrom: 2,
+		History: log, ContextSummary: "prior notes",
 	})
 	if err != nil {
 		t.Fatal(err)

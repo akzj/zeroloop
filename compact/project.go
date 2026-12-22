@@ -15,7 +15,7 @@ type PreviewLimits struct {
 }
 
 // DefaultPreviewLimits keeps tool blocks small enough for intent analysis
-// without shipping full stdout into IGC.
+// without sending full stdout to the compaction model.
 func DefaultPreviewLimits() PreviewLimits {
 	return PreviewLimits{
 		ToolCallChars:      240,

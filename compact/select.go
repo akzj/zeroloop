@@ -1,0 +1,95 @@
+package compact
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+
+	"github.com/akzj/zeroloop/history"
+	"github.com/akzj/zeroloop/modelcontext"
+)
+
+const maxOutputTokens = 12000
+
+func Compact(ctx context.Context, in Input) (Result, error) {
+	if in.Completer == nil {
+		return Result{}, ErrMissingCompleter
+	}
+	blocks := BuildMessageBlocks(in.Entries)
+	type candidate struct {
+		MessageBlock
+		Protected        bool                          `json:"protected"`
+		ProtectionReason modelcontext.ProtectionReason `json:"protection_reason,omitempty"`
+	}
+	protection := modelcontext.ProtectedEntries(in.Entries, in.LastModelInputThrough)
+	promptBlocks := make([]candidate, 0, len(blocks))
+	removable := make(map[string][]history.Seq)
+	for _, block := range blocks {
+		reason := protection[block.Entries[0]]
+		promptBlocks = append(promptBlocks, candidate{block.Block, reason != "", reason})
+		if reason == "" {
+			removable[block.Block.ID] = block.Entries
+		}
+	}
+	if len(removable) == 0 {
+		return Result{}, ErrNothingToCompact
+	}
+
+	payload, err := json.Marshal(struct {
+		PreviousSummary string      `json:"previous_summary"`
+		TotalTokens     int64       `json:"total_tokens"`
+		Blocks          []candidate `json:"blocks"`
+	}{in.PreviousSummary, in.TotalTokens, promptBlocks})
+	if err != nil {
+		return Result{}, err
+	}
+	raw, err := in.Completer.Complete(ctx, strings.TrimSpace(compactPrompt), string(payload), maxOutputTokens)
+	if err != nil {
+		return Result{}, err
+	}
+	plan, err := parsePlan(raw)
+	if err != nil {
+		return Result{}, err
+	}
+	if len(plan.BlocksToRemove) == 0 {
+		return Result{}, ErrNothingToCompact
+	}
+
+	result := Result{Summary: strings.TrimSpace(plan.Summary), BlocksToRemove: plan.BlocksToRemove}
+	if result.Summary == "" {
+		result.Summary = in.PreviousSummary
+	}
+	for _, id := range plan.BlocksToRemove {
+		members, ok := removable[id]
+		if !ok {
+			return Result{}, fmt.Errorf("%w: block %q is unknown, protected or duplicated", ErrIncomplete, id)
+		}
+		delete(removable, id)
+		result.Remove = append(result.Remove, members...)
+	}
+	slices.Sort(result.Remove)
+	return result, nil
+}
+
+type plan struct {
+	BlocksToRemove []string `json:"blocks_to_remove"`
+	Summary        string   `json:"summary"`
+}
+
+func parsePlan(raw string) (plan, error) {
+	raw = strings.TrimSpace(raw)
+	if first, rest, ok := strings.Cut(raw, "\n"); ok &&
+		(strings.TrimSpace(first) == "```json" || strings.TrimSpace(first) == "```") && strings.HasSuffix(rest, "\n```") {
+		raw = strings.TrimSuffix(rest, "\n```")
+	}
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	var result plan
+	if decoder.Decode(&result) != nil || decoder.Decode(new(any)) != io.EOF || result.BlocksToRemove == nil {
+		return plan{}, fmt.Errorf("%w: expected a JSON object with a blocks_to_remove array", ErrIncomplete)
+	}
+	return result, nil
+}

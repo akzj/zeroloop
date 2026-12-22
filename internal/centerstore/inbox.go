@@ -12,11 +12,6 @@ import (
 	"github.com/akzj/zeroloop/protocol"
 )
 
-type InboxDelivery struct {
-	ChatRef
-	protocol.Event `json:"event"`
-}
-
 func ChatDelivery(msg ChatMessage) InboxDelivery {
 	event := protocol.Event{ID: "chat:" + msg.ID, Kind: protocol.UserMessage, OriginID: msg.ID}
 	event.Payload, _ = json.Marshal(msg.Text)
@@ -26,8 +21,6 @@ func ChatDelivery(msg ChatMessage) InboxDelivery {
 	}
 	return InboxDelivery{ChatRef: ChatRef{msg.WorkspaceID, msg.AgentID}, Event: event}
 }
-
-const MaxInboxBatch = 8
 
 type InboxRequest struct {
 	WorkerID       string `json:"worker_id"`

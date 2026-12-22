@@ -14,8 +14,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centeroidc"
+	"github.com/akzj/zeroloop/internal/keyservice"
 )
 
 func main() {
@@ -58,9 +58,9 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	var keyClient *centerkeysvc.Client
+	var keyClient *keyservice.Client
 	if *keySocket != "" {
-		keyClient, err = centerkeysvc.NewClient(*keySocket, os.Getenv("ZEROLOOP_KEY_SERVICE_TOKEN"))
+		keyClient, err = keyservice.NewClient(*keySocket, os.Getenv("ZEROLOOP_KEY_SERVICE_TOKEN"))
 		if err != nil {
 			log.Fatal(err)
 		}

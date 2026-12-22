@@ -1,0 +1,37 @@
+services:
+  app:
+    image: python:3-alpine
+    init: true
+    command: [python, /runner/run.py]
+    ports:
+      - "127.0.0.1:${ZEROLOOP_DEV_PORT_BASE}:28443"
+      - "127.0.0.1:${ZEROLOOP_DEV_DEX_PORT}:28447"
+      - "127.0.0.1:${ZEROLOOP_DEV_VIEWER_PORT}:28448"
+    volumes:
+      - ${ZEROLOOP_DEV_STATE}/config:/stack:ro
+      - ${ZEROLOOP_DEV_STATE}/bin:/zeroloop-bin:ro
+      - .:/runner:ro
+      - runtime:/runtime
+  dex:
+    image: ghcr.io/dexidp/dex:v2.46.1
+    network_mode: service:app
+    user: "${ZEROLOOP_DEV_UID}:${ZEROLOOP_DEV_GID}"
+    command: [dex, serve, /stack/dex.json]
+    environment:
+      DEX_SESSIONS_ENABLED: "true"
+    volumes:
+      - ${ZEROLOOP_DEV_STATE}/config/dex.json:/stack/dex.json:ro
+      - ${ZEROLOOP_DEV_STATE}/config/web.pem:/stack/web.pem:ro
+      - ${ZEROLOOP_DEV_STATE}/config/web-key.pem:/stack/web-key.pem:ro
+  vault:
+    image: hashicorp/vault:2.0.2
+    network_mode: service:app
+    entrypoint: [vault]
+    command: [server, -config=/vault/config/zeroloop.hcl]
+    volumes:
+      - ./vault.hcl:/vault/config/zeroloop.hcl:ro
+      - vault:/vault/file
+
+volumes:
+  runtime:
+  vault:

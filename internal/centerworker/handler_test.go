@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"io"
 	"log"
 	"math/big"
@@ -60,19 +61,19 @@ func TestWorkerDeliveryAcknowledgesMailboxWrite(t *testing.T) {
 		return &http.Client{Transport: tr}
 	}
 
-	if err := (&Client{HTTP: dial(execCert), BaseURL: base, Post: func(context.Context, centerstore.InboxDelivery) error { return nil }}).Run(ctx); err == nil {
+	if err := (&Client{HTTP: dial(execCert), BaseURL: base, Post: func(context.Context, centerprotocol.InboxDelivery) error { return nil }}).Run(ctx); err == nil {
 		t.Fatal("executor cert admitted")
 	}
-	if err := (&Client{HTTP: dial(badCert), BaseURL: base, Post: func(context.Context, centerstore.InboxDelivery) error { return nil }}).Run(ctx); err == nil {
+	if err := (&Client{HTTP: dial(badCert), BaseURL: base, Post: func(context.Context, centerprotocol.InboxDelivery) error { return nil }}).Run(ctx); err == nil {
 		t.Fatal("unregistered worker admitted")
 	}
 
-	delivered := make(chan centerstore.InboxDelivery, 2)
+	delivered := make(chan centerprotocol.InboxDelivery, 2)
 	clientCtx, stop := context.WithCancel(ctx)
 	defer stop()
 	clientDone := make(chan error, 1)
 	go func() {
-		clientDone <- (&Client{HTTP: dial(cert), BaseURL: base, Post: func(_ context.Context, msg centerstore.InboxDelivery) error {
+		clientDone <- (&Client{HTTP: dial(cert), BaseURL: base, Post: func(_ context.Context, msg centerprotocol.InboxDelivery) error {
 			delivered <- msg
 			return nil
 		}}).Run(clientCtx)
@@ -90,7 +91,7 @@ func TestWorkerDeliveryAcknowledgesMailboxWrite(t *testing.T) {
 	user.ID, user.AgentID = "event-2", "other"
 	second := centerstore.ChatDelivery(user)
 	second.WorkspaceSeq, second.AgentSeq = 2, 1
-	batch := []centerstore.InboxDelivery{first, second}
+	batch := []centerprotocol.InboxDelivery{first, second}
 	if ack, err := hub.Deliver(ctx, "worker-a", batch); err != nil || ack != 2 {
 		t.Fatalf("batch ACK %d: %v", ack, err)
 	}
@@ -107,7 +108,7 @@ func TestWorkerDeliveryAcknowledgesMailboxWrite(t *testing.T) {
 	failed := errors.New("mailbox write failed")
 	secondDone := make(chan error, 1)
 	go func() {
-		secondDone <- (&Client{HTTP: dial(badCert), BaseURL: base, Post: func(_ context.Context, msg centerstore.InboxDelivery) error {
+		secondDone <- (&Client{HTTP: dial(badCert), BaseURL: base, Post: func(_ context.Context, msg centerprotocol.InboxDelivery) error {
 			if msg.WorkspaceSeq == 2 {
 				return failed
 			}

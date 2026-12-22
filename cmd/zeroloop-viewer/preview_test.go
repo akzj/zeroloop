@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/keyservice"
 )
 
 type previewLogin struct{ centeroidc.LoginFlow }
@@ -32,7 +32,7 @@ func TestJobPreviewUsesViewerSessionAndEscapesContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	reader := func(_ context.Context, principal centerpolicy.Subject, job centerkeysvc.Job) ([]byte, error) {
+	reader := func(_ context.Context, principal centerpolicy.Subject, job keyservice.Job) ([]byte, error) {
 		calls++
 		if principal != user || job.ID != "job" || job.Workspace != "ws" || job.Agent != "agent" {
 			t.Fatalf("unexpected content scope: %+v %+v", principal, job)

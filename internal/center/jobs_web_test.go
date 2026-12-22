@@ -1,0 +1,63 @@
+package center
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerstore"
+)
+
+func TestOwnerJobDetails(t *testing.T) {
+	owner := centerpolicy.Subject{Issuer: "test-issuer", ID: "owner"}
+	job := centerstore.Job{
+		Spec: centerstore.JobSpec{ID: "job1", ContentRef: "sealed-input", SourceEventID: "internal-event", Authorization: centerpolicy.Request{
+			User: owner, WorkspaceID: "workspace", AgentID: "agent",
+		}},
+		State: centerstore.Finished, Result: centerstore.Result{LogsRef: "sealed-logs"},
+	}
+	for _, tt := range []struct {
+		name             string
+		sub              centerpolicy.Subject
+		workspace, agent string
+		lookupErr        error
+		status           int
+	}{
+		{"owner", owner, "workspace", "agent", nil, http.StatusOK},
+		{"other user", centerpolicy.Subject{Issuer: owner.Issuer, ID: "other"}, "workspace", "agent", nil, http.StatusNotFound},
+		{"different issuer", centerpolicy.Subject{Issuer: "other", ID: owner.ID}, "workspace", "agent", nil, http.StatusNotFound},
+		{"other workspace", owner, "other", "agent", nil, http.StatusNotFound},
+		{"other agent", owner, "workspace", "other", nil, http.StatusNotFound},
+		{"missing job", owner, "workspace", "agent", centerstore.ErrNotFound, http.StatusNotFound},
+		{"store unavailable", owner, "workspace", "agent", errors.New("internal detail"), http.StatusServiceUnavailable},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /v1/workspaces/{ws}/agents/{agent}/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
+				serveOwnerJobDetails(w, r, tt.sub, func(_ context.Context, id string) (centerstore.Job, error) {
+					if id != "job1" {
+						t.Fatalf("unexpected lookup: %q", id)
+					}
+					return job, tt.lookupErr
+				}, "https://viewer.example.test", func(_ context.Context, ref string) bool { return ref == "sealed-logs" || ref == "sealed-input" })
+			})
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, httptest.NewRequest("GET", "/v1/workspaces/"+tt.workspace+"/agents/"+tt.agent+"/jobs/job1", nil))
+			if w.Code != tt.status {
+				t.Fatalf("status = %d, body = %q", w.Code, w.Body.String())
+			}
+			if tt.status == http.StatusOK {
+				const want = `{"preview_viewer_url":"https://viewer.example.test/preview/jobs/workspace/agent/job1","input_viewer_url":"https://viewer.example.test/jobs/workspace/agent/job1/input","viewer_url":"https://viewer.example.test/jobs/workspace/agent/job1","state":"finished","content_ref":"sealed-input","logs_ref":"sealed-logs","exit_code":0}`
+				if got := strings.TrimSpace(w.Body.String()); got != want {
+					t.Fatalf("details = %q, want %q", got, want)
+				}
+			} else if strings.Contains(w.Body.String(), "sealed-") || strings.Contains(w.Body.String(), "internal detail") {
+				t.Fatalf("failure disclosed internal data: %q", w.Body.String())
+			}
+		})
+	}
+}

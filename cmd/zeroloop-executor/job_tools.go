@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"io"
 	"net/http"
 	"os"
@@ -15,23 +16,22 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerexecutor"
-	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centersecret"
-	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/jobprocess"
+	"github.com/akzj/zeroloop/internal/keyservice"
 )
 
 type jobControl struct {
 	client *http.Client
 	origin string
 	offer  centerexecutor.Offer
-	keys   *centerkeysvc.Client
+	keys   *keyservice.Client
 }
 
 func (c jobControl) call(ctx context.Context, action string, size int, env centersecret.Envelope, result any) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	body, err := json.Marshal(centerstore.JobOutputUpdate{DispatchID: c.offer.DispatchID, Size: size, Envelope: env})
+	body, err := json.Marshal(centerprotocol.JobOutputUpdate{DispatchID: c.offer.DispatchID, Size: size, Envelope: env})
 	if err != nil {
 		return err
 	}
@@ -76,7 +76,7 @@ type jobOutput struct {
 func (o *jobOutput) Write(p []byte) (int, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	n := min(len(p), centerstore.MaxJobOutput-o.buf.Len())
+	n := min(len(p), centerprotocol.MaxJobOutput-o.buf.Len())
 	o.buf.Write(p[:n])
 	return len(p), nil
 }

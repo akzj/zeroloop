@@ -14,14 +14,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/akzj/zeroloop"
-	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
-	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centertask"
+	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/remoteexec"
+	"github.com/akzj/zeroloop/pkg/engine"
 )
 
 const execCommandWait = 15 * time.Second
@@ -32,7 +31,7 @@ type toolClient struct {
 }
 
 type toolRequest struct {
-	centerstore.ChatRef
+	centerprotocol.ChatRef
 	ExecutorID string `json:"executor_id"`
 	JobID      string `json:"job_id"`
 	Recipient  string `json:"id"`
@@ -40,16 +39,16 @@ type toolRequest struct {
 	DeliveryID string `json:"delivery_id"`
 }
 type jobStatus struct {
-	ID              string               `json:"job_id"`
-	ExecutorID      string               `json:"executor_id"`
-	State           centerstore.JobState `json:"state"`
-	CancelRequested bool                 `json:"cancel_requested"`
-	ExitCode        *int                 `json:"exit_code,omitempty"`
+	ID              string                  `json:"job_id"`
+	ExecutorID      string                  `json:"executor_id"`
+	State           centerprotocol.JobState `json:"state"`
+	CancelRequested bool                    `json:"cancel_requested"`
+	ExitCode        *int                    `json:"exit_code,omitempty"`
 }
 
-func status(job centerstore.Job) jobStatus {
+func status(job centerprotocol.Job) jobStatus {
 	result := jobStatus{ID: job.Spec.ID, ExecutorID: job.Spec.ExecutorID, State: job.State, CancelRequested: job.CancelRequested}
-	if job.State == centerstore.Finished {
+	if job.State == centerprotocol.Finished {
 		result.ExitCode = &job.Result.ExitCode
 	}
 	return result
@@ -88,19 +87,19 @@ func (c *toolClient) call(ctx context.Context, source, action string, q any, res
 	return json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(result)
 }
 
-func (t taskTools) handleTool(ctx context.Context, ref zeroloop.AgentRef, delivery zeroloop.Delivery) error {
+func (t taskTools) handleTool(ctx context.Context, ref engine.AgentRef, delivery engine.Delivery) error {
 	call := summarizeToolCall(delivery)
 	t.recordToolCall(ctx, ref, delivery.SourceEventID, call)
 	value, err := t.runTool(ctx, ref, delivery)
-	call.State = centerstore.ToolCompleted
+	call.State = centerprotocol.ToolCompleted
 	if err != nil {
 		var code toolHTTPError
 		var network net.Error
 		effect := delivery.Message.ToolName == centerprotocol.ToolSendTo || delivery.Message.ToolName == centerprotocol.ToolRunRegisteredTask || delivery.Message.ToolName == centerprotocol.ToolExecCommand
 		if effect && (errors.As(err, &network) || (errors.As(err, &code) && code >= 500)) {
-			return zeroloop.ErrRetryDelivery
+			return engine.ErrRetryDelivery
 		}
-		call.State = centerstore.ToolFailed
+		call.State = centerprotocol.ToolFailed
 		message := "tool request failed"
 		if errors.As(err, &code) {
 			message = code.Error()
@@ -113,15 +112,15 @@ func (t taskTools) handleTool(ctx context.Context, ref zeroloop.AgentRef, delive
 	if err := t.result(ctx, ref, delivery, value); err != nil {
 		return err
 	}
-	if call.State == centerstore.ToolCompleted && (call.Name == centerprotocol.ToolExecCommand || call.Name == centerprotocol.ToolRunRegisteredTask) {
+	if call.State == centerprotocol.ToolCompleted && (call.Name == centerprotocol.ToolExecCommand || call.Name == centerprotocol.ToolRunRegisteredTask) {
 		call.JobID = deliveryJobID(string(ref.WorkspaceID), string(ref.AgentID), delivery.ID)
 	}
 	t.recordToolCall(ctx, ref, delivery.SourceEventID, call)
 	return nil
 }
 
-func summarizeToolCall(d zeroloop.Delivery) centerstore.ToolCallUpdate {
-	update := centerstore.ToolCallUpdate{ID: d.ID, Name: d.Message.ToolName, State: centerstore.ToolRunning}
+func summarizeToolCall(d engine.Delivery) centerprotocol.ToolCallUpdate {
+	update := centerprotocol.ToolCallUpdate{ID: d.ID, Name: d.Message.ToolName, State: centerprotocol.ToolRunning}
 	var args struct {
 		ExecutorID string `json:"executor_id"`
 		JobID      string `json:"job_id"`
@@ -145,23 +144,23 @@ func summarizeToolCall(d zeroloop.Delivery) centerstore.ToolCallUpdate {
 	return update
 }
 
-func (t taskTools) recordToolCall(ctx context.Context, ref zeroloop.AgentRef, source string, call centerstore.ToolCallUpdate) {
+func (t taskTools) recordToolCall(ctx context.Context, ref engine.AgentRef, source string, call centerprotocol.ToolCallUpdate) {
 	if t.control == nil || source == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 750*time.Millisecond)
 	defer cancel()
 	q := struct {
-		centerstore.ChatRef
-		centerstore.ToolCallUpdate
-	}{centerstore.ChatRef{WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID)}, call}
+		centerprotocol.ChatRef
+		centerprotocol.ToolCallUpdate
+	}{centerprotocol.ChatRef{WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID)}, call}
 	// Tool history is advisory. An unavailable projection must not retry the tool itself.
 	_ = t.control.call(ctx, source, "history", q, &struct{}{})
 }
 
 var errToolInput = errors.New("invalid tool arguments")
 
-func (t taskTools) runTool(ctx context.Context, ref zeroloop.AgentRef, d zeroloop.Delivery) (any, error) {
+func (t taskTools) runTool(ctx context.Context, ref engine.AgentRef, d engine.Delivery) (any, error) {
 	var args struct {
 		ExecutorID string `json:"executor_id"`
 		JobID      string `json:"job_id"`
@@ -181,7 +180,7 @@ func (t taskTools) runTool(ctx context.Context, ref zeroloop.AgentRef, d zeroloo
 	}
 	action := d.Message.ToolName
 	source := d.SourceEventID
-	q := toolRequest{ChatRef: centerstore.ChatRef{WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID)}, ExecutorID: args.ExecutorID, JobID: args.JobID, Recipient: args.Recipient, Message: args.Message, DeliveryID: d.ID}
+	q := toolRequest{ChatRef: centerprotocol.ChatRef{WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID)}, ExecutorID: args.ExecutorID, JobID: args.JobID, Recipient: args.Recipient, Message: args.Message, DeliveryID: d.ID}
 	if action == centerprotocol.ToolRunRegisteredTask {
 		if t.jobs == nil || !idPattern.MatchString(q.ExecutorID) || !idPattern.MatchString(args.Task) {
 			return nil, errToolInput
@@ -204,11 +203,11 @@ func (t taskTools) runTool(ctx context.Context, ref zeroloop.AgentRef, d zeroloo
 	}
 	switch action {
 	case centerprotocol.ToolListExecutors:
-		var executors []centerstore.AvailableExecutor
+		var executors []centerprotocol.AvailableExecutor
 		err := t.control.call(ctx, source, action, q, &executors)
 		return map[string]any{"executors": executors}, err
 	case centerprotocol.ToolJobs:
-		var jobs []centerstore.Job
+		var jobs []centerprotocol.Job
 		err := t.control.call(ctx, source, action, q, &jobs)
 		result := make([]jobStatus, 0, min(len(jobs), 100))
 		for _, job := range jobs[:min(len(jobs), 100)] {
@@ -216,7 +215,7 @@ func (t taskTools) runTool(ctx context.Context, ref zeroloop.AgentRef, d zeroloo
 		}
 		return map[string]any{"jobs": result, "truncated": len(jobs) > 100}, err
 	case centerprotocol.ToolCancelJob:
-		var job centerstore.Job
+		var job centerprotocol.Job
 		err := t.control.call(ctx, source, action, q, &job)
 		return status(job), err
 	case centerprotocol.ToolExecCommand:
@@ -255,13 +254,13 @@ func deliveryJobID(workspaceID, agentID, deliveryID string) string {
 	return hex.EncodeToString(key[:16])
 }
 
-func (t taskTools) submitJob(ctx context.Context, d zeroloop.Delivery, q toolRequest, input, operation, version string) (map[string]string, error) {
+func (t taskTools) submitJob(ctx context.Context, d engine.Delivery, q toolRequest, input, operation, version string) (map[string]string, error) {
 	// Delivery IDs are stable across crashes. A retry can discover its prior
 	// accepted job without obtaining a second execution ID.
 	q.JobID = deliveryJobID(q.WorkspaceID, q.AgentID, d.ID)
 	result := map[string]string{"job_id": q.JobID, "executor_id": q.ExecutorID}
 	check := func() error {
-		var existing centerstore.JobRead
+		var existing centerprotocol.JobRead
 		return t.control.call(ctx, d.SourceEventID, centerprotocol.ToolReadJob, q, &existing)
 	}
 	if t.control != nil {
@@ -273,7 +272,7 @@ func (t taskTools) submitJob(ctx context.Context, d zeroloop.Delivery, q toolReq
 			return nil, err
 		}
 	}
-	ref := zeroloop.AgentRef{WorkspaceID: zeroloop.WorkspaceID(q.WorkspaceID), AgentID: zeroloop.AgentID(q.AgentID)}
+	ref := engine.AgentRef{WorkspaceID: engine.WorkspaceID(q.WorkspaceID), AgentID: engine.AgentID(q.AgentID)}
 	if _, err := t.jobs.submit(ctx, ref, q.ExecutorID, input, operation, version, d.SourceEventID, q.JobID); err != nil {
 		if t.control == nil || check() != nil {
 			return nil, err
@@ -287,16 +286,16 @@ func (t taskTools) readJob(ctx context.Context, source string, q toolRequest, of
 		return nil, errors.New("job key service unavailable")
 	}
 	deadline := time.Now().Add(timeout)
-	scope := centerkeysvc.Job{ID: q.JobID, Workspace: q.WorkspaceID, Agent: q.AgentID, Executor: q.ExecutorID}
+	scope := keyservice.Job{ID: q.JobID, Workspace: q.WorkspaceID, Agent: q.AgentID, Executor: q.ExecutorID}
 	var snapshot *centersecret.Envelope
 	var plain []byte
 	for {
-		var read centerstore.JobRead
+		var read centerprotocol.JobRead
 		if err := t.control.call(ctx, source, centerprotocol.ToolReadJob, q, &read); err != nil {
 			return nil, err
 		}
 		var err error
-		finished := read.Job.State == centerstore.Finished || read.Job.State == centerstore.Cancelled
+		finished := read.Job.State == centerprotocol.Finished || read.Job.State == centerprotocol.Cancelled
 		switch {
 		case finished && read.Job.Result.LogsRef != "":
 			plain, err = t.jobs.KeyService.Read(ctx, centerpolicy.Subject{}, scope)
@@ -312,7 +311,7 @@ func (t taskTools) readJob(ctx context.Context, source string, q toolRequest, of
 		if read.Job.OutputBytes > 0 && len(plain) != read.Job.OutputBytes {
 			return nil, errors.New("invalid output length")
 		}
-		if (!waitForFinish && len(plain) > offset) || finished || read.Job.State == centerstore.ResultUnknown || !time.Now().Before(deadline) {
+		if (!waitForFinish && len(plain) > offset) || finished || read.Job.State == centerprotocol.ResultUnknown || !time.Now().Before(deadline) {
 			end := offset
 			chunk := ""
 			if offset < len(plain) {

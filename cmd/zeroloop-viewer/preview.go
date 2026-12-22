@@ -7,12 +7,12 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/keyservice"
 )
 
-type jobContentReader func(context.Context, centerpolicy.Subject, centerkeysvc.Job) ([]byte, error)
+type jobContentReader func(context.Context, centerpolicy.Subject, keyservice.Job) ([]byte, error)
 
 type previewContent struct {
 	Available bool
@@ -63,14 +63,14 @@ func previewJob(web *centeroidc.Web, input, output jobContentReader, ancestors [
 			_ = previewPage.Execute(w, page)
 			return
 		}
-		job := centerkeysvc.Job{
+		job := keyservice.Job{
 			Workspace: r.PathValue("workspace"), Agent: r.PathValue("agent"), ID: r.PathValue("job"),
 		}
 		in, inErr := input(r.Context(), user, job)
 		out, outErr := output(r.Context(), user, job)
 		if inErr != nil && outErr != nil {
-			if (errors.Is(inErr, centerkeysvc.ErrDenied) || errors.Is(inErr, centerkeysvc.ErrMissing)) &&
-				(errors.Is(outErr, centerkeysvc.ErrDenied) || errors.Is(outErr, centerkeysvc.ErrMissing)) {
+			if (errors.Is(inErr, keyservice.ErrDenied) || errors.Is(inErr, keyservice.ErrMissing)) &&
+				(errors.Is(outErr, keyservice.ErrDenied) || errors.Is(outErr, keyservice.ErrMissing)) {
 				w.WriteHeader(http.StatusNotFound)
 			} else {
 				w.WriteHeader(http.StatusServiceUnavailable)

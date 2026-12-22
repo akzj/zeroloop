@@ -10,13 +10,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/chatcompletions"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/remoteexec"
 	"github.com/akzj/zeroloop/internal/servicehttp"
 	"github.com/akzj/zeroloop/modelcontext"
 	"github.com/akzj/zeroloop/openairesponses"
+	"github.com/akzj/zeroloop/pkg/engine"
 	"github.com/akzj/zeroloop/protocol"
 	"github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/option"
@@ -46,7 +46,7 @@ type Config struct {
 	OnStateChange                               func(protocol.AgentStateChange)
 }
 
-func directModel(c Config) (zeroloop.Model, zeroloop.UpdateContext, func(), error) {
+func directModel(c Config) (engine.Model, engine.UpdateContext, func(), error) {
 	u, err := servicehttp.HTTPS(c.BaseURL)
 	if err != nil || u.RawPath != "" || strings.TrimSpace(c.Model) == "" || len(c.Model) > 256 || c.Timeout <= 0 || c.Timeout > 4*time.Minute {
 		return nil, nil, nil, errors.New("an explicit HTTPS model base URL, model name and timeout up to 4m are required")
@@ -114,8 +114,8 @@ func directModel(c Config) (zeroloop.Model, zeroloop.UpdateContext, func(), erro
 		chatTools = append(chatTools, chatcompletions.Tool{Name: tool.name, Description: tool.description, Parameters: tool.schema})
 		respTools = append(respTools, openairesponses.Tool{Name: tool.name, Description: tool.description, Parameters: tool.schema})
 	}
-	var model zeroloop.Model
-	var update zeroloop.UpdateContext
+	var model engine.Model
+	var update engine.UpdateContext
 	if c.Provider == "chat" {
 		svc := openai.NewChatCompletionService(opts...)
 		model, err = chatcompletions.New(&svc, chatcompletions.Options{Model: c.Model, Instructions: instructions, ContinuationInstruction: continuePrompt, WaitToolName: centerprotocol.ToolWait, Tools: chatTools})
@@ -161,44 +161,44 @@ func (t boundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // guardedModel validates provider output without sharing state between Agent runs.
 type guardedModel struct {
-	zeroloop.Model
+	engine.Model
 	allowed map[string]bool
 }
 
-func (m *guardedModel) Generate(ctx context.Context, in zeroloop.ModelInput) (zeroloop.ModelOutput, error) {
+func (m *guardedModel) Generate(ctx context.Context, in engine.ModelInput) (engine.ModelOutput, error) {
 	out, err := m.Model.Generate(ctx, in)
 	if err != nil {
-		return zeroloop.ModelOutput{}, errors.New("model request failed")
+		return engine.ModelOutput{}, errors.New("model request failed")
 	}
 	out.Exchange = modelcontext.Exchange{}
 	ordinaryBytes, shellArgumentBytes := 0, 0
 	for _, msg := range out.Messages {
 		ordinaryBytes += len(msg.ToolName) + len(msg.CallID)
 		switch msg.Kind {
-		case zeroloop.AssistantMessage:
-		case zeroloop.Wait:
+		case engine.AssistantMessage:
+		case engine.Wait:
 			if msg.ToolName != centerprotocol.ToolWait || len(msg.Payload) > 32 {
-				return zeroloop.ModelOutput{}, errors.New("model requested an unsupported action")
+				return engine.ModelOutput{}, errors.New("model requested an unsupported action")
 			}
-		case zeroloop.ToolCall:
+		case engine.ToolCall:
 			if !m.allowed[msg.ToolName] {
-				return zeroloop.ModelOutput{}, errors.New("model requested an unsupported action")
+				return engine.ModelOutput{}, errors.New("model requested an unsupported action")
 			}
 			if msg.ToolName == centerprotocol.ToolExecCommand {
 				shellArgumentBytes += len(msg.Payload)
 				continue
 			}
 			if len(msg.Payload) > 24<<10 {
-				return zeroloop.ModelOutput{}, errors.New("model tool arguments too large")
+				return engine.ModelOutput{}, errors.New("model tool arguments too large")
 			}
 		default:
-			return zeroloop.ModelOutput{}, errors.New("model requested an unsupported action")
+			return engine.ModelOutput{}, errors.New("model requested an unsupported action")
 		}
 		ordinaryBytes += len(msg.Payload)
 	}
 	// ModelState may contain encrypted reasoning replayed across many turns.
 	if len(out.Messages) > 32 || ordinaryBytes > 32<<10 || shellArgumentBytes > maxShellArguments || len(out.ModelState) > 8<<20 {
-		return zeroloop.ModelOutput{}, errors.New("model turn output too large")
+		return engine.ModelOutput{}, errors.New("model turn output too large")
 	}
 	return out, nil
 }

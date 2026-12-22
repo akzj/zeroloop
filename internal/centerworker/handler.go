@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"net/http"
 	"sync"
 	"time"
@@ -36,7 +37,7 @@ type session struct {
 	contextPending map[uint64]chan []protocol.AgentContext
 }
 type delivery struct {
-	batch  []centerstore.InboxDelivery
+	batch  []centerprotocol.InboxDelivery
 	result chan deliveryResult
 }
 type deliveryResult struct {
@@ -147,8 +148,8 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func validBatch(batch []centerstore.InboxDelivery) bool {
-	if len(batch) == 0 || len(batch) > centerstore.MaxInboxBatch {
+func validBatch(batch []centerprotocol.InboxDelivery) bool {
+	if len(batch) == 0 || len(batch) > centerprotocol.MaxInboxBatch {
 		return false
 	}
 	first := batch[0]
@@ -162,7 +163,7 @@ func validBatch(batch []centerstore.InboxDelivery) bool {
 	return true
 }
 
-func deliver(ctx context.Context, conn *websocket.Conn, receipts <-chan receipt, batch []centerstore.InboxDelivery) (uint64, error) {
+func deliver(ctx context.Context, conn *websocket.Conn, receipts <-chan receipt, batch []centerprotocol.InboxDelivery) (uint64, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	data, err := json.Marshal(batch)
@@ -191,7 +192,7 @@ func (h *Hub) Connected(worker string) bool {
 }
 
 // Deliver waits only for the Worker to confirm a durable prefix of the batch.
-func (h *Hub) Deliver(ctx context.Context, worker string, batch []centerstore.InboxDelivery) (uint64, error) {
+func (h *Hub) Deliver(ctx context.Context, worker string, batch []centerprotocol.InboxDelivery) (uint64, error) {
 	if !validBatch(batch) {
 		return 0, centerstore.ErrInvalid
 	}

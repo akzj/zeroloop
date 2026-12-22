@@ -21,7 +21,7 @@ func (s snapshot) validDispatch() bool {
 		}
 	}
 	for id, job := range s.Jobs {
-		if _, ok := s.Executors[job.Spec.ExecutorID]; !ok || id != job.Spec.ID || !job.Spec.valid() {
+		if _, ok := s.Executors[job.Spec.ExecutorID]; !ok || id != job.Spec.ID || !validJobSpec(job.Spec) {
 			return false
 		}
 		switch job.State {
@@ -41,19 +41,19 @@ func (s snapshot) validDispatch() bool {
 		default:
 			return false
 		}
-		if job.State == Finished && !job.Result.valid() || job.State != Finished && job.Result != (Result{}) {
+		if job.State == Finished && !validJobResult(job.Result) || job.State != Finished && job.Result != (Result{}) {
 			return false
 		}
 	}
 	return true
 }
 
-func (s JobSpec) valid() bool {
+func validJobSpec(s JobSpec) bool {
 	return validID.MatchString(s.ID) && validID.MatchString(s.ExecutorID) && validID.MatchString(s.ContentRef) && (s.SourceEventID == "" || (validID.MatchString(s.SourceEventID) && s.Authorization.Valid())) &&
 		(s.Authorization == (centerpolicy.Request{}) || (s.Authorization.Valid() && s.Authorization.ExecutorID == s.ExecutorID))
 }
 
-func (r Result) valid() bool {
+func validJobResult(r Result) bool {
 	return r.ExitCode >= 0 && r.ExitCode <= 255 && (r.LogsRef == "" || validID.MatchString(r.LogsRef))
 }
 
@@ -153,7 +153,7 @@ func (s *snapshot) retireOffers(prior Session) {
 }
 
 func (j *JSON) Submit(ctx context.Context, spec JobSpec) (Job, error) {
-	if !spec.valid() {
+	if !validJobSpec(spec) {
 		return Job{}, ErrInvalid
 	}
 	j.mu.Lock()
@@ -245,7 +245,7 @@ func (j *JSON) MarkUnknown(ctx context.Context, session Session, jobID, dispatch
 }
 
 func (j *JSON) Finish(ctx context.Context, session Session, jobID, dispatchID string, result Result) (Job, error) {
-	if !result.valid() {
+	if !validJobResult(result) {
 		return Job{}, ErrInvalid
 	}
 	return j.reply(ctx, session, jobID, dispatchID, Finished, result)

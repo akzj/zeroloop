@@ -8,9 +8,9 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/keyservice"
 )
 
 const returnCookie = "__Host-zl-viewer-return"
@@ -39,7 +39,7 @@ func viewerHeaders(next http.Handler) http.Handler {
 	})
 }
 
-func mountViewer(mux *http.ServeMux, web *centeroidc.Web, client *centerkeysvc.Client, origin string) {
+func mountViewer(mux *http.ServeMux, web *centeroidc.Web, client *keyservice.Client, origin string) {
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		user, err := web.User(r)
 		if err != nil {
@@ -54,7 +54,7 @@ func mountViewer(mux *http.ServeMux, web *centeroidc.Web, client *centerkeysvc.C
 				return
 			}
 		}
-		var tickets []centerkeysvc.Ticket
+		var tickets []keyservice.Ticket
 		if client != nil {
 			tickets, err = client.Pending(r.Context(), user)
 			if err != nil {
@@ -65,7 +65,7 @@ func mountViewer(mux *http.ServeMux, web *centeroidc.Web, client *centerkeysvc.C
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_ = page.Execute(w, struct {
 			Enabled bool
-			Tickets []centerkeysvc.Ticket
+			Tickets []keyservice.Ticket
 		}{client != nil, tickets})
 	})
 	if client == nil {
@@ -97,7 +97,7 @@ func mountViewer(mux *http.ServeMux, web *centeroidc.Web, client *centerkeysvc.C
 	})
 }
 
-func viewJobContent(web *centeroidc.Web, read func(context.Context, centerpolicy.Subject, centerkeysvc.Job) ([]byte, error)) http.Handler {
+func viewJobContent(web *centeroidc.Web, read func(context.Context, centerpolicy.Subject, keyservice.Job) ([]byte, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, err := web.User(r)
 		if err != nil {
@@ -107,7 +107,7 @@ func viewJobContent(web *centeroidc.Web, read func(context.Context, centerpolicy
 			http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
 			return
 		}
-		plain, err := read(r.Context(), user, centerkeysvc.Job{
+		plain, err := read(r.Context(), user, keyservice.Job{
 			Workspace: r.PathValue("workspace"), Agent: r.PathValue("agent"), ID: r.PathValue("job"),
 		})
 		if err != nil {
@@ -124,7 +124,7 @@ func setReturn(w http.ResponseWriter, value string, maxAge int) {
 }
 
 func viewerError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, centerkeysvc.ErrDenied) || errors.Is(err, centerkeysvc.ErrMissing) {
+	if errors.Is(err, keyservice.ErrDenied) || errors.Is(err, keyservice.ErrMissing) {
 		http.NotFound(w, r)
 		return
 	}

@@ -71,12 +71,12 @@
 - 阶段 3b 启动前授权：`Connection.AuthorizeLaunch` + Executor WSS `launch`/`launch_ack`；撤销后策略复查 fail-closed。跨主机会话：`statewire.NetworkClient` 专用 HTTPS 共享短时会话，不进 dispatch。
 - 阶段 3b 开发宿主验收：`go test ./cmd/zeroloop-center ./internal/center...` 通过。阶段 3b 表项标为完成（开发宿主）；生产 IdP、公网入口与完整管理 UI 仍不开放。
 - 阶段 4 签名与 Center 客户端：`internal/centertask` Worker 签名/验签/重放；`centerexecutor.Client` 走 accept→launch→result；`zeroloop-executor center` 子命令与旧 Hub/SSH 分离。夹具验证篡改与重放拒绝、客户端完整收尾。直连推理组件仍独立；产品 Web UI/CLI 路由与隔离运行时生产接线未做。
-- 阶段 5 组件夹具：`internal/centersecret` 落盘信封加密（换接收公钥失败）；`internal/centerkeysvc` 独立审批与同钥重试（Center 无代批路径）；`centerpolicy.IPPolicy` 未知地址默认告警而非撤销。告警/审批 UI 与生产 Key Service 部署未做。
+- 阶段 5 组件夹具：`internal/centersecret` 落盘信封加密（换接收公钥失败）；`internal/keyservice` 独立审批与同钥重试（Center 无代批路径）；`centerpolicy.IPPolicy` 未知地址默认告警而非撤销。告警/审批 UI 与生产 Key Service 部署未做。
 - 产品化推进（开发宿主范围）已完成：密封内容引用、会话落盘、审批 UI、Worker `redeem` CLI、告警 UI。Admin 一次性签发仍保留为开发路径。生产 IdP、公网拓扑、多副本 HA、独立 Key Service/Vault 未做；仍禁止接触生产。
 - 旧部署拆除：删除 `docs/REMOTE-WORKER.md`、`docs/DISTRIBUTED.md`、`zeroloop-inference`、`zeroloop-task`、`internal/workerhub`、`internal/inference`；`zeroloop-executor` 仅保留 `center`；`remoteexec` 保留任务注册表供 Executor 使用。
 - 拆除过渡宿主 `cmd/agent-cli`（含 apphost/webui/bashrunner/cliconfig）；不做会话或配置兼容。
 - 单一接入模式：`zeroloop-worker` / `zeroloop-executor` 直接连 Center（无 `center` 子命令、无 stdin 本地推理旁路）。
-- 产品 Web UI：仓库 `web/`（Vite + React + TypeScript），构建产物 embed 为 `cmd/zeroloop-center/ui/dist`，由 Web TLS 口同域托管。未登录 `GET /` 与深链接回退到 `/auth/login`；登录后壳调用 `GET /v1/session`、`POST /auth/logout`；路由 `/app`、`/app/workspaces`、`/app/workspaces/:ws/agents/:agent`、`/app/jobs`、`/app/alerts`、`/app/admin`。开发可用 `-web-dir` 覆盖嵌入资源。agent-cli WebUI 不恢复。
+- 产品 Web UI：仓库 `web/`（Vite + React + TypeScript），构建产物 embed 为 `internal/center/ui/dist`，由 Web TLS 口同域托管。未登录 `GET /` 与深链接回退到 `/auth/login`；登录后壳调用 `GET /v1/session`、`POST /auth/logout`；路由 `/app`、`/app/workspaces`、`/app/workspaces/:ws/agents/:agent`、`/app/jobs`、`/app/alerts`、`/app/admin`。开发可用 `-web-dir` 覆盖嵌入资源。agent-cli WebUI 不恢复。
 - 对话竖切：Store 持久化 workspace/agent/message（owner 鉴权）；Web chat API；Unix chat/worker ops 不进跨主机 NetworkHandler。
 - Worker 对话桥接：Center 第四口 Worker mTLS WSS；`ReplyHook` 转发 `user_turn` 并回写 assistant。`zeroloop-worker` 必填 `-url/-cert/-key/-ca/-config`，可选 `-state-dir` 落盘会话、`-sign-key` 签名任务；`TurnHandler` → `workeragent.Session.Turn`；Hub 回合超时 60s。
 - Admin RBAC：配置 `admins`（issuer/id）闸门所有 `/v1/admin/*`；非管理员 403。开发登记 `POST /v1/admin/workers` 签发叶并 `RegisterWorker` + `BindWorkerSignKey`，返回 `certificate_pem` / `key_pem` / `sign_key_pem`；`POST /v1/admin/worker/invites` 走 `InviteWorker`；Executor 邀请与 `replace-policy`、in-process `keysvc` submit/approve 同属 admin。节点口可配 `ip_rules`（reject 返回 403；默认空规则不拒绝）。

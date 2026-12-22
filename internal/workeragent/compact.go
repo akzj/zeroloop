@@ -6,18 +6,18 @@ import (
 	"log"
 	"strings"
 
-	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/compact"
 	"github.com/akzj/zeroloop/history"
 	"github.com/akzj/zeroloop/modelcontext"
 	"github.com/akzj/zeroloop/openairesponses"
+	"github.com/akzj/zeroloop/pkg/engine"
 	"github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/responses"
 )
 
-func autoCompact(cfg Config, client openairesponses.Client) zeroloop.UpdateContext {
+func autoCompact(cfg Config, client openairesponses.Client) engine.UpdateContext {
 	completer := responsesCompleter{client: client, model: cfg.Model, effort: responses.ReasoningEffort(cfg.ReasoningEffort)}
-	return func(ctx context.Context, in zeroloop.ModelInput, usage *modelcontext.Usage, apply func(string, []history.Seq) error) {
+	return func(ctx context.Context, in engine.ModelInput, usage *modelcontext.Usage, apply func(string, []history.Seq) error) {
 		if usage.TotalTokens < cfg.AutoCompactLimit {
 			return
 		}
@@ -28,7 +28,7 @@ func autoCompact(cfg Config, client openairesponses.Client) zeroloop.UpdateConte
 			log.Print("Worker could not read active context for compaction")
 			return
 		}
-		zeroloop.SetCompacting(ctx, true)
+		engine.SetCompacting(ctx, true)
 		result, err := compact.Compact(ctx, compact.Input{
 			PreviousSummary: in.ContextSummary, LastModelInputThrough: in.LastModelInputThrough,
 			Entries: entries, Completer: completer, TotalTokens: usage.TotalTokens,

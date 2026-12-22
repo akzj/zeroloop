@@ -27,7 +27,7 @@ type SealedJobSubmitter interface {
 }
 
 func (j *JSON) SubmitSealedJob(ctx context.Context, q SealedJobSubmission) (Job, error) {
-	if !q.Spec.valid() || !q.Spec.Authorization.Valid() || !json.Valid(q.Envelope) ||
+	if !validJobSpec(q.Spec) || !q.Spec.Authorization.Valid() || !json.Valid(q.Envelope) ||
 		len(q.Envelope) > maxEnvelopeBytes || !validSealedEnvelope(q.Content) {
 		return Job{}, ErrInvalid
 	}

@@ -1,0 +1,350 @@
+package engine
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"sync"
+
+	"github.com/akzj/zeroloop/checkpoint"
+	"github.com/akzj/zeroloop/history"
+	"github.com/akzj/zeroloop/modelcontext"
+	"github.com/akzj/zeroloop/protocol"
+)
+
+type engine struct {
+	options Options
+	ctx     context.Context
+	cancel  context.CancelFunc
+	done    chan struct{}
+	work    sync.WaitGroup
+
+	mu     sync.Mutex
+	closed bool
+	agents map[AgentRef]*agent
+	active int
+	wake   chan struct{}
+}
+
+type agent struct {
+	mu      sync.Mutex
+	cancel  context.CancelFunc
+	failure string
+
+	// Protected by the engine mutex. Short API operations borrow the same
+	// record as the runner so same-Agent changes remain serialized.
+	users      int
+	dispatched bool
+}
+
+// New starts one dispatcher. The store owns readiness across restarts.
+func New(ctx context.Context, options Options) (Engine, error) {
+	if options.Model == nil || options.Handler == nil || options.Store == nil || options.MaxActive < 0 || options.MaxModelCalls < 0 {
+		return nil, fmt.Errorf("%w: model, handler, store and a nonnegative active limit are required", ErrInvalid)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if options.MaxActive == 0 {
+		options.MaxActive = 32
+	}
+	if _, err := options.Store.ListRunnable(ctx, 1); err != nil {
+		return nil, fmt.Errorf("read runnable agents: %w", err)
+	}
+	e := &engine{options: options, agents: make(map[AgentRef]*agent), done: make(chan struct{}), wake: make(chan struct{}, 1)}
+	e.ctx, e.cancel = context.WithCancel(context.Background())
+	e.work.Add(1)
+	go e.dispatch()
+	e.notify()
+	return e, nil
+}
+
+func (e *engine) reportState(ref AgentRef, state protocol.AgentState) {
+	if observe := e.options.OnStateChange; observe != nil {
+		observe(protocol.AgentStateChange{AgentRef: ref, State: state})
+	}
+}
+
+func (e *engine) notify() {
+	select {
+	case e.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (e *engine) borrow(ref AgentRef) *agent {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.borrowLocked(ref)
+}
+
+func (e *engine) borrowLocked(ref AgentRef) *agent {
+	a := e.agents[ref]
+	if a == nil {
+		a = &agent{}
+		e.agents[ref] = a
+	}
+	a.users++
+	return a
+}
+
+func (e *engine) release(ref AgentRef, a *agent) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.releaseLocked(ref, a)
+}
+
+func (e *engine) releaseLocked(ref AgentRef, a *agent) {
+	a.users--
+	if a.users == 0 {
+		delete(e.agents, ref)
+	}
+}
+
+func (e *engine) CreateWorkspace(ctx context.Context, id WorkspaceID) error {
+	if err := e.begin(); err != nil {
+		return err
+	}
+	defer e.work.Done()
+	if id == "" {
+		return fmt.Errorf("%w: workspace ID is required", ErrInvalid)
+	}
+	return e.options.Store.CreateWorkspace(ctx, id)
+}
+
+func (e *engine) CreateAgent(ctx context.Context, ref AgentRef) error {
+	if err := e.begin(); err != nil {
+		return err
+	}
+	defer e.work.Done()
+	if ref.WorkspaceID == "" || ref.AgentID == "" {
+		return fmt.Errorf("%w: workspace and agent IDs are required", ErrInvalid)
+	}
+	return e.options.Store.CreateAgent(ctx, ref, Checkpoint{State: Waiting})
+}
+
+func (e *engine) Post(ctx context.Context, ref AgentRef, event Event) (EventSeq, error) {
+	if err := e.begin(); err != nil {
+		return 0, err
+	}
+	defer e.work.Done()
+	if err := validateEvent(event); err != nil {
+		return 0, err
+	}
+	a := e.borrow(ref)
+	defer e.release(ref, a)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	seq, err := e.options.Store.Append(ctx, ref, event)
+	if err == nil {
+		e.notify()
+	}
+	return seq, err
+}
+
+func validateEvent(event Event) error {
+	if event.ID == "" || !validPayload(event.Payload) {
+		return fmt.Errorf("%w: event needs an ID and any payload must be valid JSON", ErrInvalid)
+	}
+	switch event.Kind {
+	case UserMessage, ExternalEvent:
+		return nil
+	case ToolResult:
+		if event.CallID != "" {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: invalid event kind or missing call ID for %q", ErrInvalid, event.Kind)
+}
+
+func validPayload(payload json.RawMessage) bool {
+	return len(payload) == 0 || json.Valid(payload)
+}
+
+func (e *engine) Status(ctx context.Context, ref AgentRef) (Status, error) {
+	if err := e.begin(); err != nil {
+		return Status{}, err
+	}
+	defer e.work.Done()
+	a := e.borrow(ref)
+	defer e.release(ref, a)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Status{}, err
+	}
+	status, consumed, err := e.checkpointStatus(ctx, ref)
+	if err != nil {
+		if a.failure != "" {
+			return Status{State: Waiting, Failure: a.failure}, nil
+		}
+		return Status{}, err
+	}
+	status.Pending, err = e.options.Store.PendingCount(ctx, ref, consumed)
+	if err != nil {
+		return Status{}, err
+	}
+	if a.failure != "" {
+		status.Failure = a.failure
+	}
+	return status, nil
+}
+
+func (e *engine) checkpointStatus(ctx context.Context, ref AgentRef) (Status, EventSeq, error) {
+	if reader, ok := e.options.Store.(checkpoint.StatusReader); ok {
+		return reader.ReadCheckpointStatus(ctx, ref)
+	}
+	record, err := e.options.Store.Load(ctx, ref)
+	if err != nil {
+		return Status{}, 0, err
+	}
+	cp := record.Checkpoint
+	return Status{
+		State: cp.State, Revision: record.Revision,
+		ResumeRequested: cp.ResumeRequested, Failure: cp.Failure,
+		ContextRemoved: cp.ContextRemoved, ContextUsage: cp.ContextUsage,
+	}, cp.ConsumedThrough, nil
+}
+
+func (e *engine) Stop(ctx context.Context, ref AgentRef) error {
+	return e.changeState(ctx, ref, false)
+}
+
+func (e *engine) Resume(ctx context.Context, ref AgentRef) error {
+	return e.changeState(ctx, ref, true)
+}
+
+// ApplyActiveContext adjusts the model view while the Agent is waiting.
+func (e *engine) ApplyActiveContext(ctx context.Context, ref AgentRef, summary string, remove []history.Seq) error {
+	if err := e.begin(); err != nil {
+		return err
+	}
+	defer e.work.Done()
+	a := e.borrow(ref)
+	defer e.release(ref, a)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	record, err := e.options.Store.Load(ctx, ref)
+	if err != nil {
+		return err
+	}
+	cp := record.Checkpoint
+	// Checkpoint state is authoritative; cancel may still be set briefly after
+	// accept parks the agent while the run unwinds.
+	if cp.State != Waiting {
+		return fmt.Errorf("%w: agent must be waiting to apply context (state %q)", ErrInvalidState, cp.State)
+	}
+	if len(cp.Deliveries) != 0 {
+		return fmt.Errorf("%w: outstanding deliveries", ErrInvalidState)
+	}
+	_, err = e.applyActiveContext(ctx, ref, record, summary, remove)
+	return err
+}
+
+// applyActiveContext is called under the agent lock.
+func (e *engine) applyActiveContext(ctx context.Context, ref AgentRef, record AgentRecord, summary string, remove []history.Seq) (Checkpoint, error) {
+	next := record.Checkpoint
+	if len(remove) != 0 {
+		entries, err := e.modelInput(ref, next).History.ReadAfter(ctx, 0)
+		if err != nil {
+			return Checkpoint{}, err
+		}
+		protected := modelcontext.ProtectedEntries(entries, next.LastModelInputThrough)
+		for _, seq := range remove {
+			if seq == 0 || seq > next.HistoryThrough {
+				return Checkpoint{}, fmt.Errorf("%w: removed history sequence %d outside history through %d", ErrInvalid, seq, next.HistoryThrough)
+			}
+			if reason := protected[seq]; reason != "" {
+				return Checkpoint{}, fmt.Errorf("%w: cannot remove history sequence %d (%s)", ErrInvalid, seq, reason)
+			}
+		}
+	}
+	if summary == "" && len(remove) == 0 {
+		next.ContextRemoved = nil
+	} else {
+		removed := slices.Concat(next.ContextRemoved, remove)
+		slices.Sort(removed)
+		next.ContextRemoved = slices.Compact(removed)
+	}
+	next.ContextSummary = summary
+	next.ModelState = nil
+	next.ContextUsage = nil // The last measurement belonged to the old context.
+	if _, err := e.options.Store.Commit(ctx, ref, record.Revision, next, nil); err != nil {
+		return Checkpoint{}, err
+	}
+	return next, nil
+}
+
+func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool) error {
+	if err := e.begin(); err != nil {
+		return err
+	}
+	defer e.work.Done()
+	a := e.borrow(ref)
+	defer e.release(ref, a)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	record, err := e.options.Store.Load(ctx, ref)
+	if err != nil {
+		return err
+	}
+	next := record.Checkpoint
+	if resume {
+		if next.State != Stopped && next.Failure == "" && a.failure == "" {
+			return ErrInvalidState
+		}
+		next.State, next.ResumeRequested, next.Failure = Waiting, true, ""
+	} else {
+		if next.State == Stopped {
+			return nil
+		}
+		next.State, next.ResumeRequested, next.Failure = Stopped, false, ""
+	}
+	if _, err := e.options.Store.Commit(ctx, ref, record.Revision, next, nil); err != nil {
+		return err
+	}
+	a.failure = ""
+	if resume {
+		e.reportState(ref, protocol.AgentWaiting)
+		e.notify()
+	} else {
+		if a.cancel != nil {
+			a.cancel()
+		}
+		e.reportState(ref, protocol.AgentStopped)
+	}
+	return nil
+}
+
+func (e *engine) Close(ctx context.Context) error {
+	e.mu.Lock()
+	if !e.closed {
+		e.closed = true
+		e.cancel()
+		go func() {
+			e.work.Wait()
+			close(e.done)
+		}()
+	}
+	e.mu.Unlock()
+	select {
+	case <-e.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (e *engine) begin() error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.closed {
+		return ErrClosed
+	}
+	e.work.Add(1)
+	return nil
+}

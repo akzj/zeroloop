@@ -15,9 +15,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerstore"
+	"github.com/akzj/zeroloop/pkg/engine"
 )
 
 func TestSessionTurnReusesAndIsolatesAgents(t *testing.T) {
@@ -136,7 +136,7 @@ func TestSessionPersistsAcrossOpen(t *testing.T) {
 	if err != nil || got != "one" {
 		t.Fatalf("turn1: %q %v", got, err)
 	}
-	ref := zeroloop.AgentRef{WorkspaceID: "ws", AgentID: "a"}
+	ref := engine.AgentRef{WorkspaceID: "ws", AgentID: "a"}
 	record, err := sess.st.Load(ctx, ref)
 	if err != nil {
 		t.Fatal(err)
@@ -174,16 +174,16 @@ func TestSessionPersistsAcrossOpen(t *testing.T) {
 		ID: "gap", WorkspaceID: "ws", AgentID: "a", Kind: centerstore.ChatUser, Text: "must not arrive",
 	})
 	gap.WorkspaceSeq, gap.AgentSeq = 3, 2
-	if err := sess.Post(ctx, gap); !errors.Is(err, zeroloop.ErrConflict) {
+	if err := sess.Post(ctx, gap); !errors.Is(err, engine.ErrConflict) {
 		t.Fatalf("accepted a workspace sequence gap: %v", err)
 	}
 	gap.WorkspaceSeq, gap.AgentSeq = 2, 3
-	if err := sess.Post(ctx, gap); !errors.Is(err, zeroloop.ErrConflict) {
+	if err := sess.Post(ctx, gap); !errors.Is(err, engine.ErrConflict) {
 		t.Fatalf("accepted an Agent sequence gap: %v", err)
 	}
 	tampered := first
 	tampered.Event.Payload = json.RawMessage(`"changed"`)
-	if err := sess.Post(ctx, tampered); !errors.Is(err, zeroloop.ErrConflict) {
+	if err := sess.Post(ctx, tampered); !errors.Is(err, engine.ErrConflict) {
 		t.Fatalf("accepted a changed replay: %v", err)
 	}
 	got, err = sess.testMessage(ctx, "ws", "a", "again", centerpolicy.Subject{})
@@ -205,9 +205,9 @@ var testMessageID atomic.Uint64
 // The fixture observes committed history after enqueueing, just as a separate
 // client would observe a conversation. The Worker intake never waits here.
 func (s *Session) testMessage(ctx context.Context, workspace, agent, text string, _ centerpolicy.Subject) (string, error) {
-	ref := zeroloop.AgentRef{WorkspaceID: zeroloop.WorkspaceID(workspace), AgentID: zeroloop.AgentID(agent)}
+	ref := engine.AgentRef{WorkspaceID: engine.WorkspaceID(workspace), AgentID: engine.AgentID(agent)}
 	before, err := s.st.Load(ctx, ref)
-	if err != nil && !errors.Is(err, zeroloop.ErrNotFound) {
+	if err != nil && !errors.Is(err, engine.ErrNotFound) {
 		return "", err
 	}
 	msg := centerstore.ChatMessage{
@@ -234,7 +234,7 @@ func (s *Session) testMessage(ctx context.Context, workspace, agent, text string
 		if status.Failure != "" {
 			return "", errors.New(status.Failure)
 		}
-		if status.State == zeroloop.Waiting && status.Pending == 0 {
+		if status.State == engine.Waiting && status.Pending == 0 {
 			record, err := s.st.Load(ctx, ref)
 			if err != nil {
 				return "", err
@@ -245,7 +245,7 @@ func (s *Session) testMessage(ctx context.Context, workspace, agent, text string
 			}
 			var texts []string
 			for _, entry := range entries {
-				if entry.Kind != zeroloop.AssistantMessage {
+				if entry.Kind != engine.AssistantMessage {
 					continue
 				}
 				var text string

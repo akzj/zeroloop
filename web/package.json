@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "build:center": "npm run build && rm -rf ../cmd/zeroloop-center/ui/dist && mkdir -p ../cmd/zeroloop-center/ui && cp -R dist ../cmd/zeroloop-center/ui/dist",
+    "build:center": "npm run build && rm -rf ../internal/center/ui/dist && cp -R dist ../internal/center/ui/dist",
     "test": "vitest run",
     "lint": "oxlint",
     "preview": "vite preview"

@@ -10,11 +10,10 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
-	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/jsonfile"
 	"github.com/akzj/zeroloop/jsonstore"
+	"github.com/akzj/zeroloop/pkg/engine"
 	"github.com/akzj/zeroloop/protocol"
 )
 
@@ -26,7 +25,7 @@ type Session struct {
 	inboxDir         string
 	inboxMu          sync.Mutex
 	st               *jsonstore.Store
-	eng              zeroloop.Engine
+	eng              engine.Engine
 	contextWindow    int64
 	autoCompactLimit int64
 }
@@ -62,7 +61,7 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 		guard.allowed[tool.name] = true
 	}
 	ready := make(chan struct{})
-	handler := taskTools{jobs: c.Jobs, post: func(ctx context.Context, ref zeroloop.AgentRef, event zeroloop.Event) (zeroloop.EventSeq, error) {
+	handler := taskTools{jobs: c.Jobs, post: func(ctx context.Context, ref engine.AgentRef, event engine.Event) (engine.EventSeq, error) {
 		select {
 		case <-ready:
 		case <-ctx.Done():
@@ -77,7 +76,7 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 	if handler.control != nil {
 		maxCalls = 12
 	}
-	eng, err := zeroloop.New(ctx, zeroloop.Options{
+	eng, err := engine.New(ctx, engine.Options{
 		Model: guard, Handler: handler, Store: st, MaxActive: c.MaxActive, MaxModelCalls: maxCalls, UpdateContext: update,
 		OnStateChange: c.OnStateChange,
 	})
@@ -95,16 +94,16 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 
 // Post acknowledges the durable mailbox append. Its context belongs to
 // delivery only, and may be cancelled while the Agent continues executing.
-func (s *Session) Post(ctx context.Context, msg centerstore.InboxDelivery) error {
+func (s *Session) Post(ctx context.Context, msg centerprotocol.InboxDelivery) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if !idPattern.MatchString(msg.WorkspaceID) || !idPattern.MatchString(msg.AgentID) ||
 		msg.WorkspaceSeq == 0 || msg.AgentSeq == 0 || msg.Event.ID == "" || len(msg.Event.ID) > 140 || len(msg.Event.Payload) > 48<<10 ||
-		(msg.Event.Kind != zeroloop.UserMessage && msg.Event.Kind != zeroloop.ExternalEvent) {
-		return zeroloop.ErrInvalid
+		(msg.Event.Kind != engine.UserMessage && msg.Event.Kind != engine.ExternalEvent) {
+		return engine.ErrInvalid
 	}
-	ref := zeroloop.AgentRef{WorkspaceID: zeroloop.WorkspaceID(msg.WorkspaceID), AgentID: zeroloop.AgentID(msg.AgentID)}
+	ref := engine.AgentRef{WorkspaceID: engine.WorkspaceID(msg.WorkspaceID), AgentID: engine.AgentID(msg.AgentID)}
 	s.inboxMu.Lock()
 	defer s.inboxMu.Unlock()
 	cursor, err := s.readInboxCursor(msg.WorkspaceID)
@@ -113,12 +112,12 @@ func (s *Session) Post(ctx context.Context, msg centerstore.InboxDelivery) error
 	}
 	if msg.WorkspaceSeq <= cursor.Through {
 		if msg.AgentSeq > cursor.Agents[msg.AgentID] {
-			return zeroloop.ErrConflict
+			return engine.ErrConflict
 		}
 		return s.st.ConfirmEvent(ctx, ref, msg.Event)
 	}
 	if msg.WorkspaceSeq != cursor.Through+1 || msg.AgentSeq != cursor.Agents[msg.AgentID]+1 {
-		return zeroloop.ErrConflict
+		return engine.ErrConflict
 	}
 	if err := s.postInboxEvent(ctx, ref, msg.Event); err != nil {
 		return err
@@ -144,18 +143,18 @@ func (s *Session) readInboxCursor(workspace string) (inboxCursor, error) {
 		return cursor, nil
 	}
 	if err == nil && cursor.Agents == nil {
-		return cursor, zeroloop.ErrInvalid
+		return cursor, engine.ErrInvalid
 	}
 	return cursor, err
 }
 
-func (s *Session) postInboxEvent(ctx context.Context, ref zeroloop.AgentRef, event zeroloop.Event) error {
+func (s *Session) postInboxEvent(ctx context.Context, ref engine.AgentRef, event engine.Event) error {
 	// Recovery is lazy. A message can be the first time this Worker sees the Agent.
-	if _, err := s.st.Load(ctx, ref); errors.Is(err, zeroloop.ErrNotFound) {
-		if err := s.eng.CreateWorkspace(ctx, ref.WorkspaceID); err != nil && !errors.Is(err, zeroloop.ErrExists) {
+	if _, err := s.st.Load(ctx, ref); errors.Is(err, engine.ErrNotFound) {
+		if err := s.eng.CreateWorkspace(ctx, ref.WorkspaceID); err != nil && !errors.Is(err, engine.ErrExists) {
 			return err
 		}
-		if err := s.eng.CreateAgent(ctx, ref); err != nil && !errors.Is(err, zeroloop.ErrExists) {
+		if err := s.eng.CreateAgent(ctx, ref); err != nil && !errors.Is(err, engine.ErrExists) {
 			return err
 		}
 	} else if err != nil {

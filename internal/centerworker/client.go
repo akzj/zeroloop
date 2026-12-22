@@ -5,10 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"net/http"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/protocol"
 	"github.com/coder/websocket"
 )
@@ -16,7 +16,7 @@ import (
 type Client struct {
 	HTTP           *http.Client
 	BaseURL        string
-	Post           func(context.Context, centerstore.InboxDelivery) error
+	Post           func(context.Context, centerprotocol.InboxDelivery) error
 	InspectContext func(context.Context, protocol.WorkspaceID, []protocol.AgentID) []protocol.AgentContext
 }
 
@@ -36,7 +36,7 @@ func (c *Client) Run(ctx context.Context) error {
 	if conn.Subprotocol() != Subprotocol {
 		return errors.New("invalid worker protocol")
 	}
-	conn.SetReadLimit((64 << 10) * centerstore.MaxInboxBatch)
+	conn.SetReadLimit((64 << 10) * centerprotocol.MaxInboxBatch)
 	requests := make(chan contextRequest, 8)
 	go c.serveContext(ctx, conn, requests)
 	for {
@@ -59,7 +59,7 @@ func (c *Client) Run(ctx context.Context) error {
 			}
 			continue
 		}
-		var batch []centerstore.InboxDelivery
+		var batch []centerprotocol.InboxDelivery
 		if json.Unmarshal(data, &batch) != nil || !validBatch(batch) {
 			return errors.New("invalid worker inbox batch")
 		}

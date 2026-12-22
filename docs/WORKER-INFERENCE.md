@@ -20,6 +20,8 @@
 
 ## 本地闭环
 
+可通过仓库内的 [Docker Compose 开发环境](../deploy/dev/README.md) 启动以下闭环，包括 Dex、Vault、Viewer 和一个示例 Agent。
+
 1. 起 `zeroloop-store`（Unix socket）与 `zeroloop-center`。Web TLS 可绑定明确的内网 IP 或回环 IP，`web_origin` 使用同一个 IP 和端口。Executor、Enrollment、Worker 三个 TLS 端口绑定回环。Enrollment CA 必须使用 Ed25519，开发配置中的 `executor_ca` 使用同一个证书以信任签发给 Worker 和 Executor 的客户端证书。服务端证书须包含对应的 IP SAN。开发 OIDC 使用下文的共享 IdP。Center 配置 `admins` 使用登录后 `GET /v1/session` 返回的 issuer 和 subject ID。
 2. 浏览器打开 Web origin，OIDC 登录（须为 admin 才能用 Admin 页）。
 3. **Admin → Worker invite**（正式路径）：`POST /v1/admin/worker/invites` 拿到一次性 id/token，本机兑换：

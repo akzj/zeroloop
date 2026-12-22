@@ -12,19 +12,19 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/akzj/zeroloop"
 	"github.com/akzj/zeroloop/internal/centeridentity"
-	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centertask"
+	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/remoteexec"
+	"github.com/akzj/zeroloop/pkg/engine"
 )
 
 type JobKeyService interface {
-	SealInput(context.Context, centerkeysvc.Job, string, []byte) (centersecret.Envelope, error)
-	OpenSnapshot(context.Context, centerkeysvc.Job, centersecret.Envelope) ([]byte, error)
-	Read(context.Context, centerpolicy.Subject, centerkeysvc.Job) ([]byte, error)
+	SealInput(context.Context, keyservice.Job, string, []byte) (centersecret.Envelope, error)
+	OpenSnapshot(context.Context, keyservice.Job, centersecret.Envelope) ([]byte, error)
+	Read(context.Context, centerpolicy.Subject, keyservice.Job) ([]byte, error)
 }
 
 // JobClient submits Worker-signed jobs to Center over Worker mTLS.
@@ -37,11 +37,11 @@ type JobClient struct {
 	SignKey    ed25519.PrivateKey
 }
 
-func (c *JobClient) SubmitRegistered(ctx context.Context, ref zeroloop.AgentRef, executorID, task, sourceID, jobID string) (string, error) {
+func (c *JobClient) SubmitRegistered(ctx context.Context, ref engine.AgentRef, executorID, task, sourceID, jobID string) (string, error) {
 	return c.submit(ctx, ref, executorID, task, centerpolicy.OperationTask, centertask.VersionTaskV1, sourceID, jobID)
 }
 
-func (c *JobClient) submit(ctx context.Context, ref zeroloop.AgentRef, executorID, input, operation, version, sourceID, jobID string) (string, error) {
+func (c *JobClient) submit(ctx context.Context, ref engine.AgentRef, executorID, input, operation, version, sourceID, jobID string) (string, error) {
 	if c == nil || c.HTTP == nil || c.KeyService == nil || c.BaseURL == "" || len(c.SignKey) != ed25519.PrivateKeySize || !centeridentity.ValidNodeID(c.WorkerID) {
 		return "", errors.New("job client unavailable")
 	}
@@ -60,7 +60,7 @@ func (c *JobClient) submit(ctx context.Context, ref zeroloop.AgentRef, executorI
 	if err != nil {
 		return "", err
 	}
-	sealed, err := c.KeyService.SealInput(ctx, centerkeysvc.Job{
+	sealed, err := c.KeyService.SealInput(ctx, keyservice.Job{
 		ID: jobID, Workspace: string(ref.WorkspaceID), Agent: string(ref.AgentID), Executor: executorID,
 	}, contentRef, []byte(input))
 	if err != nil {
@@ -125,26 +125,26 @@ func newJobID() (string, error) {
 
 type taskTools struct {
 	jobs    *JobClient
-	post    func(context.Context, zeroloop.AgentRef, zeroloop.Event) (zeroloop.EventSeq, error)
+	post    func(context.Context, engine.AgentRef, engine.Event) (engine.EventSeq, error)
 	control *toolClient
 }
 
-func (t taskTools) Handle(ctx context.Context, ref zeroloop.AgentRef, d zeroloop.Delivery) error {
+func (t taskTools) Handle(ctx context.Context, ref engine.AgentRef, d engine.Delivery) error {
 	switch d.Message.Kind {
-	case zeroloop.AssistantMessage:
+	case engine.AssistantMessage:
 		return nil // user-visible messages are explicit send_to effects
-	case zeroloop.ToolCall:
+	case engine.ToolCall:
 		return t.handleTool(ctx, ref, d)
 	default:
 		return errors.New("unsupported Agent delivery")
 	}
 }
 
-func (t taskTools) result(ctx context.Context, ref zeroloop.AgentRef, d zeroloop.Delivery, value any) error {
+func (t taskTools) result(ctx context.Context, ref engine.AgentRef, d engine.Delivery, value any) error {
 	payload, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	_, err = t.post(ctx, ref, zeroloop.Event{ID: d.ID + ":result", Kind: zeroloop.ToolResult, CallID: d.Message.CallID, Payload: payload})
+	_, err = t.post(ctx, ref, engine.Event{ID: d.ID + ":result", Kind: engine.ToolResult, CallID: d.Message.CallID, Payload: payload})
 	return err
 }

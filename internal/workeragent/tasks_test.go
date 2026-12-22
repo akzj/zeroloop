@@ -17,14 +17,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akzj/zeroloop"
-	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
-	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centertask"
+	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/remoteexec"
+	"github.com/akzj/zeroloop/pkg/engine"
 )
 
 func TestSessionRunRegisteredTaskReturnsJobID(t *testing.T) {
@@ -45,8 +44,8 @@ func TestExecCommandRejectsInvalidIntent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		delivery := zeroloop.Delivery{Message: zeroloop.Message{ToolName: centerprotocol.ToolExecCommand, Payload: args}}
-		_, err = tool.runTool(t.Context(), zeroloop.AgentRef{}, delivery)
+		delivery := engine.Delivery{Message: engine.Message{ToolName: centerprotocol.ToolExecCommand, Payload: args}}
+		_, err = tool.runTool(t.Context(), engine.AgentRef{}, delivery)
 		if err == nil || !strings.Contains(err.Error(), "invalid tool arguments: intent") {
 			t.Fatalf("expected intent validation before submission, got %v", err)
 		}
@@ -68,12 +67,12 @@ func testSessionJob(t *testing.T, tool, operation, input string) {
 	t.Setenv("OPENAI_API_KEY", "ambient")
 	var calls atomic.Int32
 	var gotBody map[string]any
-	var history []centerstore.ToolCallUpdate
+	var history []centerprotocol.ToolCallUpdate
 	jobsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/agent-tools/history" {
 			var q struct {
-				centerstore.ChatRef
-				centerstore.ToolCallUpdate
+				centerprotocol.ChatRef
+				centerprotocol.ToolCallUpdate
 			}
 			dec := json.NewDecoder(r.Body)
 			dec.DisallowUnknownFields()
@@ -149,8 +148,8 @@ func testSessionJob(t *testing.T, tool, operation, input string) {
 		t.Fatalf("submit body: %+v", gotBody)
 	}
 	if tool == centerprotocol.ToolExecCommand {
-		if len(history) != 2 || history[0].State != centerstore.ToolRunning ||
-			history[1].State != centerstore.ToolCompleted || history[0].ID != history[1].ID ||
+		if len(history) != 2 || history[0].State != centerprotocol.ToolRunning ||
+			history[1].State != centerprotocol.ToolCompleted || history[0].ID != history[1].ID ||
 			history[0].Intent != intent || history[1].Intent != intent ||
 			history[1].Name != tool || history[1].ExecutorID != "node-a" || history[1].JobID != gotBody["id"] {
 			t.Fatalf("unexpected tool history: %+v", history)
@@ -189,7 +188,7 @@ type jobFixture struct {
 	key []byte
 }
 
-func (f jobFixture) SealInput(_ context.Context, _ centerkeysvc.Job, _ string, plaintext []byte) (centersecret.Envelope, error) {
+func (f jobFixture) SealInput(_ context.Context, _ keyservice.Job, _ string, plaintext []byte) (centersecret.Envelope, error) {
 	env, err := centersecret.Encrypt(f.key, plaintext)
 	env.WrappedKey = []byte("vault:v1:fixture")
 	return env, err

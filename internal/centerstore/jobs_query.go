@@ -6,28 +6,11 @@ import (
 	"strings"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
-	"github.com/akzj/zeroloop/internal/centersecret"
 )
 
-type JobScope struct {
-	User        centerpolicy.Subject `json:"user"`
-	WorkspaceID string               `json:"workspace_id"`
-	AgentID     string               `json:"agent_id"`
-	ExecutorID  string               `json:"executor_id,omitempty"`
-	PeerDepth   int                  `json:"peer_depth,omitempty"`
-}
-
-func (s JobScope) Owns(job Job) bool {
-	a := job.Spec.Authorization
-	return a.User == s.User && a.WorkspaceID == s.WorkspaceID && a.AgentID == s.AgentID &&
-		(s.ExecutorID == "" || s.ExecutorID == job.Spec.ExecutorID)
-}
-
-type AvailableExecutor struct {
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	Online     bool     `json:"online"`
-	Operations []string `json:"operations"`
+type JobReadRequest struct {
+	Scope JobScope
+	ID    string
 }
 
 type JobTools interface {
@@ -36,26 +19,6 @@ type JobTools interface {
 	CancelAgentJob(context.Context, JobScope, string) (Job, error)
 	PublishJobOutput(context.Context, JobOutputUpdate) (struct{}, error)
 	ReadAgentJob(context.Context, JobReadRequest) (JobRead, error)
-}
-
-const MaxJobOutput = 64 << 10
-
-type JobOutputUpdate struct {
-	ExecutorID string
-	JobID      string
-	DispatchID string
-	Size       int
-	Envelope   centersecret.Envelope
-}
-
-type JobReadRequest struct {
-	Scope JobScope
-	ID    string
-}
-
-type JobRead struct {
-	Job    Job                    `json:"job"`
-	Output *centersecret.Envelope `json:"output,omitempty"`
 }
 
 func (j *JSON) PublishJobOutput(ctx context.Context, update JobOutputUpdate) (struct{}, error) {
@@ -92,7 +55,7 @@ func (j *JSON) PublishJobOutput(ctx context.Context, update JobOutputUpdate) (st
 }
 
 func (j *JSON) ReadAgentJob(ctx context.Context, q JobReadRequest) (JobRead, error) {
-	if !q.Scope.valid() || q.Scope.ExecutorID == "" || !validID.MatchString(q.ID) {
+	if !validJobScope(q.Scope) || q.Scope.ExecutorID == "" || !validID.MatchString(q.ID) {
 		return JobRead{}, ErrInvalid
 	}
 	j.mu.Lock()
@@ -119,13 +82,13 @@ func (j *JSON) ReadAgentJob(ctx context.Context, q JobReadRequest) (JobRead, err
 	return out, nil
 }
 
-func (s JobScope) valid() bool {
+func validJobScope(s JobScope) bool {
 	return validSubject(s.User) && validID.MatchString(s.WorkspaceID) && validID.MatchString(s.AgentID) &&
 		(s.ExecutorID == "" || validID.MatchString(s.ExecutorID))
 }
 
 func (j *JSON) JobsForAgent(ctx context.Context, scope JobScope) ([]Job, error) {
-	if !scope.valid() || scope.ExecutorID == "" {
+	if !validJobScope(scope) || scope.ExecutorID == "" {
 		return nil, ErrInvalid
 	}
 	j.mu.Lock()
@@ -144,7 +107,7 @@ func (j *JSON) JobsForAgent(ctx context.Context, scope JobScope) ([]Job, error) 
 }
 
 func (j *JSON) ExecutorsForAgent(ctx context.Context, scope JobScope) ([]AvailableExecutor, error) {
-	if !scope.valid() {
+	if !validJobScope(scope) {
 		return nil, ErrInvalid
 	}
 	j.mu.Lock()
@@ -177,7 +140,7 @@ func (j *JSON) ExecutorsForAgent(ctx context.Context, scope JobScope) ([]Availab
 }
 
 func (j *JSON) CancelAgentJob(ctx context.Context, scope JobScope, id string) (Job, error) {
-	if !scope.valid() || scope.ExecutorID == "" || !validID.MatchString(id) {
+	if !validJobScope(scope) || scope.ExecutorID == "" || !validID.MatchString(id) {
 		return Job{}, ErrInvalid
 	}
 	j.mu.Lock()

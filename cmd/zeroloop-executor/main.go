@@ -11,6 +11,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"io"
 	"net/http"
 	"os"
@@ -21,10 +22,10 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerexecutor"
-	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centertask"
+	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/remoteexec"
 )
 
@@ -145,7 +146,7 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 			return err
 		}
 	}
-	keyClient, err := centerkeysvc.NewClient(opts.keySocket, os.Getenv("ZEROLOOP_KEY_SERVICE_TOKEN"))
+	keyClient, err := keyservice.NewClient(opts.keySocket, os.Getenv("ZEROLOOP_KEY_SERVICE_TOKEN"))
 	if err != nil {
 		return err
 	}
@@ -172,7 +173,7 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 				return 0, "", centertask.ErrInvalid
 			}
 			input, err := openSealedTask(ctx, httpClient, httpsOrigin, offer, p, keyClient)
-			if errors.Is(err, centerkeysvc.ErrDenied) || errors.Is(err, centersecret.ErrDenied) || errors.Is(err, centersecret.ErrInvalid) || errors.Is(err, centertask.ErrInvalid) {
+			if errors.Is(err, keyservice.ErrDenied) || errors.Is(err, centersecret.ErrDenied) || errors.Is(err, centersecret.ErrInvalid) || errors.Is(err, centertask.ErrInvalid) {
 				fmt.Fprintf(log, "job %q from Worker %q could not open its sealed input: %v\n", p.JobID, p.WorkerID, err)
 				return 125, "", nil
 			}
@@ -199,8 +200,8 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 			if err != nil {
 				return 1, "", err
 			}
-			if len(result.output) > centerstore.MaxJobOutput {
-				result.output = result.output[:centerstore.MaxJobOutput]
+			if len(result.output) > centerprotocol.MaxJobOutput {
+				result.output = result.output[:centerprotocol.MaxJobOutput]
 			}
 			if result.output != "" {
 				if err := control.publish(ctx, result.output); err != nil {
@@ -233,7 +234,7 @@ func mirrorSealedLogs(opts connectOpts, jobID string, env centersecret.Envelope)
 	return os.WriteFile(path, raw, 0o600)
 }
 
-func uploadSealedLogs(ctx context.Context, client *http.Client, httpsOrigin string, opts connectOpts, jobID, stdout string, keyClient *centerkeysvc.Client) (string, error) {
+func uploadSealedLogs(ctx context.Context, client *http.Client, httpsOrigin string, opts connectOpts, jobID, stdout string, keyClient *keyservice.Client) (string, error) {
 	env, err := keyClient.Seal(ctx, jobID, []byte(stdout))
 	if err != nil {
 		return "", err
@@ -299,7 +300,7 @@ func loadSignedOffer(ctx context.Context, client *http.Client, httpsOrigin strin
 	return p, append([]byte(nil), env.Signature...), nil
 }
 
-func openSealedTask(ctx context.Context, client *http.Client, httpsOrigin string, offer centerexecutor.Offer, p centertask.Payload, keys *centerkeysvc.Client) (string, error) {
+func openSealedTask(ctx context.Context, client *http.Client, httpsOrigin string, offer centerexecutor.Offer, p centertask.Payload, keys *keyservice.Client) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, httpsOrigin+"/v1/jobs/"+offer.JobID+"/sealed", nil)
 	if err != nil {
 		return "", err

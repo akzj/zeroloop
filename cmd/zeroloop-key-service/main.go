@@ -14,17 +14,17 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centerstoreunix"
+	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/serviceunix"
 )
 
 type config struct {
 	Socket, State, StoreSocket string
 	VaultAddress, VaultKey     string
-	Workspaces                 map[string]centerkeysvc.Workspace
+	Workspaces                 map[string]keyservice.Workspace
 	Callers                    []struct {
-		centerkeysvc.Identity
+		keyservice.Identity
 		TokenEnv string
 	}
 }
@@ -42,21 +42,21 @@ func run(ctx context.Context, path string) error {
 		!filepath.IsAbs(c.State) || filepath.Dir(c.State) != filepath.Dir(c.Socket) || !filepath.IsAbs(c.StoreSocket) || c.State == c.Socket {
 		return errors.New("invalid Key Service configuration")
 	}
-	var callers []centerkeysvc.Caller
+	var callers []keyservice.Caller
 	executors := map[string]bool{}
 	for _, row := range c.Callers {
-		callers = append(callers, centerkeysvc.Caller{Identity: row.Identity, Token: os.Getenv(row.TokenEnv)})
-		if row.Role == centerkeysvc.Executor {
+		callers = append(callers, keyservice.Caller{Identity: row.Identity, Token: os.Getenv(row.TokenEnv)})
+		if row.Role == keyservice.Executor {
 			executors[row.Node] = true
 		}
 	}
-	vault, err := centerkeysvc.NewTransit(c.VaultAddress, c.VaultKey, os.Getenv("ZEROLOOP_VAULT_TOKEN"))
+	vault, err := keyservice.NewTransit(c.VaultAddress, c.VaultKey, os.Getenv("ZEROLOOP_VAULT_TOKEN"))
 	if err != nil {
 		return err
 	}
 	store := centerstoreunix.NewClient(c.StoreSocket)
 	defer store.CloseIdleConnections()
-	service, err := centerkeysvc.Open(c.State, c.VaultKey, c.Workspaces, executors, vault, store)
+	service, err := keyservice.Open(c.State, c.VaultKey, c.Workspaces, executors, vault, store)
 	if err != nil {
 		return err
 	}

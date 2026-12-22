@@ -11,8 +11,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centersecret"
+	"github.com/akzj/zeroloop/internal/keyservice"
 )
 
 func logAccess(ctx context.Context, args []string, log io.Writer) int {
@@ -40,7 +40,7 @@ func executeLogAccess(ctx context.Context, args []string, out, log io.Writer) er
 	if *ticket == "" || *keyFile == "" || flags.NArg() != 0 {
 		return errors.New("log-access requires -ticket and -key")
 	}
-	client, err := centerkeysvc.NewClient(*socket, os.Getenv("ZEROLOOP_KEY_SERVICE_TOKEN"))
+	client, err := keyservice.NewClient(*socket, os.Getenv("ZEROLOOP_KEY_SERVICE_TOKEN"))
 	if err != nil {
 		return err
 	}
@@ -55,7 +55,7 @@ func executeLogAccess(ctx context.Context, args []string, out, log io.Writer) er
 		if err != nil {
 			return err
 		}
-		return client.Submit(ctx, centerkeysvc.Request{
+		return client.Submit(ctx, keyservice.Request{
 			JobID: *job, TicketID: *ticket, Purpose: *purpose, Recipient: private.PublicKey().Bytes(),
 		})
 	case "collect":
@@ -71,7 +71,7 @@ func executeLogAccess(ctx context.Context, args []string, out, log io.Writer) er
 		if err != nil {
 			return err
 		}
-		dek, err := hpke.Open(key, hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), centerkeysvc.ReleaseInfo(metadata), release.SealedKey)
+		dek, err := hpke.Open(key, hpke.HKDFSHA256(), hpke.ChaCha20Poly1305(), keyservice.ReleaseInfo(metadata), release.SealedKey)
 		if err != nil {
 			return err
 		}

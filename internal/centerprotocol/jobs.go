@@ -1,0 +1,87 @@
+package centerprotocol
+
+import (
+	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centersecret"
+	"time"
+)
+
+type Session struct {
+	ExecutorID string `json:"executor_id"`
+	CenterID   string `json:"center_id"`
+	Epoch      uint64 `json:"epoch"`
+	Closed     bool   `json:"closed,omitempty"`
+}
+
+type JobState string
+
+const (
+	Pending       JobState = "pending"
+	Claimed       JobState = "claimed"
+	Accepted      JobState = "accepted"
+	ResultUnknown JobState = "result_unknown"
+	Finished      JobState = "finished"
+	Cancelled     JobState = "cancelled"
+)
+
+// JobSpec contains routing metadata and an opaque immutable content reference,
+// not a script. The same job ID may be submitted again only with the same spec.
+type JobSpec struct {
+	ID            string               `json:"id"`
+	ExecutorID    string               `json:"executor_id"`
+	ContentRef    string               `json:"content_ref"`
+	Authorization centerpolicy.Request `json:"authorization,omitzero"`
+	SourceEventID string               `json:"source_event_id,omitempty"`
+}
+
+type Result struct {
+	ExitCode int    `json:"exit_code"`
+	LogsRef  string `json:"logs_ref,omitempty"`
+}
+
+type Job struct {
+	Spec            JobSpec   `json:"spec"`
+	State           JobState  `json:"state"`
+	DispatchID      string    `json:"dispatch_id,omitempty"`
+	IssuedTo        Session   `json:"issued_to"`
+	Result          Result    `json:"result"`
+	Deadline        time.Time `json:"deadline,omitempty"`
+	CancelRequested bool      `json:"cancel_requested,omitempty"`
+	OutputBytes     int       `json:"output_bytes,omitempty"`
+}
+
+type JobScope struct {
+	User        centerpolicy.Subject `json:"user"`
+	WorkspaceID string               `json:"workspace_id"`
+	AgentID     string               `json:"agent_id"`
+	ExecutorID  string               `json:"executor_id,omitempty"`
+	PeerDepth   int                  `json:"peer_depth,omitempty"`
+}
+
+func (s JobScope) Owns(job Job) bool {
+	a := job.Spec.Authorization
+	return a.User == s.User && a.WorkspaceID == s.WorkspaceID && a.AgentID == s.AgentID &&
+		(s.ExecutorID == "" || s.ExecutorID == job.Spec.ExecutorID)
+}
+
+type AvailableExecutor struct {
+	ID         string   `json:"id"`
+	Name       string   `json:"name"`
+	Online     bool     `json:"online"`
+	Operations []string `json:"operations"`
+}
+
+const MaxJobOutput = 64 << 10
+
+type JobOutputUpdate struct {
+	ExecutorID string
+	JobID      string
+	DispatchID string
+	Size       int
+	Envelope   centersecret.Envelope
+}
+
+type JobRead struct {
+	Job    Job                    `json:"job"`
+	Output *centersecret.Envelope `json:"output,omitempty"`
+}

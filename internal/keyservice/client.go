@@ -1,0 +1,122 @@
+package keyservice
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centersecret"
+)
+
+type Client struct {
+	token string
+	http  *http.Client
+}
+
+func NewClient(socket, token string) (*Client, error) {
+	if !filepath.IsAbs(socket) || len(token) < 32 || strings.ContainsAny(token, " \r\n\t") {
+		return nil, errors.New("Key Service requires absolute socket path and a service credential")
+	}
+	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	}}
+	return &Client{token: token, http: &http.Client{Transport: transport, Timeout: 12 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}}, nil
+}
+
+func (c *Client) Close() { c.http.CloseIdleConnections() }
+
+func (c *Client) call(ctx context.Context, operation string, q apiRequest) (apiResponse, error) {
+	var out apiResponse
+	body, err := json.Marshal(q)
+	if err != nil {
+		return out, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://key-service/v1/"+operation, bytes.NewReader(body))
+	if err != nil {
+		return out, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := c.http.Do(req)
+	if err != nil {
+		return out, fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusOK:
+		err = json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(&out)
+	case http.StatusForbidden, http.StatusUnauthorized:
+		err = ErrDenied
+	case http.StatusNotFound:
+		err = ErrMissing
+	default:
+		err = fmt.Errorf("%w: HTTP %d", ErrUnavailable, res.StatusCode)
+	}
+	return out, err
+}
+
+func (c *Client) SealInput(ctx context.Context, job Job, ref string, data []byte) (centersecret.Envelope, error) {
+	result, err := c.call(ctx, "seal-input", apiRequest{Job: job, ContentRef: ref, Output: data})
+	return result.Envelope, err
+}
+
+func (c *Client) OpenInput(ctx context.Context, id, ref string, env centersecret.Envelope) ([]byte, error) {
+	result, err := c.call(ctx, "open-input", apiRequest{Job: Job{ID: id}, ContentRef: ref, Envelope: env})
+	return result.Output, err
+}
+
+func (c *Client) SealSnapshot(ctx context.Context, id string, data []byte) (centersecret.Envelope, error) {
+	result, err := c.call(ctx, "seal-snapshot", apiRequest{Job: Job{ID: id}, Output: data})
+	return result.Envelope, err
+}
+
+func (c *Client) OpenSnapshot(ctx context.Context, job Job, env centersecret.Envelope) ([]byte, error) {
+	result, err := c.call(ctx, "open-snapshot", apiRequest{Job: job, Envelope: env})
+	return result.Output, err
+}
+
+func (c *Client) Seal(ctx context.Context, id string, output []byte) (centersecret.Envelope, error) {
+	r, err := c.call(ctx, "seal", apiRequest{Job: Job{ID: id}, Output: output})
+	return r.Envelope, err
+}
+
+func (c *Client) ReadInput(ctx context.Context, user centerpolicy.Subject, job Job) ([]byte, error) {
+	result, err := c.call(ctx, "read-input", apiRequest{User: user, Job: job})
+	return result.Output, err
+}
+
+func (c *Client) Read(ctx context.Context, user centerpolicy.Subject, job Job) ([]byte, error) {
+	r, err := c.call(ctx, "read", apiRequest{User: user, Job: job})
+	return r.Output, err
+}
+
+func (c *Client) Submit(ctx context.Context, q Request) error {
+	_, err := c.call(ctx, "submit", apiRequest{Approval: q})
+	return err
+}
+
+func (c *Client) Collect(ctx context.Context, ticket string) (Ticket, Release, error) {
+	r, err := c.call(ctx, "collect", apiRequest{TicketID: ticket})
+	return r.Ticket, r.Release, err
+}
+
+func (c *Client) Pending(ctx context.Context, user centerpolicy.Subject) ([]Ticket, error) {
+	r, err := c.call(ctx, "pending", apiRequest{User: user})
+	return r.Tickets, err
+}
+
+func (c *Client) Decide(ctx context.Context, user centerpolicy.Subject, ticket string, approve bool) error {
+	_, err := c.call(ctx, "decide", apiRequest{User: user, TicketID: ticket, Approve: approve})
+	return err
+}

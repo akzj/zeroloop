@@ -80,10 +80,6 @@ type agentChat struct {
 	Messages     []ChatMessage `json:"messages,omitempty"`
 	ToolCalls    []ToolCall    `json:"tool_calls,omitempty"`
 }
-type ChatRef struct {
-	WorkspaceID string `json:"workspace_id"`
-	AgentID     string `json:"agent_id"`
-}
 
 func validSubject(s centerpolicy.Subject) bool {
 	return s.Issuer != "" && s.ID != "" && len(s.Issuer) <= 2048 && len(s.ID) <= 255

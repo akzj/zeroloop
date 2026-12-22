@@ -21,8 +21,8 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
-	"github.com/akzj/zeroloop/internal/centerkeysvc"
 	"github.com/akzj/zeroloop/internal/centerworker"
+	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/servicehttp"
 	"github.com/akzj/zeroloop/internal/workeragent"
 )
@@ -112,7 +112,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 			fmt.Fprintln(log, err)
 			return 1
 		}
-		keyClient, err := centerkeysvc.NewClient(*keySocket, os.Getenv("ZEROLOOP_KEY_SERVICE_TOKEN"))
+		keyClient, err := keyservice.NewClient(*keySocket, os.Getenv("ZEROLOOP_KEY_SERVICE_TOKEN"))
 		if err != nil {
 			fmt.Fprintln(log, err)
 			return 2

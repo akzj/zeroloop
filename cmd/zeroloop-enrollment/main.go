@@ -10,7 +10,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"flag"
-	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -26,7 +25,6 @@ import (
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerstore"
-	"github.com/akzj/zeroloop/internal/centerstoreunix"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/servicehttp"
@@ -38,7 +36,7 @@ type listener struct {
 }
 
 type config struct {
-	Directory, Socket, StoreSocket, KeyServiceSocket                       string
+	Directory, Socket, KeyServiceSocket                                    string
 	CA, CAKey, TrustDomain, BindingKey                                     string
 	AdminOrigin, OIDCIssuer, OIDCClientID, OIDCSecretEnv, ApprovalTokenEnv string
 	Admin, Redemption                                                      listener
@@ -101,9 +99,6 @@ func run(ctx context.Context, c config) error {
 	if err != nil {
 		return err
 	}
-	projection := centerstoreunix.NewClient(c.StoreSocket)
-	defer projection.CloseIdleConnections()
-	store := projectedStore{JSON: local, projection: projection}
 	ca, roots, err := centerenroll.LoadLocalCA(c.CA, c.CAKey, c.TrustDomain)
 	if err != nil {
 		return err
@@ -143,7 +138,7 @@ func run(ctx context.Context, c config) error {
 	if err != nil {
 		return err
 	}
-	enrollment := centerenroll.Service{Store: store}
+	enrollment := centerenroll.Service{Store: local}
 	issuer := centerenroll.Issuer{Enrollment: enrollment, Signer: ca, Roots: roots, TrustDomain: c.TrustDomain}
 	login, err := centeroidc.New(ctx, centeroidc.Config{
 		Issuer: c.OIDCIssuer, ClientID: c.OIDCClientID, ClientSecret: os.Getenv(c.OIDCSecretEnv), RedirectURL: c.AdminOrigin + "/auth/callback",
@@ -155,7 +150,7 @@ func run(ctx context.Context, c config) error {
 	if err != nil {
 		return err
 	}
-	admin := adminRoutes(c, web, enrollment, store, authority)
+	admin := adminRoutes(c, web, enrollment, local, authority)
 	adminListener, err := net.Listen("tcp", c.Admin.Address)
 	if err != nil {
 		return err
@@ -174,7 +169,10 @@ func run(ctx context.Context, c config) error {
 
 	adminServer := httpServer(admin)
 	redemptionServer := httpServer(issuer.RedemptionHandler())
-	internalServer := httpServer(authority.Routes())
+	internalRoutes := http.NewServeMux()
+	internalRoutes.Handle("GET "+edgeauth.NodeRoutesPath, edgeauth.NodeRoutesHandler(local))
+	internalRoutes.Handle("/", authority.Routes())
+	internalServer := httpServer(internalRoutes)
 	defer adminServer.Close()
 	defer redemptionServer.Close()
 	defer internalServer.Close()
@@ -214,61 +212,4 @@ func readKey(path string) (ed25519.PrivateKey, error) {
 		return nil, errors.New("binding signer must use Ed25519")
 	}
 	return key, nil
-}
-
-// The control plane stores the authoritative bindings. The dispatch Store
-// receives public routing data only after the certificate is committed.
-type projectedStore struct {
-	*centerstore.JSON
-	projection *centerstoreunix.Client
-}
-
-func (s projectedStore) PublishExecutorCertificate(ctx context.Context, id string, token, key [32]byte, der []byte) ([]byte, error) {
-	issued, err := s.JSON.PublishExecutorCertificate(ctx, id, token, key, der)
-	if err != nil {
-		return nil, err
-	}
-	cert, err := x509.ParseCertificate(issued)
-	if err != nil {
-		return nil, err
-	}
-	node, err := s.LookupExecutor(ctx, filepath.Base(cert.URIs[0].Path))
-	if err != nil {
-		return nil, err
-	}
-	_, err = s.projection.RegisterExecutor(ctx, "enrollment", node.ID, node.Name)
-	if errors.Is(err, centerstore.ErrConflict) {
-		current, lookup := s.projection.LookupExecutor(ctx, node.ID)
-		if lookup == nil && current == node {
-			err = nil
-		}
-	}
-	if err != nil {
-		return nil, fmt.Errorf("publish Executor routing record: %w", err)
-	}
-	return issued, nil
-}
-
-func (s projectedStore) PublishWorkerCertificate(ctx context.Context, id string, token, key [32]byte, der []byte) ([]byte, error) {
-	issued, err := s.JSON.PublishWorkerCertificate(ctx, id, token, key, der)
-	if err != nil {
-		return nil, err
-	}
-	cert, err := x509.ParseCertificate(issued)
-	if err != nil {
-		return nil, err
-	}
-	node := filepath.Base(cert.URIs[0].Path)
-	pub, err := s.WorkerSignKey(ctx, node)
-	if err != nil {
-		return nil, err
-	}
-	_, err = s.projection.RegisterWorker(ctx, node, centeridentity.PublicKeyHash(cert))
-	if err != nil {
-		return nil, err
-	}
-	if err := s.projection.BindWorkerSignKey(ctx, node, pub); err != nil {
-		return nil, err
-	}
-	return issued, nil
 }

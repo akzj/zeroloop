@@ -5,12 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"net/http"
 	"sync"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/protocol"
 	"github.com/coder/websocket"
@@ -28,9 +28,10 @@ type Hub struct {
 	sessions map[string]*session
 }
 type session struct {
-	conn   *websocket.Conn
-	send   chan delivery
-	closed chan struct{}
+	principal centeridentity.Principal
+	conn      *websocket.Conn
+	send      chan delivery
+	closed    chan struct{}
 
 	contextMu      sync.Mutex
 	contextID      uint64
@@ -75,7 +76,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(64 << 10)
 	id := principal.Node().ID
 	s := &session{
-		conn: conn, send: make(chan delivery), closed: make(chan struct{}),
+		principal: principal, conn: conn, send: make(chan delivery), closed: make(chan struct{}),
 		contextPending: make(map[uint64]chan []protocol.AgentContext),
 	}
 	h.mu.Lock()
@@ -99,6 +100,8 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.Relay != nil {
 		go h.Relay(ctx, id)
 	}
+	recheck := time.NewTicker(time.Second)
+	defer recheck.Stop()
 	receipts := make(chan receipt)
 	go func() {
 		defer close(receipts)
@@ -112,6 +115,9 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				contextReply
 			}
 			if json.Unmarshal(data, &frame) != nil {
+				return
+			}
+			if err := h.Identity.Recheck(ctx, principal); err != nil {
 				return
 			}
 			if frame.RequestID != 0 {
@@ -132,6 +138,10 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-recheck.C:
+			if err := h.Identity.Recheck(ctx, principal); err != nil {
+				return
+			}
 		case <-receipts:
 			return
 		case req := <-s.send:

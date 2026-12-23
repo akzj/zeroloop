@@ -32,7 +32,7 @@ var adminPage = template.Must(template.New("enrollment").Parse(`<!doctype html>
 <form method="post" action="/auth/logout"><button>Sign out</button></form>
 </main></body></html>`))
 
-func adminRoutes(c config, web *centeroidc.Web, enrollment centerenroll.Service, store projectedStore, auth *edgeauth.Authority) http.Handler {
+func adminRoutes(c config, web *centeroidc.Web, enrollment centerenroll.Service, store *centerstore.JSON, auth *edgeauth.Authority) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/auth/", web.Routes())
 	for _, route := range []string{"GET /{$}", "POST /invite", "POST /revoke", "POST /output-key"} {
@@ -72,17 +72,12 @@ func adminRoutes(c config, web *centeroidc.Web, enrollment centerenroll.Service,
 						err = edgeauth.ErrDenied
 					}
 				case "/revoke":
-					if role == "worker" {
+					switch role {
+					case "worker":
 						_, err = store.RevokeWorker(ctx, node)
-						if err == nil {
-							_, err = store.projection.RevokeWorker(ctx, node)
-						}
-					} else if role == "executor" {
+					case "executor":
 						_, err = store.RevokeExecutor(ctx, actor.ID, node)
-						if err == nil {
-							_, err = store.projection.RevokeExecutor(ctx, actor.ID, node)
-						}
-					} else {
+					default:
 						err = edgeauth.ErrDenied
 					}
 					page.Message = "Node revoked"

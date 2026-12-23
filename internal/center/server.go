@@ -277,6 +277,16 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	nodeTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{nodeCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, SessionTicketsDisabled: true}
 	workerTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{workerCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, SessionTicketsDisabled: true}
 	ipGate := ipPolicyMiddleware(centerpolicy.IPPolicy{Rules: c.IPRules}, alerts)
+	syncCtx, cancelSync := context.WithCancel(ctx)
+	syncDone := make(chan struct{})
+	go func() {
+		defer close(syncDone)
+		reconcileNodeRoutes(syncCtx, issuer, st)
+	}()
+	defer func() {
+		cancelSync()
+		<-syncDone
+	}()
 	return serve(ctx, []endpoint{
 		{c.Web.Address, webTLS, webRoutes},
 		{c.Executor.Address, nodeTLS, ipGate(executorRoutes)},

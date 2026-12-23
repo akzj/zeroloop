@@ -15,6 +15,14 @@
 - 轮换 Executor 输入密钥时，停旧进程，把当前 `.key` 移到同一私有目录中的保留文件，再启动进程自动生成和登记新公钥。Key Service 输出密钥可以用 `zeroloop-executor hpke-keygen PRIVATE_KEY_FILE` 在受信机器生成，先为 Key Service 加载新旧密钥，再在独立管理页发布新公钥。用版本和任务保留期限决定旧密钥何时归档或销毁。
 - 密钥、TLS 证书和状态保留策略独立制定。开发签发器保持 24 小时节点证书期限，当前版本没有自动续签。运维可通过下述离线命令为同一已登记 TLS 公钥重签证书。
 
+## 撤销生效与路由同步
+
+Enrollment 的 JSON 节点注册表是撤销依据。Center 在接入和使用节点连接时校验节点，空闲连接也定期复查。边缘模式下 Key Service 在登记任务、Worker 读取和 Executor 审批操作中核验相关节点状态。目录不可用时拒绝这些节点操作。Workspace 所有者仍可读取任务历史。
+
+Enrollment 在自己的存储中提交注册与撤销。Center 通过 Enrollment 的 Unix socket 查询 `GET /internal/v1/node-routes`，在启动时和运行期间同步到自己的 Store。Enrollment 配置无需 Center Store socket。
+
+路由接口返回单次读取的完整节点快照 `{"nodes":[...]}`，字段为节点角色、ID、路由状态，以及路由所需的 Executor 名称或 Worker 公开绑定。状态包括 `active`、`revoked` 和 Executor 专用的 `deregistered`。禁用记录保留在快照中，注册视图与禁用状态均可重复同步。Center 每五秒发起对账，读取失败时等待重试，局部写入失败时可用下一份快照继续。路由同步可以晚于权威状态生效，实时身份校验继续使用节点绑定接口。已经交付的明文和密钥仍由接收端控制。
+
 ## 切换和回滚
 
 暂停派发并排空任务，备份原 Store、Key Service 状态、Vault 和证书材料。为独立签发域建立新节点 CA，重新签发运行凭据并更新可信根。使用 `zeroloop-enrollment -config FILE -import-registry BACKUP_STORE_JSON` 从经过核验的离线 Store 备份导入节点绑定。导入目标必须为空，保留节点 ID、吊销状态和公钥绑定。旧邀请一律失效，重新邀请未兑换的节点时分配新 ID。用 `zeroloop-enrollment -config FILE -issue-csr CSR.pem -role executor -node NODE_ID` 重签现有节点证书。Worker 使用 `-role worker`。重签要求 CSR 与导入的节点 TLS 公钥一致，并将 PEM 写到 stdout。签发私钥和迁移命令在独立签发环境内操作。离线重签只用于已有私钥仍受信的节点。如果旧 Center 曾生成或能读取节点私钥，使用新身份重新注册，并更新相应的工作区配置与执行授权。保留归档中的 Vault Transit 密钥和 Key Service Job 绑定。新服务启用前验证输出公钥已发布且匹配 Key Service 私钥。

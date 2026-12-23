@@ -7,7 +7,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
-	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"io"
 	"log"
 	"math/big"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centerstore"
 )
 
@@ -135,13 +135,16 @@ func TestWorkerDeliveryAcknowledgesMailboxWrite(t *testing.T) {
 	if _, err := store.RevokeWorker(ctx, "worker-a"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := hub.Deliver(ctx, "worker-a", batch); err == nil {
-		t.Fatal("reply succeeded after revoke")
-	}
 	select {
 	case <-clientDone:
 	case <-time.After(3 * time.Second):
-		t.Fatal("worker did not disconnect after revoke")
+		t.Fatal("idle worker did not disconnect after revoke")
+	}
+	if _, err := hub.Deliver(ctx, "worker-a", batch); !errors.Is(err, ErrNoWorker) {
+		t.Fatalf("delivery after revoke: %v", err)
+	}
+	if err := (&Client{HTTP: dial(cert), BaseURL: base, Post: func(context.Context, centerprotocol.InboxDelivery) error { return nil }}).Run(ctx); err == nil {
+		t.Fatal("revoked worker admitted on reconnect")
 	}
 }
 

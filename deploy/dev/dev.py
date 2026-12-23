@@ -236,7 +236,7 @@ class Stack:
         })
         write_json(cfg / "enrollment.json", {
             "Directory": "/runtime/enrollment", "Socket": "/runtime/enrollment-gateway/service.sock",
-            "StoreSocket": "/runtime/store/store.sock", "KeyServiceSocket": "/runtime/keys/service.sock",
+            "KeyServiceSocket": "/runtime/keys/service.sock",
             "CA": "/stack/enroll-ca.pem", "CAKey": "/stack/enroll-key.pem", "TrustDomain": "zeroloop.local",
             "BindingKey": "/stack/binding-key.pem", "AdminOrigin": self.enrollment, "OIDCIssuer": self.issuer,
             "OIDCClientID": "zeroloop-enrollment-dev", "OIDCSecretEnv": "ENROLLMENT_OIDC_SECRET",

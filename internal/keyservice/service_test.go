@@ -7,13 +7,15 @@ import (
 	"crypto/hpke"
 	"crypto/rand"
 	"errors"
-	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"golang.org/x/crypto/chacha20poly1305"
@@ -196,5 +198,68 @@ func TestFinalOutputAndDurableRecipientRelease(t *testing.T) {
 	}
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type nodeRegistry func(context.Context, centeridentity.Node) (centeridentity.Binding, error)
+
+func (r nodeRegistry) Binding(ctx context.Context, node centeridentity.Node) (centeridentity.Binding, error) {
+	return r(ctx, node)
+}
+
+func TestRevokedWorkerCannotReadOrRegisterJobs(t *testing.T) {
+	ctx := t.Context()
+	owner := centerpolicy.Subject{Issuer: "https://issuer.example", ID: "owner"}
+	store := memoryStore{sealed: map[string]centersecret.Envelope{}}
+	s, err := Open(filepath.Join(t.TempDir(), "state.json"), "logs", map[string]Workspace{
+		"ws": {Owner: owner, Worker: "worker"},
+	}, nil, testTransit{}, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerEnabled, executorEnabled, offline := true, true, false
+	s.Registry = nodeRegistry(func(_ context.Context, n centeridentity.Node) (centeridentity.Binding, error) {
+		if offline {
+			return centeridentity.Binding{}, centerstore.ErrUnavailable
+		}
+		return centeridentity.Binding{Node: n, Enabled: n.Role == centeridentity.Worker && workerEnabled || n.Role == centeridentity.Executor && executorEnabled}, nil
+	})
+	job := Job{ID: "job", Workspace: "ws", Agent: "agent", Executor: "executor",
+		ContentRef: "object", ContentHash: strings.Repeat("0", 64)}
+	if err := s.Register(ctx, "worker", job); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := s.SealSnapshot(ctx, job.Executor, job.ID, []byte("snapshot"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.sealed[job.ID+"-logs"], err = s.Seal(ctx, job.Executor, job.ID, []byte("logs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Read(ctx, "worker", centerpolicy.Subject{}, job); err != nil {
+		t.Fatal(err)
+	}
+	for _, unavailable := range []bool{false, true} {
+		workerEnabled, offline = unavailable, unavailable
+		if _, err := s.OpenSnapshot(ctx, "worker", job, snapshot); !errors.Is(err, ErrDenied) {
+			t.Fatalf("snapshot while revoked or offline: %v", err)
+		}
+		if _, err := s.Read(ctx, "worker", centerpolicy.Subject{}, job); !errors.Is(err, ErrDenied) {
+			t.Fatalf("final output while revoked or offline: %v", err)
+		}
+		if err := s.Register(ctx, "worker", job); !errors.Is(err, ErrDenied) {
+			t.Fatalf("registration while revoked or offline: %v", err)
+		}
+		if plain, err := s.Read(ctx, "", owner, job); err != nil || string(plain) != "logs" {
+			t.Fatalf("owner lost history access: %v", err)
+		}
+	}
+	workerEnabled, executorEnabled, offline = true, false, false
+	if err := s.Register(ctx, "worker", job); !errors.Is(err, ErrDenied) {
+		t.Fatalf("registration for revoked Executor: %v", err)
+	}
+	if err := s.Submit(ctx, job.Executor, Request{JobID: job.ID, TicketID: "ticket", Purpose: "diagnosis", Recipient: bytes.Repeat([]byte{1}, 32)}); !errors.Is(err, ErrDenied) {
+		t.Fatalf("revoked Executor could submit approval request: %v", err)
 	}
 }

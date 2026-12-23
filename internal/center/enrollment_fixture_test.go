@@ -35,7 +35,10 @@ func fixtureEnrollment(t *testing.T, ctx context.Context, dir string, cfg *confi
 	if err != nil {
 		t.Fatal(err)
 	}
-	internal := &http.Server{Handler: keys.Routes()}
+	routes := http.NewServeMux()
+	routes.Handle("GET "+edgeauth.NodeRoutesPath, edgeauth.NodeRoutesHandler(store))
+	routes.Handle("/", keys.Routes())
+	internal := &http.Server{Handler: routes}
 	go internal.Serve(socket)
 	t.Cleanup(func() { _ = internal.Close() })
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", "127.0.0.1:0")

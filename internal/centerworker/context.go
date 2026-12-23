@@ -37,6 +37,9 @@ func (h *Hub) ContextUsage(ctx context.Context, worker string, workspace protoco
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
+	if err := h.Identity.Recheck(ctx, s.principal); err != nil {
+		return nil, ErrNoWorker
+	}
 	s.contextMu.Lock()
 	if len(s.contextPending) >= 16 {
 		s.contextMu.Unlock()

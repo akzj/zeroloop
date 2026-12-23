@@ -112,12 +112,17 @@ func Open(path, key string, workspaces map[string]Workspace, executors map[strin
 	return s, nil
 }
 
-func (s *Service) executorEnabled(ctx context.Context, id string) bool {
-	if s.Registry == nil {
-		return s.executors[id]
+// Node status is checked against Enrollment for every node operation.
+func (s *Service) nodeEnabled(ctx context.Context, role centeridentity.Role, id string) bool {
+	if !centeridentity.ValidNodeID(id) {
+		return false
 	}
-	b, err := s.Registry.Binding(ctx, centeridentity.Node{Role: centeridentity.Executor, ID: id})
-	return err == nil && b.Enabled
+	if s.Registry == nil {
+		return role == centeridentity.Worker || s.executors[id]
+	}
+	node := centeridentity.Node{Role: role, ID: id}
+	b, err := s.Registry.Binding(ctx, node)
+	return err == nil && b.Node == node && b.Enabled
 }
 
 func (s *Service) Register(ctx context.Context, worker string, job Job) error {
@@ -131,7 +136,7 @@ func (s *Service) Register(ctx context.Context, worker string, job Job) error {
 }
 
 func (s *Service) register(ctx context.Context, worker string, job Job) error {
-	if !s.executorEnabled(ctx, job.Executor) {
+	if !s.nodeEnabled(ctx, centeridentity.Worker, worker) || !s.nodeEnabled(ctx, centeridentity.Executor, job.Executor) {
 		return ErrDenied
 	}
 	s.mu.Lock()
@@ -228,7 +233,7 @@ func (s *Service) sealed(ctx context.Context, id string) (centersecret.Envelope,
 
 func (s *Service) Seal(ctx context.Context, executor, id string, plain []byte) (centersecret.Envelope, error) {
 	job := s.job(id)
-	if job.ID == "" || job.Executor != executor || len(plain) > centerprotocol.MaxJobOutput {
+	if job.ID == "" || job.Executor != executor || !s.nodeEnabled(ctx, centeridentity.Executor, executor) || len(plain) > centerprotocol.MaxJobOutput {
 		return centersecret.Envelope{}, ErrDenied
 	}
 	if old, err := s.sealed(ctx, id); err == nil {
@@ -258,7 +263,7 @@ func (s *Service) SealInput(ctx context.Context, worker string, job Job, ref str
 
 func (s *Service) OpenInput(ctx context.Context, executor, id, ref string, env centersecret.Envelope) ([]byte, error) {
 	job := s.job(id)
-	if job.ID == "" || job.Executor != executor || !taskID.MatchString(ref) || len(env.Ciphertext) > remoteexec.MaxShellBytes+16 {
+	if job.ID == "" || job.Executor != executor || !s.nodeEnabled(ctx, centeridentity.Executor, executor) || !taskID.MatchString(ref) || len(env.Ciphertext) > remoteexec.MaxShellBytes+16 {
 		return nil, ErrDenied
 	}
 	return s.open(ctx, job, taskInput, ref, env)
@@ -266,7 +271,7 @@ func (s *Service) OpenInput(ctx context.Context, executor, id, ref string, env c
 
 func (s *Service) SealSnapshot(ctx context.Context, executor, id string, plain []byte) (centersecret.Envelope, error) {
 	job := s.job(id)
-	if job.ID == "" || job.Executor != executor || len(plain) == 0 || len(plain) > centerprotocol.MaxJobOutput {
+	if job.ID == "" || job.Executor != executor || !s.nodeEnabled(ctx, centeridentity.Executor, executor) || len(plain) == 0 || len(plain) > centerprotocol.MaxJobOutput {
 		return centersecret.Envelope{}, ErrDenied
 	}
 	return s.seal(ctx, job, outputSnapshot, "", plain)
@@ -309,7 +314,7 @@ func (s *Service) ReadInput(ctx context.Context, user centerpolicy.Subject, scop
 func (s *Service) OpenSnapshot(ctx context.Context, worker string, scope Job, env centersecret.Envelope) ([]byte, error) {
 	job := s.job(scope.ID)
 	if job.ID == "" || job.Workspace != scope.Workspace || job.Agent != scope.Agent || job.Executor != scope.Executor ||
-		worker == "" || job.Worker != worker || s.workspaces[job.Workspace].Worker != worker || len(env.Ciphertext) > centerprotocol.MaxJobOutput+16 {
+		job.Worker != worker || s.workspaces[job.Workspace].Worker != worker || !s.nodeEnabled(ctx, centeridentity.Worker, worker) || len(env.Ciphertext) > centerprotocol.MaxJobOutput+16 {
 		return nil, ErrDenied
 	}
 	return s.open(ctx, job, outputSnapshot, "", env)
@@ -352,7 +357,7 @@ func (s *Service) Read(ctx context.Context, worker string, user centerpolicy.Sub
 		return nil, ErrDenied
 	}
 	if worker != "" {
-		if worker != job.Worker || worker != s.workspaces[job.Workspace].Worker || job.Executor != scope.Executor {
+		if worker != job.Worker || worker != s.workspaces[job.Workspace].Worker || job.Executor != scope.Executor || !s.nodeEnabled(ctx, centeridentity.Worker, worker) {
 			return nil, ErrDenied
 		}
 	} else if !s.owns(job, user) {
@@ -367,7 +372,7 @@ func (s *Service) Read(ctx context.Context, worker string, user centerpolicy.Sub
 
 func (s *Service) Submit(ctx context.Context, executor string, req Request) error {
 	job := s.job(req.JobID)
-	if job.ID == "" || executor != job.Executor || !identifier.MatchString(req.TicketID) || len(req.Purpose) == 0 || len(req.Purpose) > 512 {
+	if job.ID == "" || executor != job.Executor || !s.nodeEnabled(ctx, centeridentity.Executor, executor) || !identifier.MatchString(req.TicketID) || len(req.Purpose) == 0 || len(req.Purpose) > 512 {
 		return ErrDenied
 	}
 	pub, err := ecdh.X25519().NewPublicKey(req.Recipient)
@@ -414,7 +419,7 @@ func (s *Service) Decide(ctx context.Context, user centerpolicy.Subject, id stri
 	s.mu.Lock()
 	row := s.state.Tickets[id]
 	s.mu.Unlock()
-	if !s.owns(row.Job, user) || !s.executorEnabled(ctx, row.Job.Executor) || !s.now().Before(row.ExpiresAt) {
+	if !s.owns(row.Job, user) || !s.nodeEnabled(ctx, centeridentity.Executor, row.Job.Executor) || !s.now().Before(row.ExpiresAt) {
 		return ErrDenied
 	}
 	status := "rejected"
@@ -489,7 +494,7 @@ func (s *Service) Collect(ctx context.Context, executor, id string) (Ticket, Rel
 	s.mu.Lock()
 	row := s.state.Tickets[id]
 	s.mu.Unlock()
-	if executor == "" || row.Job.Executor != executor || !s.executorEnabled(ctx, executor) || row.Status != "released" || !s.owns(row.Job, row.DecidedBy) || !s.now().Before(row.ExpiresAt) {
+	if executor == "" || row.Job.Executor != executor || !s.nodeEnabled(ctx, centeridentity.Executor, executor) || row.Status != "released" || !s.owns(row.Job, row.DecidedBy) || !s.now().Before(row.ExpiresAt) {
 		return Ticket{}, Release{}, ErrDenied
 	}
 	env, err := s.sealed(ctx, row.Job.ID)

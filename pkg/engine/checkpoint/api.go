@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/history"
-	"github.com/akzj/zeroloop/mailbox"
 	"github.com/akzj/zeroloop/modelcontext"
 	"github.com/akzj/zeroloop/protocol"
 )
@@ -88,13 +87,17 @@ type StatusReader interface {
 // preserves newer unread mailbox events and may remove consumed ones.
 type Store interface {
 	history.Reader
-	mailbox.Mailbox
-	mailbox.PendingCounter
+	// Append atomically appends or deduplicates an event and updates readiness.
+	// It returns the sequence assigned to the event.
+	Append(context.Context, protocol.AgentRef, protocol.Event) (protocol.EventSeq, error)
+	// ReadAfter returns caller-owned events in sequence order without consuming them.
+	ReadAfter(context.Context, protocol.AgentRef, protocol.EventSeq) ([]protocol.QueuedEvent, error)
+	// PendingCount counts the same events that ReadAfter would return.
+	PendingCount(context.Context, protocol.AgentRef, protocol.EventSeq) (int, error)
 	CreateWorkspace(context.Context, protocol.WorkspaceID) error
 	CreateAgent(context.Context, protocol.AgentRef, Checkpoint) error
 	Load(context.Context, protocol.AgentRef) (AgentRecord, error)
 	Commit(context.Context, protocol.AgentRef, protocol.Revision, Checkpoint, []protocol.Message) (protocol.Revision, error)
-	// Append updates mailbox and runnable state in the same transaction.
 	// ListRunnable includes interrupted Running agents, ordered by readiness.
 	ListRunnable(context.Context, int) ([]protocol.AgentRef, error)
 	// Park clears readiness only when the current mailbox and deliveries are empty.

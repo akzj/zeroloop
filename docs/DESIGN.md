@@ -37,9 +37,8 @@ flowchart TD
 | 唤醒通知 | 在消息提交成功后，把目标 AgentRef 交给 Engine 调度器。可以合并同一 agent 的待取通知。 |
 | Agent 运行器 | 按协议合并消息、执行 checkpoint、请求一次模型、校验输出、提交输出并交给 handler。 |
 | `protocol/` | 定义 agent 身份、事件、消息与通用错误。 |
-| `checkpoint/` | 定义运行时记录和事务写入：状态、历史尾序号、邮箱消费位置、模型续接状态和交付记录。 |
+| `pkg/engine/checkpoint/` | 定义 Agent 运行时存储契约，涵盖 checkpoint、入站事件、历史、就绪状态和交付记录。 |
 | `history/` | 定义稳定的历史序号和独立的范围读取接口。 |
-| `mailbox/` | 定义入站事件的持久化与有序读取。 |
 | `modelcontext/` | 定义模型接口和固定到已提交历史尾部的只读视图。适配器按需读取，不依赖存储实现。 |
 | `internal/workeragent/jsonstore/` | Worker 的本地持久化适配器。每个 Agent 独立保存 checkpoint、邮箱和历史。就绪目录只索引有工作或需要恢复的 Agent。 |
 | `internal/workeragent/compact/` | Worker 调用模型生成 `blocks_to_remove` 和可选工作记忆，校验后更新模型的历史视图。 |
@@ -95,17 +94,11 @@ type Store interface {
     CreateAgent(ctx context.Context, ref AgentRef, initial Checkpoint) error
     Load(ctx context.Context, ref AgentRef) (AgentRecord, error)
     Commit(ctx context.Context, ref AgentRef, expected Revision, next Checkpoint, appendMessages []Message) (Revision, error)
-    ListAgents(ctx context.Context) ([]AgentRef, error)
-}
-
-type Mailbox interface {
     Append(ctx context.Context, ref AgentRef, event Event) (EventSeq, error)
     ReadAfter(ctx context.Context, ref AgentRef, consumed EventSeq) ([]QueuedEvent, error)
-}
-
-type Wakeups interface {
-    Notify(ref AgentRef)
-    Next(ctx context.Context) (AgentRef, error)
+    PendingCount(ctx context.Context, ref AgentRef, consumed EventSeq) (int, error)
+    ListRunnable(ctx context.Context, limit int) ([]AgentRef, error)
+    Park(ctx context.Context, ref AgentRef, expected Revision) (bool, error)
 }
 ```
 

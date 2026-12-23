@@ -16,10 +16,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/akzj/zeroloop/checkpoint"
 	"github.com/akzj/zeroloop/history"
 	"github.com/akzj/zeroloop/internal/jsonfile"
 	"github.com/akzj/zeroloop/modelcontext"
+	"github.com/akzj/zeroloop/pkg/engine/checkpoint"
 	"github.com/akzj/zeroloop/protocol"
 )
 

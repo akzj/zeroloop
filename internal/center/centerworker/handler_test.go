@@ -22,13 +22,14 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
-	"github.com/akzj/zeroloop/internal/centerstore"
+	storeimpl "github.com/akzj/zeroloop/internal/store"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
 func TestWorkerDeliveryAcknowledgesMailboxWrite(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
-	store, err := centerstore.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
+	store, err := storeimpl.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -87,11 +88,11 @@ func TestWorkerDeliveryAcknowledgesMailboxWrite(t *testing.T) {
 		case <-time.After(time.Millisecond):
 		}
 	}
-	user := centerstore.ChatMessage{ID: "event-1", Kind: centerstore.ChatUser, WorkspaceID: "ws1", AgentID: "agent", Text: "hello"}
-	first := centerstore.ChatDelivery(user)
+	user := storeprotocol.ChatMessage{ID: "event-1", Kind: storeprotocol.ChatUser, WorkspaceID: "ws1", AgentID: "agent", Text: "hello"}
+	first := storeprotocol.ChatDelivery(user)
 	first.WorkspaceSeq, first.AgentSeq = 1, 1
 	user.ID, user.AgentID = "event-2", "other"
-	second := centerstore.ChatDelivery(user)
+	second := storeprotocol.ChatDelivery(user)
 	second.WorkspaceSeq, second.AgentSeq = 2, 1
 	batch := []centerprotocol.InboxDelivery{first, second}
 	if ack, err := hub.Deliver(ctx, "worker-a", batch); err != nil || ack != 2 {

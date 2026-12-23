@@ -15,8 +15,8 @@ import (
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
-	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centertask"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
 type envelopeStore interface {
@@ -38,7 +38,7 @@ type jobSubmitBody struct {
 	Sealed        centersecret.Envelope `json:"sealed"`
 }
 
-func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedule.Scheduler, store centerstore.SealedJobSubmitter, keys workerSignPubStore, resolve func(context.Context, centerstore.ChatOrigin) (centerstore.JobScope, error)) http.Handler {
+func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedule.Scheduler, store storeprotocol.SealedJobSubmitter, keys workerSignPubStore, resolve func(context.Context, storeprotocol.ChatOrigin) (storeprotocol.JobScope, error)) http.Handler {
 	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 		out.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -57,15 +57,15 @@ func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedu
 			http.Error(out, "invalid job", http.StatusBadRequest)
 			return
 		}
-		spec := centerstore.JobSpec{
+		spec := storeprotocol.JobSpec{
 			ID: body.ID, ExecutorID: body.ExecutorID, ContentRef: body.ContentRef,
 			Authorization: body.Authorization,
 		}
 		env := body.Envelope
 		sealedEnv := body.Sealed
 		operation := spec.Authorization.Operation
-		scope, err := resolve(r.Context(), centerstore.ChatOrigin{
-			ChatRef:  centerstore.ChatRef{WorkspaceID: spec.Authorization.WorkspaceID, AgentID: spec.Authorization.AgentID},
+		scope, err := resolve(r.Context(), storeprotocol.ChatOrigin{
+			ChatRef:  storeprotocol.ChatRef{WorkspaceID: spec.Authorization.WorkspaceID, AgentID: spec.Authorization.AgentID},
 			WorkerID: principal.Node().ID, EventID: r.Header.Get("X-Zeroloop-Source-Event"),
 		})
 		if err != nil {
@@ -88,7 +88,7 @@ func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedu
 			return
 		}
 		pub, err := keys.WorkerSignKey(r.Context(), env.WorkerID)
-		if err != nil && !errors.Is(err, centerstore.ErrNotFound) {
+		if err != nil && !errors.Is(err, storeprotocol.ErrNotFound) {
 			http.Error(out, "job unavailable", http.StatusServiceUnavailable)
 			return
 		}
@@ -106,11 +106,11 @@ func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedu
 			http.Error(out, "invalid job", http.StatusBadRequest)
 			return
 		}
-		job, err := store.SubmitSealedJob(r.Context(), centerstore.SealedJobSubmission{Spec: spec, Envelope: raw, Content: sealedEnv})
+		job, err := store.SubmitSealedJob(r.Context(), storeprotocol.SealedJobSubmission{Spec: spec, Envelope: raw, Content: sealedEnv})
 		if err != nil {
 			switch {
-			case errors.Is(err, centerpolicy.ErrDenied), errors.Is(err, centerstore.ErrInvalid),
-				errors.Is(err, centerstore.ErrConflict), errors.Is(err, centerstore.ErrFenced):
+			case errors.Is(err, centerpolicy.ErrDenied), errors.Is(err, storeprotocol.ErrInvalid),
+				errors.Is(err, storeprotocol.ErrConflict), errors.Is(err, storeprotocol.ErrFenced):
 				http.Error(out, "job denied", http.StatusConflict)
 			default:
 				http.Error(out, "job unavailable", http.StatusServiceUnavailable)
@@ -126,7 +126,7 @@ func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedu
 	})
 }
 
-func jobSignedHandler(identity *centeridentity.Authenticator, st centerstore.Dispatch, envelopes envelopeStore) http.Handler {
+func jobSignedHandler(identity *centeridentity.Authenticator, st storeprotocol.Dispatch, envelopes envelopeStore) http.Handler {
 	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 		out.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -145,7 +145,7 @@ func jobSignedHandler(identity *centeridentity.Authenticator, st centerstore.Dis
 		}
 		job, err := st.Job(r.Context(), id)
 		if err != nil {
-			if errors.Is(err, centerstore.ErrNotFound) {
+			if errors.Is(err, storeprotocol.ErrNotFound) {
 				http.NotFound(out, r)
 				return
 			}
@@ -158,7 +158,7 @@ func jobSignedHandler(identity *centeridentity.Authenticator, st centerstore.Dis
 		}
 		raw, err := envelopes.GetEnvelope(r.Context(), id)
 		if err != nil {
-			if errors.Is(err, centerstore.ErrNotFound) {
+			if errors.Is(err, storeprotocol.ErrNotFound) {
 				http.NotFound(out, r)
 				return
 			}
@@ -170,7 +170,7 @@ func jobSignedHandler(identity *centeridentity.Authenticator, st centerstore.Dis
 	})
 }
 
-func jobSealedHandler(identity *centeridentity.Authenticator, st centerstore.Dispatch, sealed sealedStore) http.Handler {
+func jobSealedHandler(identity *centeridentity.Authenticator, st storeprotocol.Dispatch, sealed sealedStore) http.Handler {
 	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 		out.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -189,7 +189,7 @@ func jobSealedHandler(identity *centeridentity.Authenticator, st centerstore.Dis
 		}
 		job, err := st.Job(r.Context(), id)
 		if err != nil {
-			if errors.Is(err, centerstore.ErrNotFound) {
+			if errors.Is(err, storeprotocol.ErrNotFound) {
 				http.NotFound(out, r)
 				return
 			}
@@ -202,14 +202,14 @@ func jobSealedHandler(identity *centeridentity.Authenticator, st centerstore.Dis
 		}
 		env, err := sealed.GetSealed(r.Context(), job.Spec.ContentRef)
 		if err != nil {
-			if errors.Is(err, centerstore.ErrNotFound) {
+			if errors.Is(err, storeprotocol.ErrNotFound) {
 				http.NotFound(out, r)
 				return
 			}
 			http.Error(out, "unavailable", http.StatusServiceUnavailable)
 			return
 		}
-		raw, err := centerstore.EncodeSealed(env)
+		raw, err := storeprotocol.EncodeSealed(env)
 		if err != nil {
 			http.Error(out, "unavailable", http.StatusServiceUnavailable)
 			return
@@ -219,7 +219,7 @@ func jobSealedHandler(identity *centeridentity.Authenticator, st centerstore.Dis
 	})
 }
 
-func jobLogsHandler(identity *centeridentity.Authenticator, st centerstore.Dispatch, sealed sealedStore) http.Handler {
+func jobLogsHandler(identity *centeridentity.Authenticator, st storeprotocol.Dispatch, sealed sealedStore) http.Handler {
 	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 		out.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -238,7 +238,7 @@ func jobLogsHandler(identity *centeridentity.Authenticator, st centerstore.Dispa
 		}
 		job, err := st.Job(r.Context(), id)
 		if err != nil {
-			if errors.Is(err, centerstore.ErrNotFound) {
+			if errors.Is(err, storeprotocol.ErrNotFound) {
 				http.NotFound(out, r)
 				return
 			}
@@ -259,7 +259,7 @@ func jobLogsHandler(identity *centeridentity.Authenticator, st centerstore.Dispa
 		logsRef := id + "-logs"
 		if err := sealed.PutSealed(r.Context(), logsRef, body); err != nil {
 			switch {
-			case errors.Is(err, centerstore.ErrConflict), errors.Is(err, centerstore.ErrInvalid):
+			case errors.Is(err, storeprotocol.ErrConflict), errors.Is(err, storeprotocol.ErrInvalid):
 				http.Error(out, "logs denied", http.StatusConflict)
 			default:
 				http.Error(out, "unavailable", http.StatusServiceUnavailable)
@@ -271,7 +271,7 @@ func jobLogsHandler(identity *centeridentity.Authenticator, st centerstore.Dispa
 	})
 }
 
-func mountExecutorJobs(m *http.ServeMux, identity *centeridentity.Authenticator, st centerstore.Dispatch, envelopes envelopeStore, sealed sealedStore) {
+func mountExecutorJobs(m *http.ServeMux, identity *centeridentity.Authenticator, st storeprotocol.Dispatch, envelopes envelopeStore, sealed sealedStore) {
 	m.Handle("GET /v1/jobs/{id}/signed", jobSignedHandler(identity, st, envelopes))
 	m.Handle("GET /v1/jobs/{id}/sealed", jobSealedHandler(identity, st, sealed))
 	m.Handle("PUT /v1/jobs/{id}/logs", jobLogsHandler(identity, st, sealed))

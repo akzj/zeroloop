@@ -13,10 +13,10 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
-	"github.com/akzj/zeroloop/internal/centerstoreunix"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/executor/centerexecutor"
 	"github.com/akzj/zeroloop/internal/keyservice"
+	"github.com/akzj/zeroloop/internal/storeclient"
 )
 
 func main() {
@@ -46,7 +46,7 @@ func run(ctx context.Context, operation, id string) error {
 		_, err = fmt.Println(centersecret.KeyID(key.Bytes()))
 		return err
 	}
-	store := centerstoreunix.NewClient("/runtime/store/store.sock")
+	store := storeclient.NewClient("/runtime/store/store.sock")
 	defer store.CloseIdleConnections()
 	job := keyservice.Job{ID: id, Workspace: "dev-workspace", Agent: "dev-agent", Executor: "dev-executor"}
 	if operation == "recover-record" {

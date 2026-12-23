@@ -1,0 +1,126 @@
+package storeprotocol
+
+import (
+	"crypto/ed25519"
+
+	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centersecret"
+)
+
+const PathPrefix = "/v1/"
+
+type LookupRequest struct{ Key string }
+type RegistrationRequest struct{ Actor, ID, Name string }
+type AuditPageRequest struct {
+	Cursor uint64
+	Limit  int
+}
+type AttachRequest struct{ Executor, Center string }
+type PendingRequest struct {
+	Session Session
+	Limit   int
+}
+type DispatchRequest struct {
+	Session           Session
+	JobID, DispatchID string
+	Result            Result
+}
+
+type AgentOwnerLookupRequest struct {
+	Ref      ChatRef
+	WorkerID string
+}
+
+type ToolCallRecordRequest struct {
+	Origin ChatOrigin
+	Call   ToolCallUpdate
+}
+
+type CancelAgentJobRequest struct {
+	Scope JobScope
+	ID    string
+}
+
+type InviteCreateRequest struct {
+	Actor string
+	Spec  InvitationSpec
+}
+type InviteRedeemRequest struct {
+	ID        string
+	TokenHash [32]byte
+	KeyHash   [32]byte
+}
+type CertPublishRequest struct {
+	ID          string
+	TokenHash   [32]byte
+	KeyHash     [32]byte
+	Certificate []byte
+}
+type PolicyReplaceRequest struct {
+	Previous uint64
+	Grants   []Grant
+}
+
+type ChatOwnerRequest struct {
+	Owner centerpolicy.Subject
+}
+type ChatWorkspaceCreateRequest struct {
+	Owner centerpolicy.Subject
+	ID    string
+}
+type ChatAgentCreateRequest struct {
+	Owner                      centerpolicy.Subject
+	WorkspaceID, AgentID, Name string
+}
+type ChatAgentListRequest struct {
+	Owner       centerpolicy.Subject
+	WorkspaceID string
+}
+type ChatAppendRequest struct {
+	Owner   centerpolicy.Subject
+	Message ChatMessage
+}
+type ChatMessageListRequest struct {
+	Owner                centerpolicy.Subject
+	WorkspaceID, AgentID string
+	Limit                int
+}
+
+type WorkerRegisterRequest struct {
+	ID      string
+	KeyHash [32]byte
+}
+type WorkerInviteCreateRequest struct {
+	Actor string
+	Spec  WorkerInvitationSpec
+}
+type WorkerInviteRedeemRequest struct {
+	ID        string
+	TokenHash [32]byte
+	KeyHash   [32]byte
+	SignPub   ed25519.PublicKey
+}
+type WorkerCertPublishRequest struct {
+	ID          string
+	TokenHash   [32]byte
+	KeyHash     [32]byte
+	Certificate []byte
+}
+type WorkerSignBindRequest struct {
+	ID      string
+	SignPub ed25519.PublicKey
+}
+
+type EnvelopePutRequest struct {
+	JobID string
+	Raw   []byte
+}
+
+type SealedPutRequest struct {
+	ID       string
+	Envelope centersecret.Envelope
+}
+
+type JobsForUserRequest struct {
+	User centerpolicy.Subject
+}

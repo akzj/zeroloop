@@ -9,16 +9,16 @@ import (
 	"testing"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
-	"github.com/akzj/zeroloop/internal/centerstore"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
 func TestOwnerJobDetails(t *testing.T) {
 	owner := centerpolicy.Subject{Issuer: "test-issuer", ID: "owner"}
-	job := centerstore.Job{
-		Spec: centerstore.JobSpec{ID: "job1", ContentRef: "sealed-input", SourceEventID: "internal-event", Authorization: centerpolicy.Request{
+	job := storeprotocol.Job{
+		Spec: storeprotocol.JobSpec{ID: "job1", ContentRef: "sealed-input", SourceEventID: "internal-event", Authorization: centerpolicy.Request{
 			User: owner, WorkspaceID: "workspace", AgentID: "agent",
 		}},
-		State: centerstore.Finished, Result: centerstore.Result{LogsRef: "sealed-logs"},
+		State: storeprotocol.Finished, Result: storeprotocol.Result{LogsRef: "sealed-logs"},
 	}
 	for _, tt := range []struct {
 		name             string
@@ -32,13 +32,13 @@ func TestOwnerJobDetails(t *testing.T) {
 		{"different issuer", centerpolicy.Subject{Issuer: "other", ID: owner.ID}, "workspace", "agent", nil, http.StatusNotFound},
 		{"other workspace", owner, "other", "agent", nil, http.StatusNotFound},
 		{"other agent", owner, "workspace", "other", nil, http.StatusNotFound},
-		{"missing job", owner, "workspace", "agent", centerstore.ErrNotFound, http.StatusNotFound},
+		{"missing job", owner, "workspace", "agent", storeprotocol.ErrNotFound, http.StatusNotFound},
 		{"store unavailable", owner, "workspace", "agent", errors.New("internal detail"), http.StatusServiceUnavailable},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			mux := http.NewServeMux()
 			mux.HandleFunc("GET /v1/workspaces/{ws}/agents/{agent}/jobs/{id}", func(w http.ResponseWriter, r *http.Request) {
-				serveOwnerJobDetails(w, r, tt.sub, func(_ context.Context, id string) (centerstore.Job, error) {
+				serveOwnerJobDetails(w, r, tt.sub, func(_ context.Context, id string) (storeprotocol.Job, error) {
 					if id != "job1" {
 						t.Fatalf("unexpected lookup: %q", id)
 					}

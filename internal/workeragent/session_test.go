@@ -16,7 +16,7 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
-	"github.com/akzj/zeroloop/internal/centerstore"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/pkg/engine"
 )
 
@@ -145,9 +145,9 @@ func TestSessionPersistsAcrossOpen(t *testing.T) {
 	if err != nil || len(history) == 0 || history[0].EventID == "" || history[0].WorkspaceSeq != 1 || history[0].AgentSeq != 1 {
 		t.Fatalf("recorded input: %+v %v", history, err)
 	}
-	first := centerstore.ChatDelivery(centerstore.ChatMessage{
+	first := storeprotocol.ChatDelivery(storeprotocol.ChatMessage{
 		ID: strings.TrimPrefix(history[0].EventID, "chat:"), WorkspaceID: "ws", AgentID: "a",
-		Kind: centerstore.ChatUser, Text: "first",
+		Kind: storeprotocol.ChatUser, Text: "first",
 	})
 	first.WorkspaceSeq, first.AgentSeq = 1, 1
 	// Reproduce a restart after the mailbox write, before publishing its cursor.
@@ -170,8 +170,8 @@ func TestSessionPersistsAcrossOpen(t *testing.T) {
 			t.Fatal("replay first delivery:", err)
 		}
 	}
-	gap := centerstore.ChatDelivery(centerstore.ChatMessage{
-		ID: "gap", WorkspaceID: "ws", AgentID: "a", Kind: centerstore.ChatUser, Text: "must not arrive",
+	gap := storeprotocol.ChatDelivery(storeprotocol.ChatMessage{
+		ID: "gap", WorkspaceID: "ws", AgentID: "a", Kind: storeprotocol.ChatUser, Text: "must not arrive",
 	})
 	gap.WorkspaceSeq, gap.AgentSeq = 3, 2
 	if err := sess.Post(ctx, gap); !errors.Is(err, engine.ErrConflict) {
@@ -210,14 +210,14 @@ func (s *Session) testMessage(ctx context.Context, workspace, agent, text string
 	if err != nil && !errors.Is(err, engine.ErrNotFound) {
 		return "", err
 	}
-	msg := centerstore.ChatMessage{
-		ID: fmt.Sprintf("event-%d", testMessageID.Add(1)), WorkspaceID: workspace, AgentID: agent, Kind: centerstore.ChatUser, Text: text,
+	msg := storeprotocol.ChatMessage{
+		ID: fmt.Sprintf("event-%d", testMessageID.Add(1)), WorkspaceID: workspace, AgentID: agent, Kind: storeprotocol.ChatUser, Text: text,
 	}
 	cursor, err := s.readInboxCursor(workspace)
 	if err != nil {
 		return "", err
 	}
-	delivery := centerstore.ChatDelivery(msg)
+	delivery := storeprotocol.ChatDelivery(msg)
 	delivery.WorkspaceSeq, delivery.AgentSeq = cursor.Through+1, cursor.Agents[agent]+1
 	if err := s.Post(ctx, delivery); err != nil {
 		return "", err

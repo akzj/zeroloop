@@ -8,13 +8,14 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
-	"github.com/akzj/zeroloop/internal/centerstore"
+	storeimpl "github.com/akzj/zeroloop/internal/store"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
 func TestAuthorizeLaunchFailsClosedAfterRevoke(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	store, err := centerstore.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
+	store, err := storeimpl.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -25,7 +26,7 @@ func TestAuthorizeLaunchFailsClosedAfterRevoke(t *testing.T) {
 	if _, err := store.RegisterExecutor(ctx, "operator", "node-a", "node-a"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.ReplacePolicy(ctx, 0, []centerstore.Grant{{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
+	if _, err := store.ReplacePolicy(ctx, 0, []storeprotocol.Grant{{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
 		t.Fatal(err)
 	}
 	s := Scheduler{CenterID: "center-a", Store: store, Authority: store}
@@ -34,7 +35,7 @@ func TestAuthorizeLaunchFailsClosedAfterRevoke(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if _, err := s.Submit(ctx, centerstore.JobSpec{ID: "job", ExecutorID: "node-a", ContentRef: "ref", Authorization: req}); err != nil {
+	if _, err := s.Submit(ctx, storeprotocol.JobSpec{ID: "job", ExecutorID: "node-a", ContentRef: "ref", Authorization: req}); err != nil {
 		t.Fatal(err)
 	}
 	found, err := c.ReconcileOne(ctx)
@@ -62,7 +63,7 @@ func TestAuthorizeLaunchFailsClosedAfterRevoke(t *testing.T) {
 func TestAuthorizeLaunchUnavailableWithoutAuthority(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	store, err := centerstore.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
+	store, err := storeimpl.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +80,7 @@ func TestAuthorizeLaunchUnavailableWithoutAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer c.Close()
-	if _, err := store.Submit(ctx, centerstore.JobSpec{ID: "job", ExecutorID: "node-a", ContentRef: "ref", Authorization: req}); err != nil {
+	if _, err := store.Submit(ctx, storeprotocol.JobSpec{ID: "job", ExecutorID: "node-a", ContentRef: "ref", Authorization: req}); err != nil {
 		t.Fatal(err)
 	}
 	found, err := c.ReconcileOne(ctx)

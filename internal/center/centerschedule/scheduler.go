@@ -9,7 +9,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
-	"github.com/akzj/zeroloop/internal/centerstore"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
 type Notifier interface {
@@ -18,16 +18,16 @@ type Notifier interface {
 
 type Scheduler struct {
 	CenterID  string
-	Store     centerstore.Dispatch
+	Store     storeprotocol.Dispatch
 	Notify    Notifier
 	Authority centerpolicy.Authority
 }
 
 // Submit assumes the caller already checked the user, Worker signature, and
 // target permissions. This slice has no command content or runtime listener.
-func (s Scheduler) Submit(ctx context.Context, spec centerstore.JobSpec) (centerstore.Job, error) {
+func (s Scheduler) Submit(ctx context.Context, spec storeprotocol.JobSpec) (storeprotocol.Job, error) {
 	if err := checkAuthorization(ctx, s.Authority, spec); err != nil {
-		return centerstore.Job{}, err
+		return storeprotocol.Job{}, err
 	}
 	job, err := s.Store.Submit(ctx, spec)
 	if err == nil && s.Notify != nil {
@@ -57,9 +57,9 @@ type Offer struct {
 }
 
 type Connection struct {
-	store     centerstore.Dispatch
+	store     storeprotocol.Dispatch
 	authority centerpolicy.Authority
-	session   centerstore.Session
+	session   storeprotocol.Session
 	out       *centerprotocol.Outbox[Offer]
 	reserved  chan struct{}
 }
@@ -89,7 +89,7 @@ func (c *Connection) ReconcileOne(ctx context.Context) (bool, error) {
 	}
 	jobID, dispatchID := jobs[0].Spec.ID, hex.EncodeToString(bytes[:])
 	job, err := c.store.Claim(ctx, c.session, jobID, dispatchID)
-	if errors.Is(err, centerstore.ErrConflict) {
+	if errors.Is(err, storeprotocol.ErrConflict) {
 		return false, nil // Another reconciliation already claimed it.
 	}
 	if err != nil {
@@ -136,7 +136,7 @@ func (c *Connection) uncertain(ctx context.Context, offer Offer, cause error) er
 	return errors.Join(cause, err)
 }
 
-func (c *Connection) Acknowledge(ctx context.Context, jobID, dispatchID string) (centerstore.Job, error) {
+func (c *Connection) Acknowledge(ctx context.Context, jobID, dispatchID string) (storeprotocol.Job, error) {
 	return c.store.Acknowledge(ctx, c.session, jobID, dispatchID)
 }
 
@@ -149,14 +149,14 @@ func (c *Connection) AuthorizeLaunch(ctx context.Context, jobID, dispatchID stri
 		return 0, err
 	}
 	if job.DispatchID != dispatchID || job.IssuedTo.ExecutorID != c.session.ExecutorID || job.IssuedTo.Epoch != c.session.Epoch {
-		return 0, centerstore.ErrFenced
+		return 0, storeprotocol.ErrFenced
 	}
 	// Policy first so revocation fails closed even after offers are retired.
 	if err := checkAuthorization(ctx, c.authority, job.Spec); err != nil {
 		return 0, err
 	}
-	if job.State != centerstore.Claimed && job.State != centerstore.Accepted {
-		return 0, centerstore.ErrConflict
+	if job.State != storeprotocol.Claimed && job.State != storeprotocol.Accepted {
+		return 0, storeprotocol.ErrConflict
 	}
 	if job.Spec.Authorization == (centerpolicy.Request{}) {
 		return 0, nil
@@ -164,7 +164,7 @@ func (c *Connection) AuthorizeLaunch(ctx context.Context, jobID, dispatchID stri
 	return centerpolicy.Check(ctx, c.authority, job.Spec.Authorization)
 }
 
-func (c *Connection) Finish(ctx context.Context, jobID, dispatchID string, result centerstore.Result) (centerstore.Job, error) {
+func (c *Connection) Finish(ctx context.Context, jobID, dispatchID string, result storeprotocol.Result) (storeprotocol.Job, error) {
 	return c.store.Finish(ctx, c.session, jobID, dispatchID, result)
 }
 
@@ -179,7 +179,7 @@ func (c *Connection) Close() error {
 
 // The unconfigured compatibility path handles only opaque, unauthoritative
 // fixtures. Any job with an authorization request fails closed without policy.
-func checkAuthorization(ctx context.Context, a centerpolicy.Authority, spec centerstore.JobSpec) error {
+func checkAuthorization(ctx context.Context, a centerpolicy.Authority, spec storeprotocol.JobSpec) error {
 	if a == nil && spec.Authorization == (centerpolicy.Request{}) {
 		return nil
 	}

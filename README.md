@@ -11,7 +11,9 @@ ZeroLoop 提供事件驱动的 Go Agent Engine，以及由 Center、Worker 和 E
 | [internal/center](internal/center) | Center 应用、节点连接入口、调度、告警和嵌入的 UI。 |
 | [internal/centerprotocol](internal/centerprotocol) | 服务共用的消息、任务和节点运行协议。 |
 | [internal/enrollmentprotocol](internal/enrollmentprotocol) | 节点邀请兑换和注册表契约。 |
-| [internal/centerstore](internal/centerstore) | Workspace 归属、消息、任务和路由投影的持久化。 |
+| [internal/store](internal/store) | Store 的状态转换、JSON 持久化和 RPC 服务端。 |
+| [internal/storeprotocol](internal/storeprotocol) | Store 的请求、响应、接口及错误契约。 |
+| [internal/storeclient](internal/storeclient) | Center、Key Service 等调用方共用的 Store 客户端。 |
 | [internal/centerenroll](internal/centerenroll) | 节点注册、签发、撤销及独立注册表。 |
 | [internal/keyservice](internal/keyservice) | Key Service 客户端、服务端和 Vault Transit 适配。 |
 | [web](web) | Center 前端源码。 |

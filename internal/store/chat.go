@@ -1,0 +1,381 @@
+package store
+
+import (
+	"cmp"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+
+	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/jsonfile"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
+	"github.com/akzj/zeroloop/protocol"
+)
+
+const (
+	maxChatText         = 8 << 10
+	workspaceChatFormat = 1
+)
+
+type workspaceChat struct {
+	storeprotocol.Workspace
+	Format          int                           `json:"format"`
+	WorkerID        string                        `json:"worker_id,omitempty"`
+	Agents          map[string]agentChat          `json:"agents"`
+	Inbox           []storeprotocol.InboxDelivery `json:"inbox,omitempty"`
+	ReceivedThrough uint64                        `json:"received_through,omitempty"`
+	JobEvents       map[string]bool               `json:"job_events,omitempty"`
+}
+
+type agentChat struct {
+	storeprotocol.Agent
+	InboxThrough uint64                      `json:"inbox_through,omitempty"`
+	Messages     []storeprotocol.ChatMessage `json:"messages,omitempty"`
+	ToolCalls    []storeprotocol.ToolCall    `json:"tool_calls,omitempty"`
+}
+
+func validSubject(s centerpolicy.Subject) bool {
+	return s.Issuer != "" && s.ID != "" && len(s.Issuer) <= 2048 && len(s.ID) <= 255
+}
+func sameSubject(a, b centerpolicy.Subject) bool { return a == b }
+
+func (j *JSON) chatRoot() string { return j.path + ".chat" }
+func (j *JSON) prepareChat() error {
+	for _, path := range []string{j.chatRoot(), j.workspaceDir(), j.pendingDir(), filepath.Join(j.chatRoot(), "job-pending")} {
+		if err := jsonfile.MakeDir(path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (j *JSON) workspaceDir() string { return filepath.Join(j.chatRoot(), "workspaces") }
+func (j *JSON) workspacePath(id string) string {
+	return filepath.Join(j.workspaceDir(), id+".json")
+}
+
+func (j *JSON) pendingDir() string           { return filepath.Join(j.chatRoot(), "pending") }
+func (j *JSON) pendingPath(id string) string { return filepath.Join(j.pendingDir(), id+".json") }
+
+func (j *JSON) saveWorkspace(ws workspaceChat) error {
+	return jsonfile.Write(j.workspacePath(ws.ID), ws)
+}
+func readChat(path string, out any) error {
+	if err := jsonfile.Read(path, out); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return storeprotocol.ErrNotFound
+		}
+		return fmt.Errorf("%w: read chat record: %v", storeprotocol.ErrUnavailable, err)
+	}
+	return nil
+}
+func (j *JSON) readWorkspace(id string) (workspaceChat, error) {
+	var ws workspaceChat
+	if !validID.MatchString(id) {
+		return ws, storeprotocol.ErrInvalid
+	}
+	err := readChat(j.workspacePath(id), &ws)
+	if err == nil && (ws.Format != workspaceChatFormat || ws.ID != id || ws.Agents == nil) {
+		return ws, storeprotocol.ErrUnavailable
+	}
+	return ws, err
+}
+
+func (ws workspaceChat) agent(id string) (agentChat, error) {
+	if !validID.MatchString(id) {
+		return agentChat{}, storeprotocol.ErrInvalid
+	}
+	agent, ok := ws.Agents[id]
+	if !ok {
+		return agentChat{}, storeprotocol.ErrNotFound
+	}
+	return agent, nil
+}
+
+func (j *JSON) CreateWorkspace(ctx context.Context, owner centerpolicy.Subject, id string) (storeprotocol.Workspace, error) {
+	if !validSubject(owner) || !validID.MatchString(id) {
+		return storeprotocol.Workspace{}, storeprotocol.ErrInvalid
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.check(ctx); err != nil {
+		return storeprotocol.Workspace{}, err
+	}
+	if _, err := j.readWorkspace(id); err == nil {
+		return storeprotocol.Workspace{}, storeprotocol.ErrConflict
+	} else if !errors.Is(err, storeprotocol.ErrNotFound) {
+		return storeprotocol.Workspace{}, err
+	}
+	ws := storeprotocol.Workspace{ID: id, Owner: owner, CreatedAt: j.now().UTC()}
+	if err := jsonfile.MakeDir(j.jobNoticeDir(id)); err != nil {
+		return storeprotocol.Workspace{}, err
+	}
+	return ws, j.saveWorkspace(workspaceChat{Workspace: ws, Format: workspaceChatFormat, Agents: make(map[string]agentChat)})
+}
+func (j *JSON) ListWorkspaces(ctx context.Context, owner centerpolicy.Subject) ([]storeprotocol.Workspace, error) {
+	if !validSubject(owner) {
+		return nil, storeprotocol.ErrInvalid
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.check(ctx); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(j.workspaceDir())
+	if err != nil {
+		return nil, err
+	}
+	out := []storeprotocol.Workspace{}
+	for _, entry := range entries {
+		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
+			continue
+		}
+		ws, err := j.readWorkspace(entry.Name()[:len(entry.Name())-5])
+		if errors.Is(err, storeprotocol.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if sameSubject(ws.Owner, owner) {
+			out = append(out, ws.Workspace)
+		}
+	}
+	return out, nil
+}
+func (j *JSON) CreateAgent(ctx context.Context, owner centerpolicy.Subject, workspaceID, agentID, name string) (storeprotocol.Agent, error) {
+	if !validSubject(owner) || !validID.MatchString(workspaceID) || !validID.MatchString(agentID) || !validName.MatchString(name) {
+		return storeprotocol.Agent{}, storeprotocol.ErrInvalid
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.check(ctx); err != nil {
+		return storeprotocol.Agent{}, err
+	}
+	ws, err := j.readWorkspace(workspaceID)
+	if err != nil {
+		return storeprotocol.Agent{}, err
+	}
+	if ws.Owner != owner {
+		return storeprotocol.Agent{}, storeprotocol.ErrNotFound
+	}
+	if _, exists := ws.Agents[agentID]; exists {
+		return storeprotocol.Agent{}, storeprotocol.ErrConflict
+	}
+	a := storeprotocol.Agent{WorkspaceID: workspaceID, ID: agentID, Name: name, CreatedAt: j.now().UTC()}
+	ws.Agents[agentID] = agentChat{Agent: a}
+	return a, j.saveWorkspace(ws)
+}
+func (j *JSON) ListAgents(ctx context.Context, owner centerpolicy.Subject, workspaceID string) ([]storeprotocol.Agent, error) {
+	if !validSubject(owner) {
+		return nil, storeprotocol.ErrInvalid
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.check(ctx); err != nil {
+		return nil, err
+	}
+	ws, err := j.readWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if ws.Owner != owner {
+		return nil, storeprotocol.ErrNotFound
+	}
+	out := make([]storeprotocol.Agent, 0, len(ws.Agents))
+	for _, a := range ws.Agents {
+		out = append(out, a.Agent)
+	}
+	slices.SortFunc(out, func(a, b storeprotocol.Agent) int { return cmp.Compare(a.ID, b.ID) })
+	return out, nil
+}
+func (j *JSON) AppendMessage(ctx context.Context, owner centerpolicy.Subject, msg storeprotocol.ChatMessage) (storeprotocol.ChatMessage, error) {
+	if !validSubject(owner) || !validID.MatchString(msg.WorkspaceID) || !validID.MatchString(msg.AgentID) ||
+		(msg.Kind != storeprotocol.ChatUser && msg.Kind != storeprotocol.ChatAssistant) || msg.Text == "" || len(msg.Text) > maxChatText ||
+		(msg.ID != "" && !validID.MatchString(msg.ID)) || msg.Delivery != "" || msg.WorkspaceSeq != 0 || msg.AgentSeq != 0 {
+		return storeprotocol.ChatMessage{}, storeprotocol.ErrInvalid
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.check(ctx); err != nil {
+		return storeprotocol.ChatMessage{}, err
+	}
+	ws, err := j.readWorkspace(msg.WorkspaceID)
+	if err != nil {
+		return storeprotocol.ChatMessage{}, err
+	}
+	if ws.Owner != owner {
+		return storeprotocol.ChatMessage{}, storeprotocol.ErrNotFound
+	}
+	a, err := ws.agent(msg.AgentID)
+	if err != nil {
+		return storeprotocol.ChatMessage{}, err
+	}
+	if msg.FromAgent != "" {
+		if msg.Kind != storeprotocol.ChatUser || msg.FromAgent == msg.AgentID || msg.PeerDepth < 1 || msg.PeerDepth > 8 {
+			return storeprotocol.ChatMessage{}, storeprotocol.ErrInvalid
+		}
+		if _, err := ws.agent(msg.FromAgent); err != nil {
+			return storeprotocol.ChatMessage{}, err
+		}
+	} else if msg.PeerDepth != 0 {
+		return storeprotocol.ChatMessage{}, storeprotocol.ErrInvalid
+	}
+	if msg.ID == "" {
+		msg.ID, err = newMessageID()
+		if err != nil {
+			return storeprotocol.ChatMessage{}, err
+		}
+	}
+	for _, previous := range a.Messages {
+		if previous.ID != msg.ID {
+			continue
+		}
+		if previous.Kind == msg.Kind && previous.Text == msg.Text && previous.FromAgent == msg.FromAgent && previous.PeerDepth == msg.PeerDepth {
+			return ws.messageStatus(previous), nil
+		}
+		return storeprotocol.ChatMessage{}, storeprotocol.ErrConflict
+	}
+	msg.At = j.now().UTC()
+	if msg.Kind == storeprotocol.ChatUser {
+		if err := j.enqueueJobNotices(ctx, &ws); err != nil {
+			return storeprotocol.ChatMessage{}, err
+		}
+		msg.Author = &owner
+		msg.Delivery = "pending"
+		if err := j.markWorkspacePending(ws.ID); err != nil {
+			return storeprotocol.ChatMessage{}, err
+		}
+		event := ws.appendInbox(storeprotocol.ChatDelivery(msg))
+		msg.WorkspaceSeq, msg.AgentSeq = event.WorkspaceSeq, event.AgentSeq
+		a = ws.Agents[msg.AgentID]
+	} else {
+		msg.Author = nil
+	}
+	a.Messages = append(a.Messages, msg)
+	ws.Agents[a.ID] = a
+	return msg, j.saveWorkspace(ws)
+}
+func (j *JSON) ListMessages(ctx context.Context, owner centerpolicy.Subject, workspaceID, agentID string, limit int) ([]storeprotocol.ChatMessage, error) {
+	if !validSubject(owner) || limit < 1 || limit > 10000 {
+		return nil, storeprotocol.ErrInvalid
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.check(ctx); err != nil {
+		return nil, err
+	}
+	ws, err := j.readWorkspace(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	if ws.Owner != owner {
+		return nil, storeprotocol.ErrNotFound
+	}
+	a, err := ws.agent(agentID)
+	if err != nil {
+		return nil, err
+	}
+	messages := a.Messages[max(0, len(a.Messages)-limit):]
+	out := make([]storeprotocol.ChatMessage, 0, len(messages))
+	for _, message := range messages {
+		out = append(out, ws.messageStatus(message))
+	}
+	return out, nil
+}
+func newMessageID() (string, error) {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(id[:]), nil
+}
+
+func (ws workspaceChat) messageStatus(msg storeprotocol.ChatMessage) storeprotocol.ChatMessage {
+	if msg.WorkspaceSeq != 0 && msg.WorkspaceSeq <= ws.ReceivedThrough {
+		msg.Delivery = "delivered"
+	}
+	return msg
+}
+
+func (j *JSON) ResolveAgentScope(ctx context.Context, q storeprotocol.ChatOrigin) (storeprotocol.JobScope, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.check(ctx); err != nil {
+		return storeprotocol.JobScope{}, err
+	}
+	ws, err := j.readWorkspace(q.WorkspaceID)
+	if err != nil {
+		return storeprotocol.JobScope{}, err
+	}
+	a, err := ws.agent(q.AgentID)
+	if err != nil {
+		return storeprotocol.JobScope{}, err
+	}
+	return j.agentScope(ws, a, q)
+}
+
+func (j *JSON) ResolveAgentOwner(ctx context.Context, ref storeprotocol.ChatRef, workerID string) (centerpolicy.Subject, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.check(ctx); err != nil {
+		return centerpolicy.Subject{}, err
+	}
+	ws, err := j.readWorkspace(ref.WorkspaceID)
+	if err != nil {
+		return centerpolicy.Subject{}, err
+	}
+	if !j.workerOwnsWorkspace(ws, workerID) {
+		return centerpolicy.Subject{}, storeprotocol.ErrFenced
+	}
+	if _, err := ws.agent(ref.AgentID); err != nil {
+		return centerpolicy.Subject{}, err
+	}
+	return ws.Owner, nil
+}
+
+func (j *JSON) workerOwnsWorkspace(ws workspaceChat, workerID string) bool {
+	return workerID != "" && ws.WorkerID == workerID && j.state.Workers[workerID].State == storeprotocol.WorkerActive
+}
+
+func (j *JSON) agentScope(ws workspaceChat, a agentChat, q storeprotocol.ChatOrigin) (storeprotocol.JobScope, error) {
+	if !j.workerOwnsWorkspace(ws, q.WorkerID) {
+		return storeprotocol.JobScope{}, storeprotocol.ErrFenced
+	}
+	for _, msg := range a.Messages {
+		if msg.ID == q.EventID && msg.Kind == storeprotocol.ChatUser {
+			return storeprotocol.JobScope{User: ws.Owner, WorkspaceID: q.WorkspaceID, AgentID: q.AgentID, PeerDepth: msg.PeerDepth}, nil
+		}
+	}
+	return storeprotocol.JobScope{}, storeprotocol.ErrNotFound
+}
+
+// ResolveWorkspaceContext identifies the Worker holding this user's Agent checkpoints.
+func (j *JSON) ResolveWorkspaceContext(ctx context.Context, owner centerpolicy.Subject, id string) (storeprotocol.WorkspaceContextRoute, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.check(ctx); err != nil {
+		return storeprotocol.WorkspaceContextRoute{}, err
+	}
+	ws, err := j.readWorkspace(id)
+	if err != nil {
+		return storeprotocol.WorkspaceContextRoute{}, err
+	}
+	if ws.Owner != owner {
+		return storeprotocol.WorkspaceContextRoute{}, storeprotocol.ErrNotFound
+	}
+	if !j.workerOwnsWorkspace(ws, ws.WorkerID) {
+		return storeprotocol.WorkspaceContextRoute{}, nil
+	}
+	route := storeprotocol.WorkspaceContextRoute{WorkerID: ws.WorkerID, Agents: make([]protocol.AgentID, 0, len(ws.Agents))}
+	for id := range ws.Agents {
+		route.Agents = append(route.Agents, protocol.AgentID(id))
+	}
+	slices.Sort(route.Agents)
+	return route, nil
+}

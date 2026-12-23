@@ -28,10 +28,10 @@ import (
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centerservicetls"
-	"github.com/akzj/zeroloop/internal/centerstore"
-	"github.com/akzj/zeroloop/internal/centerstoreunix"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/servicehttp"
+	"github.com/akzj/zeroloop/internal/storeclient"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
 type listenerConfig struct {
@@ -201,7 +201,7 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 		return err
 	}
 	defer issuer.HTTP.CloseIdleConnections()
-	st, err := centerstoreunix.Connect(c.StoreSocket, c.StoreNetworkConfig)
+	st, err := storeclient.Connect(c.StoreSocket, c.StoreNetworkConfig)
 	if err != nil {
 		return err
 	}
@@ -322,7 +322,7 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 			return
 		}
 		if err := st.HandoffWorkspace(r.Context(), q); err != nil {
-			if errors.Is(err, centerstore.ErrFenced) {
+			if errors.Is(err, storeprotocol.ErrFenced) {
 				http.Error(out, "workspace handoff denied", http.StatusConflict)
 				return
 			}
@@ -463,11 +463,11 @@ func ipPolicyMiddleware(policy centerpolicy.IPPolicy, alerts *centeralert.Log) f
 }
 
 type policyBody struct {
-	Previous uint64              `json:"previous"`
-	Grants   []centerstore.Grant `json:"grants"`
+	Previous uint64                `json:"previous"`
+	Grants   []storeprotocol.Grant `json:"grants"`
 }
 
-func adminPolicyHandler(web *centeroidc.Web, st *centerstoreunix.Client) http.Handler {
+func adminPolicyHandler(web *centeroidc.Web, st *storeclient.Client) http.Handler {
 	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 		out.Header().Set("Cache-Control", "no-store")
 		out.Header().Set("X-Content-Type-Options", "nosniff")
@@ -489,7 +489,7 @@ func adminPolicyHandler(web *centeroidc.Web, st *centerstoreunix.Client) http.Ha
 		rev, err := st.ReplacePolicy(r.Context(), body.Previous, body.Grants)
 		if err != nil {
 			switch {
-			case errors.Is(err, centerstore.ErrConflict), errors.Is(err, centerstore.ErrFenced), errors.Is(err, centerstore.ErrInvalid):
+			case errors.Is(err, storeprotocol.ErrConflict), errors.Is(err, storeprotocol.ErrFenced), errors.Is(err, storeprotocol.ErrInvalid):
 				http.Error(out, "policy denied", http.StatusConflict)
 			default:
 				http.Error(out, "policy unavailable", http.StatusServiceUnavailable)

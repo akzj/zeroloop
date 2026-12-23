@@ -11,17 +11,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerstore"
+	storeimpl "github.com/akzj/zeroloop/internal/store"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
 func TestBindRequiresValidCSRAndUsesInvitationIdentity(t *testing.T) {
 	ctx := t.Context()
-	store, err := centerstore.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
+	store, err := storeimpl.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	s := Service{Store: store}
-	creds, err := s.Create(ctx, "operator", centerstore.InvitationSpec{ExecutorID: "node-a", Name: "db-readonly", ExpiresAt: time.Now().Add(time.Minute)})
+	creds, err := s.Create(ctx, "operator", storeprotocol.InvitationSpec{ExecutorID: "node-a", Name: "db-readonly", ExpiresAt: time.Now().Add(time.Minute)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,17 +45,17 @@ func TestBindRequiresValidCSRAndUsesInvitationIdentity(t *testing.T) {
 	good := csr()
 	bad := append([]byte(nil), good...)
 	bad[len(bad)-1] ^= 1
-	if _, _, err := s.Bind(ctx, creds, bad); !errors.Is(err, centerstore.ErrInvalid) {
+	if _, _, err := s.Bind(ctx, creds, bad); !errors.Is(err, storeprotocol.ErrInvalid) {
 		t.Fatalf("invalid proof = %v", err)
 	}
-	if _, err := store.LookupExecutor(ctx, "node-a"); !errors.Is(err, centerstore.ErrNotFound) {
+	if _, err := store.LookupExecutor(ctx, "node-a"); !errors.Is(err, storeprotocol.ErrNotFound) {
 		t.Fatalf("invalid proof changed state: %v", err)
 	}
 	got, pub, err := s.Bind(ctx, creds, good)
 	if err != nil || got.ID != "node-a" || got.Name != "db-readonly" || len(pub) != ed25519.PublicKeySize {
 		t.Fatalf("valid binding = %+v, %v", got, err)
 	}
-	if _, _, err := s.Bind(ctx, creds, csr()); !errors.Is(err, centerstore.ErrFenced) {
+	if _, _, err := s.Bind(ctx, creds, csr()); !errors.Is(err, storeprotocol.ErrFenced) {
 		t.Fatalf("replacement key = %v", err)
 	}
 	if _, _, err := s.Bind(ctx, creds, good); err != nil {

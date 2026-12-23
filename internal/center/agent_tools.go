@@ -6,12 +6,12 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
-	"github.com/akzj/zeroloop/internal/centerstore"
-	"github.com/akzj/zeroloop/internal/centerstoreunix"
 	"github.com/akzj/zeroloop/internal/servicehttp"
+	"github.com/akzj/zeroloop/internal/storeclient"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
-func agentToolsHandler(identity *centeridentity.Authenticator, st *centerstoreunix.Client) http.Handler {
+func agentToolsHandler(identity *centeridentity.Authenticator, st *storeclient.Client) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -24,7 +24,7 @@ func agentToolsHandler(identity *centeridentity.Authenticator, st *centerstoreun
 			return
 		}
 		var q struct {
-			centerstore.ChatRef
+			storeprotocol.ChatRef
 			ExecutorID string `json:"executor_id"`
 			JobID      string `json:"job_id"`
 			Recipient  string `json:"id"`
@@ -36,7 +36,7 @@ func agentToolsHandler(identity *centeridentity.Authenticator, st *centerstoreun
 			return
 		}
 		ctx := r.Context()
-		scope, err := st.ResolveAgentScope(ctx, centerstore.ChatOrigin{
+		scope, err := st.ResolveAgentScope(ctx, storeprotocol.ChatOrigin{
 			ChatRef: q.ChatRef, WorkerID: p.Node().ID, EventID: r.Header.Get("X-Zeroloop-Source-Event"),
 		})
 		if err != nil {
@@ -53,7 +53,7 @@ func agentToolsHandler(identity *centeridentity.Authenticator, st *centerstoreun
 		case centerprotocol.ToolCancelJob:
 			result, err = st.CancelAgentJob(ctx, scope, q.JobID)
 		case centerprotocol.ToolReadJob:
-			result, err = st.ReadAgentJob(ctx, centerstore.JobReadRequest{Scope: scope, ID: q.JobID})
+			result, err = st.ReadAgentJob(ctx, storeprotocol.JobReadRequest{Scope: scope, ID: q.JobID})
 		case centerprotocol.ToolSendTo:
 			result, err = sendAgentMessage(ctx, st, scope, q.Recipient, q.Message, q.DeliveryID)
 		default:
@@ -68,7 +68,7 @@ func agentToolsHandler(identity *centeridentity.Authenticator, st *centerstoreun
 	})
 }
 
-func recordToolCallHandler(identity *centeridentity.Authenticator, st *centerstoreunix.Client) http.Handler {
+func recordToolCallHandler(identity *centeridentity.Authenticator, st *storeclient.Client) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -81,14 +81,14 @@ func recordToolCallHandler(identity *centeridentity.Authenticator, st *centersto
 			return
 		}
 		var q struct {
-			centerstore.ChatRef
-			centerstore.ToolCallUpdate
+			storeprotocol.ChatRef
+			storeprotocol.ToolCallUpdate
 		}
 		if err := servicehttp.Decode(r.Body, 4<<10, &q); err != nil {
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
 		}
-		origin := centerstore.ChatOrigin{ChatRef: q.ChatRef, WorkerID: p.Node().ID, EventID: r.Header.Get("X-Zeroloop-Source-Event")}
+		origin := storeprotocol.ChatOrigin{ChatRef: q.ChatRef, WorkerID: p.Node().ID, EventID: r.Header.Get("X-Zeroloop-Source-Event")}
 		result, err := st.RecordToolCall(r.Context(), origin, q.ToolCallUpdate)
 		if err != nil {
 			writeAgentToolError(w, err)
@@ -100,18 +100,18 @@ func recordToolCallHandler(identity *centeridentity.Authenticator, st *centersto
 
 func writeAgentToolError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, centerstore.ErrNotFound):
+	case errors.Is(err, storeprotocol.ErrNotFound):
 		http.Error(w, "not found", http.StatusNotFound)
-	case errors.Is(err, centerstore.ErrInvalid):
+	case errors.Is(err, storeprotocol.ErrInvalid):
 		http.Error(w, "invalid request", http.StatusBadRequest)
-	case errors.Is(err, centerstore.ErrConflict), errors.Is(err, centerstore.ErrFenced):
+	case errors.Is(err, storeprotocol.ErrConflict), errors.Is(err, storeprotocol.ErrFenced):
 		http.Error(w, "request denied", http.StatusConflict)
 	default:
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	}
 }
 
-func executorJobToolHandler(identity *centeridentity.Authenticator, st *centerstoreunix.Client) http.Handler {
+func executorJobToolHandler(identity *centeridentity.Authenticator, st *storeclient.Client) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -123,7 +123,7 @@ func executorJobToolHandler(identity *centeridentity.Authenticator, st *centerst
 			http.Error(w, "node not admitted", http.StatusForbidden)
 			return
 		}
-		var q centerstore.JobOutputUpdate
+		var q storeprotocol.JobOutputUpdate
 		if err := servicehttp.Decode(r.Body, 192<<10, &q); err != nil {
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
@@ -154,8 +154,8 @@ func executorJobToolHandler(identity *centeridentity.Authenticator, st *centerst
 			http.NotFound(w, r)
 			return
 		}
-		if job.State != centerstore.Accepted {
-			writeAgentToolError(w, centerstore.ErrConflict)
+		if job.State != storeprotocol.Accepted {
+			writeAgentToolError(w, storeprotocol.ErrConflict)
 			return
 		}
 		chatWriteJSON(w, map[string]bool{"cancel_requested": job.CancelRequested})

@@ -10,9 +10,9 @@ import (
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
-	"github.com/akzj/zeroloop/internal/centerstore"
-	"github.com/akzj/zeroloop/internal/centerstoreunix"
 	"github.com/akzj/zeroloop/internal/servicehttp"
+	"github.com/akzj/zeroloop/internal/storeclient"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/protocol"
 )
 
@@ -53,7 +53,7 @@ func (b *agentStateBroker) publish(user centerpolicy.Subject, event protocol.Age
 	}
 }
 
-func receiveAgentState(identity *centeridentity.Authenticator, store *centerstoreunix.Client, broker *agentStateBroker) http.HandlerFunc {
+func receiveAgentState(identity *centeridentity.Authenticator, store *storeclient.Client, broker *agentStateBroker) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
 			http.Error(w, "invalid request", http.StatusBadRequest)
@@ -75,7 +75,7 @@ func receiveAgentState(identity *centeridentity.Authenticator, store *centerstor
 			http.Error(w, "invalid state", http.StatusBadRequest)
 			return
 		}
-		ref := centerstore.ChatRef{WorkspaceID: string(update.WorkspaceID), AgentID: string(update.AgentID)}
+		ref := storeprotocol.ChatRef{WorkspaceID: string(update.WorkspaceID), AgentID: string(update.AgentID)}
 		// Look up the existing binding and owner. The status itself stays in memory.
 		owner, err := store.ResolveAgentOwner(r.Context(), ref, worker.Node().ID)
 		if err != nil {

@@ -16,10 +16,10 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerservicetls"
-	"github.com/akzj/zeroloop/internal/centerstoreunix"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/serviceunix"
+	"github.com/akzj/zeroloop/internal/storeclient"
 )
 
 type config struct {
@@ -61,7 +61,7 @@ func run(ctx context.Context, path string) error {
 	if err != nil {
 		return err
 	}
-	store, err := centerstoreunix.Connect(c.StoreSocket, c.StoreNetworkConfig)
+	store, err := storeclient.Connect(c.StoreSocket, c.StoreNetworkConfig)
 	if err != nil {
 		return err
 	}

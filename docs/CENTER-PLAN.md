@@ -33,11 +33,11 @@
 ## 开发记录
 
 - 已核对 `main`、索引、未跟踪文件和当前基线；创建独立分支。现有 `zeroloop-worker connect` 仍是旧原型的执行器，不是本文新 Worker。
-- 阶段 1 已实现 `internal/centerprotocol` 的有界出站队列、`internal/centerstore` 的节点登记接口及 JSON 适配器，尚未接入运行时或提供网络服务。该接口只保存节点身份状态，不做证书认证；审计记录随状态同批落盘，但还没有独立审计留存。
-- 阶段 1 验收通过：`go test -race -count=5 ./internal/centerprotocol ./internal/centerstore`、`go build ./...`、`go test ./...`、Web UI Node 回归（33/33）；检查了 Go 格式和新增文件的行尾空白。JSON 验收覆盖重开恢复、坏快照拒绝、写入失败不发布新状态。同一个 JSON 文件只能有一个拥有者，不能让多个 Center 直接打开它。
+- 阶段 1 已实现 `internal/centerprotocol` 的有界出站队列、节点登记接口及 JSON 适配器（现分别位于 `internal/storeprotocol` 和 `internal/store`），尚未接入运行时或提供网络服务。该接口只保存节点身份状态，不做证书认证；审计记录随状态同批落盘，但还没有独立审计留存。
+- 阶段 1 验收通过：`go test -race -count=5 ./internal/centerprotocol ./internal/store`、`go build ./...`、`go test ./...`、Web UI Node 回归（33/33）；检查了 Go 格式和新增文件的行尾空白。JSON 验收覆盖重开恢复、坏快照拒绝、写入失败不发布新状态。同一个 JSON 文件只能有一个拥有者，不能让多个 Center 直接打开它。
 - 下一切片（阶段 2）：先冻结「待派发 → 已取得派发权 → 已确认／结果未知 → 最终结果」的条件转换与幂等规则，再实现 Store 适配和 Notify。验收用两个本地 Center 夹具、一个 Store，模拟漏通知和换副本；暂不接公网、LLM 或远程 Shell。
 
-- 阶段 2a：`internal/centerstore` 增加单次派发、幂等提交/结果、连接代次和结果未知；`internal/center/centerschedule` 增加写前核验、主动补查入口与有界进程内 Notify；`cmd/zeroloop-store` 通过私有 Unix socket 提供同主机开发服务。两套 Center 调度夹具用独立客户端经真实 socket 读写同一 Store，没有公网监听或执行器进程。
+- 阶段 2a：`internal/store` 增加单次派发、幂等提交/结果、连接代次和结果未知；`internal/center/centerschedule` 增加写前核验、主动补查入口与有界进程内 Notify；`cmd/zeroloop-store` 通过私有 Unix socket 提供同主机开发服务。两套 Center 调度夹具用独立客户端经真实 socket 读写同一 Store，没有公网监听或执行器进程。
 - 阶段 2a 定向验收通过：状态机和本地调度 5 轮竞态测试；加入 socket 服务后，相关 4 个包又通过 3 轮竞态测试。覆盖漏通知、并发争抢、排队后撤销、换连接、重开 Store、写入结果未知、跨节点回报拒绝及迟到结果幂等。
 - 下一切片（阶段 2b）：分离 Notify 传输，使 Center 驱动定期补查和超时；明确失联且永不重连的派发何时进入「结果未知」。同主机 socket 不等于跨主机认证，后者须引入独立服务身份后才接入。阶段 3–5 暂未实现。
 
@@ -57,7 +57,7 @@
 - 阶段 3b OIDC 与会话：固定 `go-oidc` v3.22.0，HTTPS 本地 IdP 验证 PKCE、nonce、受众、浏览器绑定与一次性 state。浏览器适配使用 Secure / HttpOnly / SameSite Cookie；重新登录替换旧会话，同源退出即时撤销。开发 Store 的私有 Unix socket 提供共享短时状态，两套客户端验证并发只消费一次并跨副本撤销；凭据不进磁盘快照，整个 Store 重启后需重新登录。该状态路由不开放在跨主机 dispatch 监听上。
 - 截至该切片：`go test -race -count=3 -timeout=45s ./internal/center...`、全量 Go 构建和测试、Web UI Node 33/33 通过。阶段 3b 尚未完成：需把登录、邀请和已验证的 Executor WSS 接到新的 Center 宿主，统一配置与信任边界，用真实本地夹具验收；跨主机 Web 会话和启动前授权未接入。阶段 4–5 未实现。
 
-- 阶段 3b 开发宿主：`zeroloop-center` 仅绑定两个独立的数值回环 TLS 地址。浏览器入口提供 OIDC 登录、退出与只读会话，Executor 入口要求 mTLS，只提供受限 WSS。通过真实回环 TLS 和独立 HTTP 客户端连接私有 Store socket 的宿主夹具；`go test -race -count=3 -timeout=30s ./cmd/zeroloop-center ./internal/center/centerexecutor ./internal/centerstoreunix` 通过。验证入口不混用、拒绝无证节点、已登记节点按策略领取不透明引用以及撤销后关闭连接。宿主夹具只验登录跳转；完整登录回调与双副本会话由 OIDC 组件夹具覆盖。没有部署或接入真实 IdP、Worker、脚本执行或公网。
+- 阶段 3b 开发宿主：`zeroloop-center` 仅绑定两个独立的数值回环 TLS 地址。浏览器入口提供 OIDC 登录、退出与只读会话，Executor 入口要求 mTLS，只提供受限 WSS。通过真实回环 TLS 和独立 HTTP 客户端连接私有 Store socket 的宿主夹具；`go test -race -count=3 -timeout=30s ./cmd/zeroloop-center ./internal/center/centerexecutor ./internal/store/rpc` 通过。验证入口不混用、拒绝无证节点、已登记节点按策略领取不透明引用以及撤销后关闭连接。宿主夹具只验登录跳转；完整登录回调与双副本会话由 OIDC 组件夹具覆盖。没有部署或接入真实 IdP、Worker、脚本执行或公网。
 - 下一切片：先以独立 HTTPS 夹具验收邀请兑换的传输契约，兑换和创建邀请分权，签发由独立适配器承担。兑换接口不挂到上述两个入口；后续接线须另行满足专用入口的权限和运维约束。
 
 - 阶段 3b 注册兑换传输切片：独立 `centerenroll.Issuer.RedemptionHandler` 仅接受专用路径的 HTTPS `POST`，限制 JSON 请求体且不接受查询参数；不提供创建邀请、节点管理或直接签发。凭据仅在请求体，响应禁缓存；兑换拒绝统一返回，不泄露邀请、绑定或签发细节。真实回环 HTTPS 夹具验证转发头不能代替 TLS、无关路由和畸形/超限请求拒绝、CSR 持钥和登记身份匹配、签发故障不能换钥、同钥重试取回同一证书、撤销后拒绝。现有发行组件测试另覆盖并发签发和 Store 重开。注册、身份、Store 三包 3 轮竞态，全量 Go 构建/测试及 Web UI 33/33 通过。处理器未挂到 Center 的任何端口，未接真实签发服务；HTTPS 监听和管理员邀请入口仍未开放。

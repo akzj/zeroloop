@@ -10,11 +10,11 @@ import (
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
-	"github.com/akzj/zeroloop/internal/centerstore"
-	"github.com/akzj/zeroloop/internal/centerstoreunix"
+	"github.com/akzj/zeroloop/internal/storeclient"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
-func mountJobsWebAPI(m *http.ServeMux, web *centeroidc.Web, st *centerstoreunix.Client, viewerOrigin string) {
+func mountJobsWebAPI(m *http.ServeMux, web *centeroidc.Web, st *storeclient.Client, viewerOrigin string) {
 	m.HandleFunc("GET /v1/jobs", jobsListHandler(web, st))
 	m.HandleFunc("GET /v1/jobs/{id}", jobsGetHandler(web, st))
 	m.HandleFunc("GET /v1/workspaces/{ws}/agents/{agent}/jobs/{id}", ownerJobDetailsHandler(web, st.Job, viewerOrigin, func(ctx context.Context, ref string) bool {
@@ -23,7 +23,7 @@ func mountJobsWebAPI(m *http.ServeMux, web *centeroidc.Web, st *centerstoreunix.
 	}))
 }
 
-func jobsListHandler(web *centeroidc.Web, st *centerstoreunix.Client) http.HandlerFunc {
+func jobsListHandler(web *centeroidc.Web, st *storeclient.Client) http.HandlerFunc {
 	return func(out http.ResponseWriter, r *http.Request) {
 		sub, ok := chatRequireUser(web, out, r)
 		if !ok {
@@ -35,14 +35,14 @@ func jobsListHandler(web *centeroidc.Web, st *centerstoreunix.Client) http.Handl
 			return
 		}
 		if jobs == nil {
-			jobs = []centerstore.Job{}
+			jobs = []storeprotocol.Job{}
 		}
 		out.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(out).Encode(jobs)
 	}
 }
 
-func jobsGetHandler(web *centeroidc.Web, st *centerstoreunix.Client) http.HandlerFunc {
+func jobsGetHandler(web *centeroidc.Web, st *storeclient.Client) http.HandlerFunc {
 	return func(out http.ResponseWriter, r *http.Request) {
 		sub, ok := chatRequireUser(web, out, r)
 		if !ok {
@@ -55,7 +55,7 @@ func jobsGetHandler(web *centeroidc.Web, st *centerstoreunix.Client) http.Handle
 		}
 		job, err := st.Job(r.Context(), id)
 		if err != nil {
-			if errors.Is(err, centerstore.ErrNotFound) {
+			if errors.Is(err, storeprotocol.ErrNotFound) {
 				http.NotFound(out, r)
 				return
 			}
@@ -74,16 +74,16 @@ func jobsGetHandler(web *centeroidc.Web, st *centerstoreunix.Client) http.Handle
 // ownerJobDetails is the metadata slice of owner access. Content grants will
 // be issued separately; this response never carries sealed envelopes or keys.
 type ownerJobDetails struct {
-	PreviewViewerURL string               `json:"preview_viewer_url,omitempty"`
-	InputViewerURL   string               `json:"input_viewer_url,omitempty"`
-	ViewerURL        string               `json:"viewer_url,omitempty"`
-	State            centerstore.JobState `json:"state"`
-	ContentRef       string               `json:"content_ref,omitempty"`
-	LogsRef          string               `json:"logs_ref,omitempty"`
-	ExitCode         *int                 `json:"exit_code,omitempty"`
+	PreviewViewerURL string                 `json:"preview_viewer_url,omitempty"`
+	InputViewerURL   string                 `json:"input_viewer_url,omitempty"`
+	ViewerURL        string                 `json:"viewer_url,omitempty"`
+	State            storeprotocol.JobState `json:"state"`
+	ContentRef       string                 `json:"content_ref,omitempty"`
+	LogsRef          string                 `json:"logs_ref,omitempty"`
+	ExitCode         *int                   `json:"exit_code,omitempty"`
 }
 
-type jobLookup func(context.Context, string) (centerstore.Job, error)
+type jobLookup func(context.Context, string) (storeprotocol.Job, error)
 
 func ownerJobDetailsHandler(web *centeroidc.Web, lookup jobLookup, viewerOrigin string, canView func(context.Context, string) bool) http.HandlerFunc {
 	return func(out http.ResponseWriter, r *http.Request) {
@@ -97,14 +97,14 @@ func ownerJobDetailsHandler(web *centeroidc.Web, lookup jobLookup, viewerOrigin 
 }
 
 func serveOwnerJobDetails(out http.ResponseWriter, r *http.Request, owner centerpolicy.Subject, lookup jobLookup, viewerOrigin string, canView func(context.Context, string) bool) {
-	scope := centerstore.JobScope{User: owner, WorkspaceID: r.PathValue("ws"), AgentID: r.PathValue("agent")}
+	scope := storeprotocol.JobScope{User: owner, WorkspaceID: r.PathValue("ws"), AgentID: r.PathValue("agent")}
 	id := r.PathValue("id")
 	if id == "" || scope.WorkspaceID == "" || scope.AgentID == "" {
 		http.NotFound(out, r)
 		return
 	}
 	job, err := lookup(r.Context(), id)
-	if errors.Is(err, centerstore.ErrNotFound) || errors.Is(err, centerstore.ErrInvalid) || (err == nil && (job.Spec.ID != id || !scope.Owns(job))) {
+	if errors.Is(err, storeprotocol.ErrNotFound) || errors.Is(err, storeprotocol.ErrInvalid) || (err == nil && (job.Spec.ID != id || !scope.Owns(job))) {
 		// Keep missing and out-of-scope IDs indistinguishable to the caller.
 		http.NotFound(out, r)
 		return
@@ -126,7 +126,7 @@ func serveOwnerJobDetails(out http.ResponseWriter, r *http.Request, owner center
 			details.PreviewViewerURL = viewerOrigin + "/preview" + jobPath
 		}
 	}
-	if job.State == centerstore.Finished {
+	if job.State == storeprotocol.Finished {
 		details.ExitCode = &job.Result.ExitCode
 	}
 	out.Header().Set("Content-Type", "application/json")

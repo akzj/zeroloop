@@ -26,10 +26,11 @@ import (
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
-	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centertask"
 	executorclient "github.com/akzj/zeroloop/internal/executor/centerexecutor"
 	"github.com/akzj/zeroloop/internal/keyservice"
+	storeimpl "github.com/akzj/zeroloop/internal/store"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/internal/workeragent"
 	"github.com/akzj/zeroloop/protocol"
 )
@@ -38,7 +39,7 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	storePath := filepath.Join(t.TempDir(), "store.json")
-	s, err := centerstore.OpenJSON(storePath)
+	s, err := storeimpl.OpenJSON(storePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +61,7 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 	req := centerpolicy.Request{
 		User: owner, WorkspaceID: "ws1", AgentID: "agent", ExecutorID: "node-a", Operation: "task",
 	}
-	if _, err := s.ReplacePolicy(ctx, 0, []centerstore.Grant{{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
+	if _, err := s.ReplacePolicy(ctx, 0, []storeprotocol.Grant{{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -185,7 +186,7 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 	deadline := time.Now().Add(4 * time.Second)
 	for {
 		job, err := s.Job(ctx, jobID)
-		if err == nil && job.State == centerstore.Finished && job.Result.ExitCode == 0 {
+		if err == nil && job.State == storeprotocol.Finished && job.Result.ExitCode == 0 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -201,13 +202,13 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 	if err != nil || len(after) != 1 || after[0].ID != "event-1" {
 		t.Fatalf("job result entered transcript: %+v %v", after, err)
 	}
-	request := centerstore.InboxRequest{WorkerID: "worker-a"}
+	request := storeprotocol.InboxRequest{WorkerID: "worker-a"}
 	next, err := s.NextInbox(ctx, request)
 	if err != nil || len(next) != 1 || next[0].WorkspaceSeq != 2 || next[0].AgentSeq != 2 ||
 		next[0].Event.ID != "job:"+jobID || next[0].Event.OriginID != "event-1" || !strings.Contains(string(next[0].Event.Payload), `"type":"job_finished"`) {
 		t.Fatalf("missing completion event: %+v %v", next, err)
 	}
-	receipt := centerstore.InboxReceipt{WorkspaceID: next[0].WorkspaceID, WorkerID: "worker-a", Through: next[0].WorkspaceSeq}
+	receipt := storeprotocol.InboxReceipt{WorkspaceID: next[0].WorkspaceID, WorkerID: "worker-a", Through: next[0].WorkspaceSeq}
 	if _, err := s.AcknowledgeInbox(ctx, receipt); err != nil {
 		t.Fatal(err)
 	}
@@ -215,7 +216,7 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 		t.Fatal("receipt replay", err)
 	}
 	next, err = s.NextInbox(ctx, request)
-	if !errors.Is(err, centerstore.ErrNotFound) {
+	if !errors.Is(err, storeprotocol.ErrNotFound) {
 		t.Fatalf("duplicate job event: %+v %v", next, err)
 	}
 
@@ -224,7 +225,7 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 	defer cancel()
-	s, err := centerstore.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
+	s, err := storeimpl.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +308,7 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Submit(ctx, centerstore.JobSpec{
+	if _, err := s.Submit(ctx, storeprotocol.JobSpec{
 		ID: "job-seed", ExecutorID: "node-a", ContentRef: "content-seed",
 		Authorization: centerpolicy.Request{User: owner, WorkspaceID: "ws1", AgentID: "agent", ExecutorID: "node-a", Operation: "task"},
 	}); err != nil {
@@ -349,7 +350,7 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 func TestJobsRejectTamperedEnvelope(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 	defer cancel()
-	s, err := centerstore.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
+	s, err := storeimpl.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -364,7 +365,7 @@ func TestJobsRejectTamperedEnvelope(t *testing.T) {
 	req := centerpolicy.Request{
 		User: owner, WorkspaceID: "ws1", AgentID: "agent", ExecutorID: "node-a", Operation: "task",
 	}
-	if _, err := s.ReplacePolicy(ctx, 0, []centerstore.Grant{{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
+	if _, err := s.ReplacePolicy(ctx, 0, []storeprotocol.Grant{{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
 		t.Fatal(err)
 	}
 	workerRoots := x509.NewCertPool()
@@ -481,7 +482,7 @@ func openSealedTask(ctx context.Context, client *http.Client, httpsOrigin string
 	if res.StatusCode != http.StatusOK {
 		return "", centertask.ErrInvalid
 	}
-	env, err := centerstore.DecodeSealed(raw)
+	env, err := storeprotocol.DecodeSealed(raw)
 	if err != nil {
 		return "", err
 	}
@@ -496,13 +497,13 @@ func openSealedTask(ctx context.Context, client *http.Client, httpsOrigin string
 }
 
 type jobsExecPins struct {
-	s    *centerstore.JSON
+	s    *storeimpl.JSON
 	pins map[string][32]byte
 }
 
 func (r jobsExecPins) Binding(ctx context.Context, n centeridentity.Node) (centeridentity.Binding, error) {
 	row, err := r.s.LookupExecutor(ctx, n.ID)
-	return centeridentity.Binding{Node: n, PublicKeyHash: r.pins[n.ID], Enabled: row.State == centerstore.Active}, err
+	return centeridentity.Binding{Node: n, PublicKeyHash: r.pins[n.ID], Enabled: row.State == storeprotocol.Active}, err
 }
 
 func testNodeCert(t *testing.T, role, id string) (tls.Certificate, *x509.Certificate) {
@@ -532,22 +533,22 @@ func testNodeCert(t *testing.T, role, id string) (tls.Certificate, *x509.Certifi
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, c
 }
 
-func seedJobOrigin(ctx context.Context, t *testing.T, s *centerstore.JSON, owner centerpolicy.Subject) {
+func seedJobOrigin(ctx context.Context, t *testing.T, s *storeimpl.JSON, owner centerpolicy.Subject) {
 	t.Helper()
-	if _, err := s.CreateWorkspace(ctx, owner, "ws1"); err != nil && !errors.Is(err, centerstore.ErrConflict) {
+	if _, err := s.CreateWorkspace(ctx, owner, "ws1"); err != nil && !errors.Is(err, storeprotocol.ErrConflict) {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateAgent(ctx, owner, "ws1", "agent", "agent"); err != nil && !errors.Is(err, centerstore.ErrConflict) {
+	if _, err := s.CreateAgent(ctx, owner, "ws1", "agent", "agent"); err != nil && !errors.Is(err, storeprotocol.ErrConflict) {
 		t.Fatal(err)
 	}
-	if _, err := s.AppendMessage(ctx, owner, centerstore.ChatMessage{ID: "event-1", WorkspaceID: "ws1", AgentID: "agent", Kind: centerstore.ChatUser, Text: "fixture"}); err != nil {
+	if _, err := s.AppendMessage(ctx, owner, storeprotocol.ChatMessage{ID: "event-1", WorkspaceID: "ws1", AgentID: "agent", Kind: storeprotocol.ChatUser, Text: "fixture"}); err != nil {
 		t.Fatal(err)
 	}
-	batch, err := s.NextInbox(ctx, centerstore.InboxRequest{WorkerID: "worker-a"})
+	batch, err := s.NextInbox(ctx, storeprotocol.InboxRequest{WorkerID: "worker-a"})
 	if err != nil || len(batch) != 1 {
 		t.Fatalf("seed origin delivery: %+v %v", batch, err)
 	}
-	if _, err := s.AcknowledgeInbox(ctx, centerstore.InboxReceipt{WorkspaceID: "ws1", WorkerID: "worker-a", Through: batch[0].WorkspaceSeq}); err != nil {
+	if _, err := s.AcknowledgeInbox(ctx, storeprotocol.InboxReceipt{WorkspaceID: "ws1", WorkerID: "worker-a", Through: batch[0].WorkspaceSeq}); err != nil {
 		t.Fatal(err)
 	}
 }

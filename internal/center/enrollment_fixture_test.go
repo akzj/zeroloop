@@ -10,12 +10,12 @@ import (
 	"testing"
 
 	"github.com/akzj/zeroloop/internal/centerenroll"
-	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/serviceunix"
+	storeimpl "github.com/akzj/zeroloop/internal/store"
 )
 
-func fixtureEnrollment(t *testing.T, ctx context.Context, dir string, cfg *config, caPath, caKeyPath string, store *centerstore.JSON) {
+func fixtureEnrollment(t *testing.T, ctx context.Context, dir string, cfg *config, caPath, caKeyPath string, store *storeimpl.JSON) {
 	t.Helper()
 	ca, roots, err := centerenroll.LoadLocalCA(caPath, caKeyPath, cfg.ExecutorDomain)
 	if err != nil {

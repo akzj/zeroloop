@@ -20,14 +20,15 @@ import (
 	"github.com/akzj/zeroloop/internal/center/centerschedule"
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
-	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centertask"
+	storeimpl "github.com/akzj/zeroloop/internal/store"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
 func TestCenterExecutorClientLaunchAndFinish(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 	defer cancel()
-	s, err := centerstore.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
+	s, err := storeimpl.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +43,7 @@ func TestCenterExecutorClientLaunchAndFinish(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := centerpolicy.Request{User: centerpolicy.Subject{Issuer: "https://issuer.fixture", ID: "user"}, WorkspaceID: "ws", AgentID: "agent", ExecutorID: "node-a", Operation: "uptime"}
-	if _, err := s.ReplacePolicy(ctx, 0, []centerstore.Grant{{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
+	if _, err := s.ReplacePolicy(ctx, 0, []storeprotocol.Grant{{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
 		t.Fatal(err)
 	}
 	scheduler := centerschedule.Scheduler{CenterID: "center-a", Store: s, Authority: s}
@@ -60,7 +61,7 @@ func TestCenterExecutorClientLaunchAndFinish(t *testing.T) {
 	signers := make(map[string]ed25519.PrivateKey)
 	trusted := make(map[string]ed25519.PublicKey)
 	for jobID, workerID := range workers {
-		if _, err := scheduler.Submit(ctx, centerstore.JobSpec{ID: jobID, ExecutorID: "node-a", ContentRef: "opaque", Authorization: req}); err != nil {
+		if _, err := scheduler.Submit(ctx, storeprotocol.JobSpec{ID: jobID, ExecutorID: "node-a", ContentRef: "opaque", Authorization: req}); err != nil {
 			t.Fatal(err)
 		}
 		pub, key, err := ed25519.GenerateKey(rand.Reader)
@@ -106,10 +107,10 @@ func TestCenterExecutorClientLaunchAndFinish(t *testing.T) {
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		job, err := s.Job(ctx, "job-2")
-		if err == nil && job.State == centerstore.Finished && job.Result.ExitCode == 0 {
+		if err == nil && job.State == storeprotocol.Finished && job.Result.ExitCode == 0 {
 			for id, code := range map[string]int{"job-0": 125, "job-1": 0} {
 				result, err := s.Job(ctx, id)
-				if err != nil || result.State != centerstore.Finished || result.Result.ExitCode != code {
+				if err != nil || result.State != storeprotocol.Finished || result.Result.ExitCode != code {
 					t.Fatalf("%s: %+v %v", id, result, err)
 				}
 			}

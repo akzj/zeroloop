@@ -10,14 +10,14 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
-	"github.com/akzj/zeroloop/internal/centerstore"
-	"github.com/akzj/zeroloop/internal/centerstoreunix"
+	"github.com/akzj/zeroloop/internal/storeclient"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
 var chatID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_:.\-]{0,127}$`)
 var chatName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
-func mountChatAPI(m *http.ServeMux, web *centeroidc.Web, st *centerstoreunix.Client) {
+func mountChatAPI(m *http.ServeMux, web *centeroidc.Web, st *storeclient.Client) {
 	m.HandleFunc("GET /v1/workspaces", chatListWorkspaces(web, st))
 	m.HandleFunc("POST /v1/workspaces", chatCreateWorkspace(web, st))
 	m.HandleFunc("GET /v1/workspaces/{id}/agents", chatListAgents(web, st))
@@ -49,16 +49,16 @@ func chatWriteJSON(out http.ResponseWriter, v any) {
 
 func chatWriteStoreErr(out http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, centerstore.ErrNotFound):
+	case errors.Is(err, storeprotocol.ErrNotFound):
 		http.Error(out, "not found", http.StatusNotFound)
-	case errors.Is(err, centerstore.ErrConflict), errors.Is(err, centerstore.ErrInvalid):
+	case errors.Is(err, storeprotocol.ErrConflict), errors.Is(err, storeprotocol.ErrInvalid):
 		http.Error(out, "request denied", http.StatusConflict)
 	default:
 		http.Error(out, "store unavailable", http.StatusServiceUnavailable)
 	}
 }
 
-func chatCreateWorkspace(web *centeroidc.Web, st *centerstoreunix.Client) http.HandlerFunc {
+func chatCreateWorkspace(web *centeroidc.Web, st *storeclient.Client) http.HandlerFunc {
 	return func(out http.ResponseWriter, r *http.Request) {
 		sub, ok := chatRequireUser(web, out, r)
 		if !ok {
@@ -82,7 +82,7 @@ func chatCreateWorkspace(web *centeroidc.Web, st *centerstoreunix.Client) http.H
 	}
 }
 
-func chatListWorkspaces(web *centeroidc.Web, st *centerstoreunix.Client) http.HandlerFunc {
+func chatListWorkspaces(web *centeroidc.Web, st *storeclient.Client) http.HandlerFunc {
 	return func(out http.ResponseWriter, r *http.Request) {
 		sub, ok := chatRequireUser(web, out, r)
 		if !ok {
@@ -94,13 +94,13 @@ func chatListWorkspaces(web *centeroidc.Web, st *centerstoreunix.Client) http.Ha
 			return
 		}
 		if list == nil {
-			list = []centerstore.Workspace{}
+			list = []storeprotocol.Workspace{}
 		}
 		chatWriteJSON(out, list)
 	}
 }
 
-func chatCreateAgent(web *centeroidc.Web, st *centerstoreunix.Client) http.HandlerFunc {
+func chatCreateAgent(web *centeroidc.Web, st *storeclient.Client) http.HandlerFunc {
 	return func(out http.ResponseWriter, r *http.Request) {
 		sub, ok := chatRequireUser(web, out, r)
 		if !ok {
@@ -126,7 +126,7 @@ func chatCreateAgent(web *centeroidc.Web, st *centerstoreunix.Client) http.Handl
 	}
 }
 
-func chatListAgents(web *centeroidc.Web, st *centerstoreunix.Client) http.HandlerFunc {
+func chatListAgents(web *centeroidc.Web, st *storeclient.Client) http.HandlerFunc {
 	return func(out http.ResponseWriter, r *http.Request) {
 		sub, ok := chatRequireUser(web, out, r)
 		if !ok {
@@ -143,13 +143,13 @@ func chatListAgents(web *centeroidc.Web, st *centerstoreunix.Client) http.Handle
 			return
 		}
 		if list == nil {
-			list = []centerstore.Agent{}
+			list = []storeprotocol.Agent{}
 		}
 		chatWriteJSON(out, list)
 	}
 }
 
-func chatListMessages(web *centeroidc.Web, st *centerstoreunix.Client) http.HandlerFunc {
+func chatListMessages(web *centeroidc.Web, st *storeclient.Client) http.HandlerFunc {
 	return func(out http.ResponseWriter, r *http.Request) {
 		sub, ok := chatRequireUser(web, out, r)
 		if !ok {
@@ -166,19 +166,19 @@ func chatListMessages(web *centeroidc.Web, st *centerstoreunix.Client) http.Hand
 			return
 		}
 		if list == nil {
-			list = []centerstore.ChatMessage{}
+			list = []storeprotocol.ChatMessage{}
 		}
 		chatWriteJSON(out, list)
 	}
 }
 
-func chatListToolCalls(web *centeroidc.Web, st *centerstoreunix.Client) http.HandlerFunc {
+func chatListToolCalls(web *centeroidc.Web, st *storeclient.Client) http.HandlerFunc {
 	return func(out http.ResponseWriter, r *http.Request) {
 		sub, ok := chatRequireUser(web, out, r)
 		if !ok {
 			return
 		}
-		ref := centerstore.ChatRef{WorkspaceID: r.PathValue("id"), AgentID: r.PathValue("aid")}
+		ref := storeprotocol.ChatRef{WorkspaceID: r.PathValue("id"), AgentID: r.PathValue("aid")}
 		calls, err := st.ListToolCalls(r.Context(), sub, ref)
 		if err != nil {
 			chatWriteStoreErr(out, err)
@@ -188,7 +188,7 @@ func chatListToolCalls(web *centeroidc.Web, st *centerstoreunix.Client) http.Han
 	}
 }
 
-func chatPostMessage(web *centeroidc.Web, st *centerstoreunix.Client) http.HandlerFunc {
+func chatPostMessage(web *centeroidc.Web, st *storeclient.Client) http.HandlerFunc {
 	return func(out http.ResponseWriter, r *http.Request) {
 		sub, ok := chatRequireUser(web, out, r)
 		if !ok {
@@ -205,10 +205,10 @@ func chatPostMessage(web *centeroidc.Web, st *centerstoreunix.Client) http.Handl
 			http.Error(out, "invalid message", http.StatusBadRequest)
 			return
 		}
-		user, err := st.AppendMessage(r.Context(), sub, centerstore.ChatMessage{
+		user, err := st.AppendMessage(r.Context(), sub, storeprotocol.ChatMessage{
 			ID: body.ID, WorkspaceID: wsID,
 			AgentID: aid,
-			Kind:    centerstore.ChatUser,
+			Kind:    storeprotocol.ChatUser,
 			Text:    body.Text,
 		})
 		if err != nil {

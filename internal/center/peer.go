@@ -10,23 +10,23 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/center/centerworker"
-	"github.com/akzj/zeroloop/internal/centerstore"
-	"github.com/akzj/zeroloop/internal/centerstoreunix"
+	"github.com/akzj/zeroloop/internal/storeclient"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
-func sendAgentMessage(ctx context.Context, st *centerstoreunix.Client, scope centerstore.JobScope, recipient, text, deliveryID string) (map[string]string, error) {
+func sendAgentMessage(ctx context.Context, st *storeclient.Client, scope storeprotocol.JobScope, recipient, text, deliveryID string) (map[string]string, error) {
 	if deliveryID == "" || len(deliveryID) > 512 || strings.TrimSpace(text) == "" || len(text) > 8<<10 ||
 		!chatID.MatchString(recipient) || (recipient != "user" && recipient == scope.AgentID) {
-		return nil, centerstore.ErrInvalid
+		return nil, storeprotocol.ErrInvalid
 	}
 	key := sha256.Sum256([]byte(scope.WorkspaceID + "\x00" + scope.AgentID + "\x00" + recipient + "\x00" + deliveryID))
-	msg := centerstore.ChatMessage{ID: hex.EncodeToString(key[:]), WorkspaceID: scope.WorkspaceID, AgentID: scope.AgentID, Kind: centerstore.ChatAssistant, Text: text}
+	msg := storeprotocol.ChatMessage{ID: hex.EncodeToString(key[:]), WorkspaceID: scope.WorkspaceID, AgentID: scope.AgentID, Kind: storeprotocol.ChatAssistant, Text: text}
 	status := "delivered"
 	if recipient != "user" {
 		if scope.PeerDepth >= 8 {
-			return nil, centerstore.ErrInvalid
+			return nil, storeprotocol.ErrInvalid
 		}
-		msg.AgentID, msg.Kind, msg.FromAgent, msg.PeerDepth = recipient, centerstore.ChatUser, scope.AgentID, scope.PeerDepth+1
+		msg.AgentID, msg.Kind, msg.FromAgent, msg.PeerDepth = recipient, storeprotocol.ChatUser, scope.AgentID, scope.PeerDepth+1
 		status = "queued"
 	}
 	saved, err := st.AppendMessage(ctx, scope.User, msg)
@@ -36,8 +36,8 @@ func sendAgentMessage(ctx context.Context, st *centerstoreunix.Client, scope cen
 	return map[string]string{"id": recipient, "message_id": saved.ID, "status": status}, nil
 }
 
-func relayChat(ctx context.Context, st *centerstoreunix.Client, hub *centerworker.Hub, worker string) {
-	request := centerstore.InboxRequest{WorkerID: worker}
+func relayChat(ctx context.Context, st *storeclient.Client, hub *centerworker.Hub, worker string) {
+	request := storeprotocol.InboxRequest{WorkerID: worker}
 	for ctx.Err() == nil {
 		batch, err := st.NextInbox(ctx, request)
 		if err == nil {
@@ -48,7 +48,7 @@ func relayChat(ctx context.Context, st *centerstoreunix.Client, hub *centerworke
 			if err == nil {
 				// A Worker can disconnect immediately after acknowledging a prefix.
 				ackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				_, err = st.AcknowledgeInbox(ackCtx, centerstore.InboxReceipt{
+				_, err = st.AcknowledgeInbox(ackCtx, storeprotocol.InboxReceipt{
 					WorkerID: worker, WorkspaceID: workspace, Through: through,
 				})
 				cancel()
@@ -57,7 +57,7 @@ func relayChat(ctx context.Context, st *centerstoreunix.Client, hub *centerworke
 		if err == nil {
 			continue
 		}
-		if !errors.Is(err, centerstore.ErrNotFound) && !errors.Is(err, centerworker.ErrNoWorker) && ctx.Err() == nil {
+		if !errors.Is(err, storeprotocol.ErrNotFound) && !errors.Is(err, centerworker.ErrNoWorker) && ctx.Err() == nil {
 			log.Print("chat delivery will be retried: ", err)
 		}
 		timer := time.NewTimer(300 * time.Millisecond)

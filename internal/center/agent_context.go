@@ -12,11 +12,11 @@ import (
 
 	"github.com/akzj/zeroloop/internal/center/centerworker"
 	"github.com/akzj/zeroloop/internal/centeroidc"
-	"github.com/akzj/zeroloop/internal/centerstoreunix"
+	"github.com/akzj/zeroloop/internal/storeclient"
 	"github.com/akzj/zeroloop/protocol"
 )
 
-func workspaceContextHandler(web *centeroidc.Web, store *centerstoreunix.Client, workers *centerworker.Hub) http.HandlerFunc {
+func workspaceContextHandler(web *centeroidc.Web, store *storeclient.Client, workers *centerworker.Hub) http.HandlerFunc {
 	return func(out http.ResponseWriter, r *http.Request) {
 		owner, ok := chatRequireUser(web, out, r)
 		if !ok {

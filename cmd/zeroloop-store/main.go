@@ -14,8 +14,8 @@ import (
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centeroidc/statewire"
 	"github.com/akzj/zeroloop/internal/centerservicetls"
-	"github.com/akzj/zeroloop/internal/centerstore"
-	"github.com/akzj/zeroloop/internal/centerstoreunix"
+	storeimpl "github.com/akzj/zeroloop/internal/store"
+	"github.com/akzj/zeroloop/internal/store/rpc"
 )
 
 func main() {
@@ -33,18 +33,18 @@ func main() {
 }
 
 func run(ctx context.Context, dir, remote string) error {
-	l, err := centerstoreunix.Listen(filepath.Join(dir, "store.sock"))
+	l, err := rpc.Listen(filepath.Join(dir, "store.sock"))
 	if err != nil {
 		return err
 	}
 	defer l.Close()
-	store, err := centerstore.OpenJSON(filepath.Join(dir, "store.json"))
+	store, err := storeimpl.OpenJSON(filepath.Join(dir, "store.json"))
 	if err != nil {
 		return err
 	}
 	local := http.NewServeMux()
 	local.Handle(statewire.Prefix, statewire.Routes(new(centeroidc.MemoryFlows), new(centeroidc.MemorySessions)))
-	local.Handle("/", centerstoreunix.Handler(store))
+	local.Handle("/", rpc.Handler(store))
 	if remote == "" {
 		return centerservicetls.Serve(ctx, l, local, "", nil, nil)
 	}
@@ -52,5 +52,5 @@ func run(ctx context.Context, dir, remote string) error {
 	if err != nil {
 		return err
 	}
-	return centerservicetls.Serve(ctx, l, local, cfg.Address, tlsConfig, centerstoreunix.ServiceHandler(local, store, cfg))
+	return centerservicetls.Serve(ctx, l, local, cfg.Address, tlsConfig, rpc.ServiceHandler(local, store, cfg))
 }

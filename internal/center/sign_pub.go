@@ -9,7 +9,7 @@ import (
 	"net/http"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
-	"github.com/akzj/zeroloop/internal/centerstore"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
 type workerSignPubStore interface {
@@ -39,7 +39,7 @@ func executorSignPubHandler(identity *centeridentity.Authenticator, st workerSig
 		}
 		pub, err := st.WorkerSignKey(r.Context(), id)
 		if err != nil {
-			if errors.Is(err, centerstore.ErrNotFound) || errors.Is(err, centerstore.ErrInvalid) {
+			if errors.Is(err, storeprotocol.ErrNotFound) || errors.Is(err, storeprotocol.ErrInvalid) {
 				http.NotFound(out, r)
 				return
 			}

@@ -27,11 +27,11 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centersecret"
-	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centertask"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/executor/centerexecutor"
 	"github.com/akzj/zeroloop/internal/executor/remoteexec"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
 func main() {
@@ -379,7 +379,7 @@ func openSealedTask(ctx context.Context, client *http.Client, httpsOrigin string
 	if res.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("sealed content %d", res.StatusCode)
 	}
-	env, err := centerstore.DecodeSealed(raw)
+	env, err := storeprotocol.DecodeSealed(raw)
 	if err != nil {
 		return "", err
 	}

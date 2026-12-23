@@ -6,7 +6,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 
-	"github.com/akzj/zeroloop/internal/centerstore"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
 // Drive does an initial pull, pulls on matching hints, and keeps polling
@@ -14,7 +14,7 @@ import (
 // and handles any returned Store error; never keep shipping on stale state.
 func (c *Connection) Drive(ctx context.Context, interval time.Duration, hints <-chan centerprotocol.DispatchHint) error {
 	if interval <= 0 {
-		return centerstore.ErrInvalid
+		return storeprotocol.ErrInvalid
 	}
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
@@ -48,7 +48,7 @@ func (c *Connection) Drive(ctx context.Context, interval time.Duration, hints <-
 // only Store changes state. A caller supervises retries after backend errors.
 func (s Scheduler) Sweep(ctx context.Context, interval time.Duration) error {
 	if interval <= 0 {
-		return centerstore.ErrInvalid
+		return storeprotocol.ErrInvalid
 	}
 	tick := time.NewTicker(interval)
 	defer tick.Stop()

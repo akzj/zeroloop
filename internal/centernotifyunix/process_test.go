@@ -16,9 +16,11 @@ import (
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 
 	"github.com/akzj/zeroloop/internal/center/centerschedule"
-	"github.com/akzj/zeroloop/internal/centerstore"
-	"github.com/akzj/zeroloop/internal/centerstoreunix"
 	"github.com/akzj/zeroloop/internal/serviceunix"
+	storeimpl "github.com/akzj/zeroloop/internal/store"
+	"github.com/akzj/zeroloop/internal/store/rpc"
+	"github.com/akzj/zeroloop/internal/storeclient"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
 func TestServiceChild(t *testing.T) {
@@ -31,11 +33,11 @@ func TestServiceChild(t *testing.T) {
 	case "notify":
 		h = Handler()
 	case "store":
-		s, err := centerstore.OpenJSON(filepath.Join(filepath.Dir(socket), "store.json"))
+		s, err := storeimpl.OpenJSON(filepath.Join(filepath.Dir(socket), "store.json"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		h = centerstoreunix.Handler(s)
+		h = rpc.Handler(s)
 	default:
 		t.Fatalf("unexpected test service %q", mode)
 	}
@@ -83,7 +85,7 @@ func TestDriveRecoversWithoutSeparateNotifyProcess(t *testing.T) {
 			t.Fatal("fixture did not observe a real hint", ctx.Err())
 		}
 	}
-	a, b := centerstoreunix.NewClient(storeSock), centerstoreunix.NewClient(storeSock)
+	a, b := storeclient.NewClient(storeSock), storeclient.NewClient(storeSock)
 	defer a.CloseIdleConnections()
 	defer b.CloseIdleConnections()
 	if _, err := a.RegisterExecutor(ctx, "admin", "node", "node"); err != nil {
@@ -107,7 +109,7 @@ func TestDriveRecoversWithoutSeparateNotifyProcess(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("initial Store read did not complete", ctx.Err())
 	}
-	if _, err := issuer.Submit(ctx, centerstore.JobSpec{ID: "job", ExecutorID: "node", ContentRef: "opaque"}); err != nil {
+	if _, err := issuer.Submit(ctx, storeprotocol.JobSpec{ID: "job", ExecutorID: "node", ContentRef: "opaque"}); err != nil {
 		t.Fatal(err)
 	}
 	var offer centerschedule.Offer
@@ -158,12 +160,12 @@ func startChild(t *testing.T, ctx context.Context, mode, socket string) func() {
 }
 
 type observeRead struct {
-	centerstore.Dispatch
+	storeprotocol.Dispatch
 	seen chan struct{}
 	once sync.Once
 }
 
-func (s *observeRead) PendingFor(ctx context.Context, connection centerstore.Session, limit int) ([]centerstore.Job, error) {
+func (s *observeRead) PendingFor(ctx context.Context, connection storeprotocol.Session, limit int) ([]storeprotocol.Job, error) {
 	jobs, err := s.Dispatch.PendingFor(ctx, connection, limit)
 	s.once.Do(func() { close(s.seen) })
 	return jobs, err

@@ -19,14 +19,15 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerenroll"
-	"github.com/akzj/zeroloop/internal/centerstore"
+	storeimpl "github.com/akzj/zeroloop/internal/store"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
 func TestWorkerRedeemWritesCreds(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	dir := t.TempDir()
-	store, err := centerstore.OpenJSON(filepath.Join(dir, "store.json"))
+	store, err := storeimpl.OpenJSON(filepath.Join(dir, "store.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +91,7 @@ func TestWorkerRedeemWritesCreds(t *testing.T) {
 		}
 	}
 	worker, err := store.LookupWorker(ctx, "worker-redeem")
-	if err != nil || worker.State != centerstore.WorkerActive {
+	if err != nil || worker.State != storeprotocol.WorkerActive {
 		t.Fatalf("worker: %+v %v", worker, err)
 	}
 	code = runRedeem(ctx, []string{

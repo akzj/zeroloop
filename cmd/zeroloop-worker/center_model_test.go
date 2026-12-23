@@ -23,7 +23,8 @@ import (
 
 	"github.com/akzj/zeroloop/internal/center/centerworker"
 	"github.com/akzj/zeroloop/internal/centeridentity"
-	"github.com/akzj/zeroloop/internal/centerstore"
+	storeimpl "github.com/akzj/zeroloop/internal/store"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/internal/workeragent"
 	workerclient "github.com/akzj/zeroloop/internal/workeragent/centerworker"
 )
@@ -72,7 +73,7 @@ func TestWorkerAcceptsOtherAgentsWhileModelIsBusy(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	store, err := centerstore.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
+	store, err := storeimpl.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,23 +123,23 @@ func TestWorkerAcceptsOtherAgentsWhileModelIsBusy(t *testing.T) {
 		}
 	}
 	var workspaceSeq uint64
-	post := func(msg centerstore.ChatMessage) {
+	post := func(msg storeprotocol.ChatMessage) {
 		postCtx, stop := context.WithTimeout(ctx, time.Second)
 		defer stop()
 		workspaceSeq++
-		event := centerstore.ChatDelivery(msg)
+		event := storeprotocol.ChatDelivery(msg)
 		event.WorkspaceSeq, event.AgentSeq = workspaceSeq, 1
-		if ack, err := hub.Deliver(postCtx, "worker-a", []centerstore.InboxDelivery{event}); err != nil || ack != workspaceSeq {
+		if ack, err := hub.Deliver(postCtx, "worker-a", []storeprotocol.InboxDelivery{event}); err != nil || ack != workspaceSeq {
 			t.Fatalf("delivery ACK %d: %v", ack, err)
 		}
 	}
-	post(centerstore.ChatMessage{ID: "event-a", WorkspaceID: "ws1", AgentID: "slow", Kind: centerstore.ChatUser, Text: "slow input"})
+	post(storeprotocol.ChatMessage{ID: "event-a", WorkspaceID: "ws1", AgentID: "slow", Kind: storeprotocol.ChatUser, Text: "slow input"})
 	select {
 	case <-slow:
 	case <-ctx.Done():
 		t.Fatal("slow Agent did not start")
 	}
-	post(centerstore.ChatMessage{ID: "event-b", WorkspaceID: "ws1", AgentID: "fast", Kind: centerstore.ChatUser, Text: "fast input", FromAgent: "peer"})
+	post(storeprotocol.ChatMessage{ID: "event-b", WorkspaceID: "ws1", AgentID: "fast", Kind: storeprotocol.ChatUser, Text: "fast input", FromAgent: "peer"})
 
 	select {
 	case <-fast:

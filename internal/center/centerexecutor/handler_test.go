@@ -22,24 +22,25 @@ import (
 
 	"github.com/akzj/zeroloop/internal/center/centerschedule"
 	"github.com/akzj/zeroloop/internal/centeridentity"
-	"github.com/akzj/zeroloop/internal/centerstore"
+	storeimpl "github.com/akzj/zeroloop/internal/store"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/coder/websocket"
 )
 
 type fixtureRegistry struct {
-	s    *centerstore.JSON
+	s    *storeimpl.JSON
 	pins map[string][32]byte
 }
 
 func (r fixtureRegistry) Binding(ctx context.Context, n centeridentity.Node) (centeridentity.Binding, error) {
 	row, err := r.s.LookupExecutor(ctx, n.ID)
-	return centeridentity.Binding{Node: n, PublicKeyHash: r.pins[n.ID], Enabled: row.State == centerstore.Active}, err
+	return centeridentity.Binding{Node: n, PublicKeyHash: r.pins[n.ID], Enabled: row.State == storeprotocol.Active}, err
 }
 
 func TestExecutorWSSAdmitsOnlyRepliesAndDisconnectsAfterRevocation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	s, err := centerstore.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
+	s, err := storeimpl.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +101,7 @@ func TestExecutorWSSAdmitsOnlyRepliesAndDisconnectsAfterRevocation(t *testing.T)
 		return f
 	}
 	aConn := connect(certA)
-	if _, err := scheduler.Submit(ctx, centerstore.JobSpec{ID: "job-a", ExecutorID: "node-a", ContentRef: "opaque-a"}); err != nil {
+	if _, err := scheduler.Submit(ctx, storeprotocol.JobSpec{ID: "job-a", ExecutorID: "node-a", ContentRef: "opaque-a"}); err != nil {
 		t.Fatal(err)
 	}
 	offer := read(aConn)
@@ -108,11 +109,11 @@ func TestExecutorWSSAdmitsOnlyRepliesAndDisconnectsAfterRevocation(t *testing.T)
 		t.Fatalf("offer: %+v", offer)
 	}
 	write(aConn, `{"type":"accept","job_id":"job-a","dispatch_id":"`+offer.DispatchID+`"}`)
-	if ack := read(aConn); ack.Type != "accept_ack" || ack.State != centerstore.Accepted {
+	if ack := read(aConn); ack.Type != "accept_ack" || ack.State != storeprotocol.Accepted {
 		t.Fatalf("accept: %+v", ack)
 	}
 	write(aConn, `{"type":"result","job_id":"job-a","dispatch_id":"`+offer.DispatchID+`","result":{"exit_code":7}}`)
-	if ack := read(aConn); ack.Type != "result_ack" || ack.State != centerstore.Finished {
+	if ack := read(aConn); ack.Type != "result_ack" || ack.State != storeprotocol.Finished {
 		t.Fatalf("result: %+v", ack)
 	}
 	bConn := connect(certB)
@@ -120,7 +121,7 @@ func TestExecutorWSSAdmitsOnlyRepliesAndDisconnectsAfterRevocation(t *testing.T)
 	if _, _, err := bConn.Read(ctx); err == nil || ctx.Err() != nil {
 		t.Fatalf("unexpected reply from prohibited type: %v", err)
 	}
-	if job, err := s.Job(ctx, "job-a"); err != nil || job.State != centerstore.Finished || job.Result.ExitCode != 7 {
+	if job, err := s.Job(ctx, "job-a"); err != nil || job.State != storeprotocol.Finished || job.Result.ExitCode != 7 {
 		t.Fatalf("other node changed job: %+v %v", job, err)
 	}
 	if _, err := s.RevokeExecutor(ctx, "operator", "node-a"); err != nil {

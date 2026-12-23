@@ -11,7 +11,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
-	"github.com/akzj/zeroloop/internal/centerstore"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/protocol"
 	"github.com/coder/websocket"
 )
@@ -181,7 +181,7 @@ func (h *Hub) Connected(worker string) bool {
 // Deliver waits only for the Worker to confirm a durable prefix of the batch.
 func (h *Hub) Deliver(ctx context.Context, worker string, batch []centerprotocol.InboxDelivery) (uint64, error) {
 	if !centerprotocol.ValidInboxBatch(batch) {
-		return 0, centerstore.ErrInvalid
+		return 0, storeprotocol.ErrInvalid
 	}
 	h.mu.Lock()
 	s := h.sessions[worker]

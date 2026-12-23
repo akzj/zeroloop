@@ -17,7 +17,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
-	"github.com/akzj/zeroloop/internal/centerstore"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
@@ -26,7 +26,7 @@ type testWorkspaces map[string]centerprotocol.WorkspaceAccess
 func (w testWorkspaces) WorkspaceAccess(_ context.Context, id string) (centerprotocol.WorkspaceAccess, error) {
 	scope, ok := w[id]
 	if !ok {
-		return scope, centerstore.ErrNotFound
+		return scope, storeprotocol.ErrNotFound
 	}
 	return scope, nil
 }
@@ -39,7 +39,7 @@ type memoryStore struct {
 func (m memoryStore) Job(_ context.Context, id string) (centerprotocol.Job, error) {
 	job, ok := m.jobs[id]
 	if !ok {
-		return job, centerstore.ErrNotFound
+		return job, storeprotocol.ErrNotFound
 	}
 	return job, nil
 }
@@ -47,7 +47,7 @@ func (m memoryStore) Job(_ context.Context, id string) (centerprotocol.Job, erro
 func (m memoryStore) GetSealed(_ context.Context, id string) (centersecret.Envelope, error) {
 	env, ok := m.sealed[id]
 	if !ok {
-		return env, centerstore.ErrNotFound
+		return env, storeprotocol.ErrNotFound
 	}
 	return env, nil
 }
@@ -232,7 +232,7 @@ func TestRevokedWorkerCannotReadOrRegisterJobs(t *testing.T) {
 	workerEnabled, executorEnabled, offline := true, true, false
 	s.Registry = nodeRegistry(func(_ context.Context, n centeridentity.Node) (centeridentity.Binding, error) {
 		if offline {
-			return centeridentity.Binding{}, centerstore.ErrUnavailable
+			return centeridentity.Binding{}, storeprotocol.ErrUnavailable
 		}
 		return centeridentity.Binding{Node: n, Enabled: n.Role == centeridentity.Worker && workerEnabled || n.Role == centeridentity.Executor && executorEnabled}, nil
 	})

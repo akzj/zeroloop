@@ -75,6 +75,8 @@ Store 和 Notify 默认只开 Unix socket。显式提供 `-network-config` 才�
 
 同机部署使用私有 Unix socket。跨主机部署使用显式配置的私网 HTTPS 双向 TLS。两种传输共享版本化的业务请求和响应。服务用自己的证书标识调用者，接收端用接口权限表约束该身份。Worker、Executor 的节点凭据和浏览器的 OIDC 会话各自独立。节点运行入口可通过现有 TCP 层转发给 Center，TLS 会话由 Center 终止。
 
+Store 的状态转换和 JSON 持久化位于 `internal/store`，RPC 服务端位于 `internal/store/rpc`。Center 和 Key Service 导入 `internal/storeclient` 与 `internal/storeprotocol`。Enrollment 的离线导入命令通过专用读取入口解析旧版 Store 快照。
+
 | 接收服务 | 网络调用者 | 授权接口 | 所有的状态 |
 | --- | --- | --- | --- |
 | Enrollment | `center` | 读取节点绑定、路由快照和 HPKE 公开绑定，以及转发节点的签名请求 | 节点注册、撤销、签发和公开绑定材料 |

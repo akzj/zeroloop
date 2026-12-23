@@ -20,8 +20,8 @@ import (
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
-	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/jsonfile"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
 var (
@@ -176,7 +176,7 @@ func (s *Service) job(id string) Job {
 func (s *Service) accessJob(ctx context.Context, id string) (Job, error) {
 	if len(s.EdgeKeys) != 0 && taskID.MatchString(id) {
 		stored, err := s.store.Job(ctx, id)
-		if err != nil && !errors.Is(err, centerstore.ErrNotFound) {
+		if err != nil && !errors.Is(err, storeprotocol.ErrNotFound) {
 			return Job{}, ErrUnavailable
 		}
 		spec := stored.Spec
@@ -199,7 +199,7 @@ func (s *Service) allowWorkspace(ctx context.Context, id, worker string, user ce
 		return ErrUnavailable
 	}
 	scope, err := s.workspaces.WorkspaceAccess(ctx, id)
-	if errors.Is(err, centerstore.ErrNotFound) {
+	if errors.Is(err, storeprotocol.ErrNotFound) {
 		return ErrDenied
 	}
 	if err != nil {
@@ -256,7 +256,7 @@ func edgeScope(job Job, kind objectKind, ref string) centersecret.Scope {
 
 func (s *Service) sealed(ctx context.Context, id string) (centersecret.Envelope, error) {
 	env, err := s.store.GetSealed(ctx, id+"-logs")
-	if errors.Is(err, centerstore.ErrNotFound) || err == nil && !readableEnvelope(env) {
+	if errors.Is(err, storeprotocol.ErrNotFound) || err == nil && !readableEnvelope(env) {
 		return centersecret.Envelope{}, ErrMissing
 	}
 	if err != nil {
@@ -325,7 +325,7 @@ func (s *Service) ReadInput(ctx context.Context, user centerpolicy.Subject, scop
 		return nil, err
 	}
 	stored, err := s.store.Job(ctx, job.ID)
-	if errors.Is(err, centerstore.ErrNotFound) {
+	if errors.Is(err, storeprotocol.ErrNotFound) {
 		return nil, ErrMissing
 	}
 	if err != nil {
@@ -339,7 +339,7 @@ func (s *Service) ReadInput(ctx context.Context, user centerpolicy.Subject, scop
 		return nil, ErrDenied
 	}
 	env, err := s.store.GetSealed(ctx, ref)
-	if errors.Is(err, centerstore.ErrNotFound) || (err == nil && !readableEnvelope(env)) {
+	if errors.Is(err, storeprotocol.ErrNotFound) || (err == nil && !readableEnvelope(env)) {
 		return nil, ErrMissing
 	}
 	if err != nil {

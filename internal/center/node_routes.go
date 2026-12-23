@@ -6,10 +6,10 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
-	"github.com/akzj/zeroloop/internal/centerstoreunix"
+	"github.com/akzj/zeroloop/internal/storeclient"
 )
 
-func reconcileNodeRoutes(ctx context.Context, source centeridentity.NodeRouteSource, store *centerstoreunix.Client) {
+func reconcileNodeRoutes(ctx context.Context, source centeridentity.NodeRouteSource, store *storeclient.Client) {
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
 	for ctx.Err() == nil {
@@ -24,7 +24,7 @@ func reconcileNodeRoutes(ctx context.Context, source centeridentity.NodeRouteSou
 	}
 }
 
-func syncNodeRoutes(ctx context.Context, source centeridentity.NodeRouteSource, store *centerstoreunix.Client) error {
+func syncNodeRoutes(ctx context.Context, source centeridentity.NodeRouteSource, store *storeclient.Client) error {
 	snapshot, err := source.NodeRoutes(ctx)
 	if err != nil {
 		return err

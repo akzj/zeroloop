@@ -16,7 +16,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/center/centerschedule"
 	"github.com/akzj/zeroloop/internal/centeridentity"
-	"github.com/akzj/zeroloop/internal/centerstore"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/coder/websocket"
 )
 
@@ -127,7 +127,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				done <- err
 				return
 			}
-			var stored centerstore.Job
+			var stored storeprotocol.Job
 			var revision uint64
 			switch frame.Type {
 			case "accept":
@@ -135,7 +135,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			case "launch":
 				revision, err = c.AuthorizeLaunch(ctx, frame.JobID, frame.DispatchID)
 			case "result":
-				stored, err = c.Finish(ctx, frame.JobID, frame.DispatchID, centerstore.Result{ExitCode: *frame.Result.ExitCode, LogsRef: frame.Result.LogsRef})
+				stored, err = c.Finish(ctx, frame.JobID, frame.DispatchID, storeprotocol.Result{ExitCode: *frame.Result.ExitCode, LogsRef: frame.Result.LogsRef})
 			default:
 				err = errors.New("unsupported executor reply")
 			}
@@ -214,9 +214,9 @@ func recoverResults(ctx context.Context, ws *websocket.Conn, c *centerschedule.C
 		if err != nil || frame.Type != "result" {
 			return errors.New("invalid result recovery message")
 		}
-		stored, err := c.Finish(ctx, frame.JobID, frame.DispatchID, centerstore.Result{ExitCode: *frame.Result.ExitCode, LogsRef: frame.Result.LogsRef})
+		stored, err := c.Finish(ctx, frame.JobID, frame.DispatchID, storeprotocol.Result{ExitCode: *frame.Result.ExitCode, LogsRef: frame.Result.LogsRef})
 		ack := centerprotocol.ExecutorFrame{Type: "result_ack", JobID: frame.JobID, DispatchID: frame.DispatchID, State: stored.State}
-		if errors.Is(err, centerstore.ErrConflict) || errors.Is(err, centerstore.ErrNotFound) {
+		if errors.Is(err, storeprotocol.ErrConflict) || errors.Is(err, storeprotocol.ErrNotFound) {
 			ack.Type = "result_conflict"
 		} else if err != nil {
 			return err

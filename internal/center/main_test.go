@@ -29,9 +29,10 @@ import (
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centeroidc/statewire"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
-	"github.com/akzj/zeroloop/internal/centerstore"
-	"github.com/akzj/zeroloop/internal/centerstoreunix"
 	"github.com/akzj/zeroloop/internal/edgeauth"
+	storeimpl "github.com/akzj/zeroloop/internal/store"
+	"github.com/akzj/zeroloop/internal/store/rpc"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/coder/websocket"
 )
 
@@ -47,17 +48,17 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	}
 	defer os.RemoveAll(dir)
 	path := filepath.Join(dir, "store.sock")
-	store, err := centerstore.OpenJSON(filepath.Join(dir, "store.json"))
+	store, err := storeimpl.OpenJSON(filepath.Join(dir, "store.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := centerstoreunix.Listen(path)
+	l, err := rpc.Listen(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
 	mux.Handle(statewire.Prefix, statewire.Routes(new(centeroidc.MemoryFlows), new(centeroidc.MemorySessions)))
-	mux.Handle("/", centerstoreunix.Handler(store))
+	mux.Handle("/", rpc.Handler(store))
 	backend := &http.Server{Handler: mux, ReadHeaderTimeout: time.Second}
 	go backend.Serve(l)
 	defer backend.Close()
@@ -226,7 +227,7 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	}
 
 	// Enrollment redemption is reachable only on the enrollment listener.
-	creds, err := centerenroll.Service{Store: store}.Create(ctx, "operator", centerstore.InvitationSpec{ExecutorID: "node-a", Name: "node-a", ExpiresAt: now.Add(time.Minute)})
+	creds, err := centerenroll.Service{Store: store}.Create(ctx, "operator", storeprotocol.InvitationSpec{ExecutorID: "node-a", Name: "node-a", ExpiresAt: now.Add(time.Minute)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +279,7 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	_ = nodePub
 
 	request := centerpolicy.Request{User: centerpolicy.Subject{Issuer: idp.URL, ID: "test-user"}, WorkspaceID: "test", AgentID: "diagnose", ExecutorID: "node-a", Operation: "diagnose"}
-	if _, err := store.ReplacePolicy(ctx, 0, []centerstore.Grant{{Request: request, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
+	if _, err := store.ReplacePolicy(ctx, 0, []storeprotocol.Grant{{Request: request, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
 		t.Fatal(err)
 	}
 	nodeTr := tr.Clone()
@@ -316,7 +317,7 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.CloseNow()
-	if _, err := store.Submit(ctx, centerstore.JobSpec{ID: "job", ExecutorID: "node-a", ContentRef: "opaque", Authorization: request}); err != nil {
+	if _, err := store.Submit(ctx, storeprotocol.JobSpec{ID: "job", ExecutorID: "node-a", ContentRef: "opaque", Authorization: request}); err != nil {
 		t.Fatal(err)
 	}
 	_, payload, err := conn.Read(ctx)
@@ -362,7 +363,7 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"ready"}`)); err != nil {
 		t.Fatal(err)
 	}
-	if completed, err := store.Job(ctx, offer.JobID); err != nil || completed.State != centerstore.Finished {
+	if completed, err := store.Job(ctx, offer.JobID); err != nil || completed.State != storeprotocol.Finished {
 		t.Fatalf("recovered job was not finished: %+v %v", completed, err)
 	}
 	if _, err := store.RevokeExecutor(ctx, "operator", "node-a"); err != nil {

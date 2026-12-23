@@ -30,8 +30,9 @@ import (
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centeroidc/statewire"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
-	"github.com/akzj/zeroloop/internal/centerstore"
-	"github.com/akzj/zeroloop/internal/centerstoreunix"
+	storeimpl "github.com/akzj/zeroloop/internal/store"
+	"github.com/akzj/zeroloop/internal/store/rpc"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/internal/workeragent/centerworker"
 	"github.com/akzj/zeroloop/protocol"
 )
@@ -48,18 +49,18 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	}
 	defer os.RemoveAll(dir)
 	path := filepath.Join(dir, "store.sock")
-	store, err := centerstore.OpenJSON(filepath.Join(dir, "store.json"))
+	store, err := storeimpl.OpenJSON(filepath.Join(dir, "store.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := centerstoreunix.Listen(path)
+	l, err := rpc.Listen(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mux := http.NewServeMux()
 	sessions := new(centeroidc.MemorySessions)
 	mux.Handle(statewire.Prefix, statewire.Routes(new(centeroidc.MemoryFlows), sessions))
-	mux.Handle("/", centerstoreunix.Handler(store))
+	mux.Handle("/", rpc.Handler(store))
 	backend := &http.Server{Handler: mux, ReadHeaderTimeout: time.Second}
 	go backend.Serve(l)
 	defer backend.Close()
@@ -215,7 +216,7 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	defer workerHTTP.CloseIdleConnections()
 	workerDone := make(chan error, 1)
 	startWorker := make(chan struct{})
-	inbox := make(chan centerstore.InboxDelivery, 1)
+	inbox := make(chan storeprotocol.InboxDelivery, 1)
 	go func() {
 		select {
 		case <-startWorker:
@@ -224,7 +225,7 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 			return
 		}
 		workerDone <- (&centerworker.Client{
-			HTTP: workerHTTP, BaseURL: "https://" + cfg.Worker.Address, Post: func(_ context.Context, msg centerstore.InboxDelivery) error { inbox <- msg; return nil },
+			HTTP: workerHTTP, BaseURL: "https://" + cfg.Worker.Address, Post: func(_ context.Context, msg storeprotocol.InboxDelivery) error { inbox <- msg; return nil },
 			InspectContext: func(_ context.Context, ws protocol.WorkspaceID, ids []protocol.AgentID) []protocol.AgentContext {
 				if ws != "ws1" || len(ids) != 1 || ids[0] != "agent" {
 					t.Errorf("context request: %q, %v", ws, ids)
@@ -286,7 +287,7 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 
 	chatURL := cfg.WebOrigin + "/v1/workspaces/ws1/agents/agent/messages"
 	raw := doJSON(ownerClient, http.MethodPost, chatURL, `{"id":"event-1","text":"hello"}`, http.StatusAccepted)
-	var queued centerstore.ChatMessage
+	var queued storeprotocol.ChatMessage
 	if json.Unmarshal(raw, &queued) != nil || queued.ID != "event-1" || queued.Delivery != "pending" || queued.WorkspaceSeq != 1 || queued.AgentSeq != 1 {
 		t.Fatalf("receipt: %s", raw)
 	}
@@ -315,9 +316,9 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		t.Fatalf("send_to status: %d", res.StatusCode)
 	}
 	raw = doJSON(ownerClient, http.MethodGet, chatURL, "", http.StatusOK)
-	var msgs []centerstore.ChatMessage
-	if json.Unmarshal(raw, &msgs) != nil || len(msgs) != 2 || msgs[0].Kind != centerstore.ChatUser ||
-		msgs[1].Kind != centerstore.ChatAssistant || msgs[1].Text != "worker: hello" {
+	var msgs []storeprotocol.ChatMessage
+	if json.Unmarshal(raw, &msgs) != nil || len(msgs) != 2 || msgs[0].Kind != storeprotocol.ChatUser ||
+		msgs[1].Kind != storeprotocol.ChatAssistant || msgs[1].Text != "worker: hello" {
 		t.Fatalf("transcript: %s", raw)
 	}
 	doJSON(otherClient, http.MethodGet, cfg.WebOrigin+"/v1/workspaces/ws1/agents/agent/messages", "", http.StatusNotFound)
@@ -353,9 +354,9 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 			t.Fatalf("record tool call: got %d want %d", resp.StatusCode, attempt.status)
 		}
 	}
-	var calls []centerstore.ToolCall
+	var calls []storeprotocol.ToolCall
 	raw = doJSON(ownerClient, http.MethodGet, historyURL, "", http.StatusOK)
-	if json.Unmarshal(raw, &calls) != nil || len(calls) != 1 || calls[0].State != centerstore.ToolCompleted ||
+	if json.Unmarshal(raw, &calls) != nil || len(calls) != 1 || calls[0].State != storeprotocol.ToolCompleted ||
 		calls[0].Recipient != "user" || calls[0].FinishedAt.IsZero() {
 		t.Fatalf("tool call history: %s", raw)
 	}

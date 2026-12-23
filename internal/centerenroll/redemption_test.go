@@ -21,19 +21,20 @@ import (
 
 	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
 
-	"github.com/akzj/zeroloop/internal/centerstore"
+	storeimpl "github.com/akzj/zeroloop/internal/store"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
 func TestRedemptionOverHTTPS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 	defer cancel()
-	st, err := centerstore.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
+	st, err := storeimpl.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now()
 	service := Service{Store: st}
-	creds, err := service.Create(ctx, "operator", centerstore.InvitationSpec{ExecutorID: "node-a", Name: "fixture", ExpiresAt: now.Add(time.Minute)})
+	creds, err := service.Create(ctx, "operator", storeprotocol.InvitationSpec{ExecutorID: "node-a", Name: "fixture", ExpiresAt: now.Add(time.Minute)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +54,7 @@ func TestRedemptionOverHTTPS(t *testing.T) {
 	roots := x509.NewCertPool()
 	roots.AddCert(ca)
 	var calls atomic.Int64
-	signer := signFunc(func(_ context.Context, n centerstore.Executor, pub ed25519.PublicKey) ([]byte, error) {
+	signer := signFunc(func(_ context.Context, n storeprotocol.Executor, pub ed25519.PublicKey) ([]byte, error) {
 		if calls.Add(1) == 1 {
 			return nil, errors.New("private signer detail")
 		}

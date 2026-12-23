@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerservicetls"
 	"github.com/akzj/zeroloop/internal/jsonfile"
+	"github.com/gin-gonic/gin"
 	jose "github.com/go-jose/go-jose/v4"
 )
 
@@ -164,63 +166,81 @@ func (a *Authority) check(ctx context.Context, request Request, operation string
 }
 
 func (a *Authority) Routes() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET "+StatusPath+"{subject}/{purpose}", func(w http.ResponseWriter, r *http.Request) {
-		signed, err := a.status(r.Context(), r.PathValue("subject"), r.PathValue("purpose"))
-		respond(w, signed, err)
+	router := gin.New()
+	router.RedirectTrailingSlash = false
+	router.HandleMethodNotAllowed = true
+	router.UseEscapedPath = true
+	router.UnescapePathValues = false
+	router.NoRoute(gin.WrapF(http.NotFound))
+	router.NoMethod(func(c *gin.Context) {
+		http.Error(c.Writer, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)
 	})
-	mux.HandleFunc("POST "+ChallengePath, func(w http.ResponseWriter, r *http.Request) {
-		var q struct{ Operation string }
-		if !decode(w, r, &q) {
-			return
-		}
-		challenge, err := a.challenge(q.Operation)
-		respond(w, challenge, err)
-	})
-	for path, operation := range map[string]string{BindPath: Bind, SubmitPath: Submit, CollectPath: Collect} {
-		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
-			var q Request
-			if !decode(w, r, &q) {
-				return
-			}
-			node, err := a.check(r.Context(), q, operation)
-			if err != nil {
-				respond(w, nil, err)
-				return
-			}
-			if operation == Bind {
-				var public []byte
-				err = json.Unmarshal(q.Payload, &public)
-				if err == nil {
-					err = a.Publish(node, ExecutorInput, public)
-				}
-				respond(w, struct{}{}, err)
-				return
-			}
-			if a.relay == nil {
-				respond(w, nil, errors.New("approval API unavailable"))
-				return
-			}
-			result, err := a.relay(r.Context(), node, q)
-			respond(w, result, err)
-		})
-	}
-	mux.HandleFunc("POST /internal/node-binding", func(w http.ResponseWriter, r *http.Request) {
-		var q centeridentity.Node
-		if !decode(w, r, &q) {
-			return
-		}
-		binding, err := a.registry.Binding(r.Context(), q)
-		respond(w, binding, err)
-	})
-	return mux
+
+	status := StatusPath + ":subject/:purpose"
+	router.GET(status, a.handleStatus)
+	router.HEAD(status, a.handleStatus)
+	router.POST(ChallengePath, a.handleChallenge)
+	router.POST(BindPath, a.handleSigned(Bind))
+	router.POST(SubmitPath, a.handleSigned(Submit))
+	router.POST(CollectPath, a.handleSigned(Collect))
+	return router
 }
 
-func decode(w http.ResponseWriter, r *http.Request, out any) bool {
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+func (a *Authority) handleStatus(c *gin.Context) {
+	subject, subjectErr := url.PathUnescape(c.Param("subject"))
+	purpose, purposeErr := url.PathUnescape(c.Param("purpose"))
+	if subjectErr != nil || purposeErr != nil {
+		respond(c.Writer, nil, ErrDenied)
+		return
+	}
+	signed, err := a.status(c.Request.Context(), subject, purpose)
+	respond(c.Writer, signed, err)
+}
+
+func (a *Authority) handleChallenge(c *gin.Context) {
+	var input struct{ Operation string }
+	if !decodeRequest(c, &input) {
+		return
+	}
+	challenge, err := a.challenge(input.Operation)
+	respond(c.Writer, challenge, err)
+}
+
+func (a *Authority) handleSigned(operation string) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var request Request
+		if !decodeRequest(c, &request) {
+			return
+		}
+		ctx := c.Request.Context()
+		node, err := a.check(ctx, request, operation)
+		if err != nil {
+			respond(c.Writer, nil, err)
+			return
+		}
+		if operation == Bind {
+			var public []byte
+			err := json.Unmarshal(request.Payload, &public)
+			if err == nil {
+				err = a.Publish(node, ExecutorInput, public)
+			}
+			respond(c.Writer, struct{}{}, err)
+			return
+		}
+		if a.relay == nil {
+			respond(c.Writer, nil, errors.New("approval API unavailable"))
+			return
+		}
+		result, err := a.relay(ctx, node, request)
+		respond(c.Writer, result, err)
+	}
+}
+
+func decodeRequest(c *gin.Context, out any) bool {
+	d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10))
 	d.DisallowUnknownFields()
 	if d.Decode(out) != nil || d.Decode(new(any)) != io.EOF {
-		http.Error(w, "invalid request", http.StatusBadRequest)
+		http.Error(c.Writer, "invalid request", http.StatusBadRequest)
 		return false
 	}
 	return true
@@ -250,12 +270,6 @@ func NewInternalClient(socket string) *InternalClient {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}}
 	return &InternalClient{Origin: "http://enrollment", HTTP: &http.Client{Transport: tr, Timeout: 12 * time.Second}}
-}
-
-func (c *InternalClient) Binding(ctx context.Context, n centeridentity.Node) (centeridentity.Binding, error) {
-	var b centeridentity.Binding
-	err := Call(ctx, c.HTTP, c.Origin+"/internal/node-binding", n, &b)
-	return b, err
 }
 
 func Connect(socket, network string) (*InternalClient, error) {

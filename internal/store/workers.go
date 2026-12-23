@@ -45,7 +45,7 @@ func (j *JSON) RevokeWorker(ctx context.Context, id string) (storeprotocol.Worke
 	if err := j.check(ctx); err != nil {
 		return storeprotocol.Worker{}, err
 	}
-	if j.state.RouteVersions[id] != 0 {
+	if j.state.AuthorityKeys[id] != ([32]byte{}) {
 		return storeprotocol.Worker{}, storeprotocol.ErrFenced
 	}
 	w, ok := j.state.Workers[id]

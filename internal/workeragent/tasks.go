@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
@@ -128,9 +129,10 @@ func newJobID() (string, error) {
 }
 
 type taskTools struct {
-	jobs    *JobClient
-	post    func(context.Context, engine.AgentRef, engine.Event) (engine.EventSeq, error)
-	control *toolClient
+	jobs          *JobClient
+	post          func(context.Context, engine.AgentRef, engine.Event) (engine.EventSeq, error)
+	control       *toolClient
+	listExecutors func(context.Context, storeprotocol.ChatOrigin) ([]storeprotocol.AvailableExecutor, error)
 }
 
 func (t taskTools) Handle(ctx context.Context, ref engine.AgentRef, d engine.Delivery) error {

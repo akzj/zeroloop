@@ -309,6 +309,10 @@ func (j *JSON) ResolveAgentScope(ctx context.Context, q storeprotocol.ChatOrigin
 	if err := j.check(ctx); err != nil {
 		return storeprotocol.JobScope{}, err
 	}
+	return j.resolveAgentScope(q)
+}
+
+func (j *JSON) resolveAgentScope(q storeprotocol.ChatOrigin) (storeprotocol.JobScope, error) {
 	ws, err := j.readWorkspace(q.WorkspaceID)
 	if err != nil {
 		return storeprotocol.JobScope{}, err

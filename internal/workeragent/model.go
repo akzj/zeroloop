@@ -12,6 +12,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/servicehttp"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/internal/workeragent/chatcompletions"
 	"github.com/akzj/zeroloop/internal/workeragent/openairesponses"
 	"github.com/akzj/zeroloop/modelcontext"
@@ -40,6 +41,7 @@ type Config struct {
 	StateDir                                    string
 	MaxActive                                   int
 	Jobs                                        *JobClient // optional Center job submitter for run_registered_task
+	ListExecutors                               func(context.Context, storeprotocol.ChatOrigin) ([]storeprotocol.AvailableExecutor, error)
 	ToolHTTP                                    *http.Client
 	ToolBaseURL                                 string
 	OnStateChange                               func(protocol.AgentStateChange)

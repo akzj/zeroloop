@@ -2,7 +2,6 @@ package centerenroll
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/subtle"
@@ -316,31 +315,23 @@ func (r *JSONRegistry) Binding(ctx context.Context, node centeridentity.Node) (c
 		Enabled: record.Route.State == centeridentity.RouteActive}, nil
 }
 
-// NodeRouteChanges returns each changed node's latest state in sequence order.
-func (r *JSONRegistry) NodeRouteChanges(ctx context.Context, after uint64) ([]centeridentity.RouteChange, error) {
+// CertificateBinding returns the verified issuance receipt to commit to Store.
+// Dates and certificate redemption remain local to Enrollment.
+func (r *JSONRegistry) CertificateBinding(ctx context.Context, invitationID string) (contract.ImportedNode, string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := r.check(ctx); err != nil {
-		return nil, err
+		return contract.ImportedNode{}, "", err
 	}
-	if after > r.state.Revision {
-		return nil, contract.ErrConflict
+	invite := r.state.Invitations[invitationID]
+	record := r.state.Nodes[invite.Target.ID]
+	if len(invite.Certificate) == 0 || !time.Now().Before(invite.Expires) ||
+		record.Route.State != centeridentity.RouteActive || record.Route.Role != invite.Target.Role {
+		return contract.ImportedNode{}, "", contract.ErrFenced
 	}
-	changed := make([]storedNode, 0)
-	for _, record := range r.state.Nodes {
-		if record.Sequence > after {
-			changed = append(changed, record)
-		}
-	}
-	slices.SortFunc(changed, func(a, b storedNode) int { return cmp.Compare(a.Sequence, b.Sequence) })
-	limit := min(len(changed), centeridentity.RouteChangePageSize)
-	out := make([]centeridentity.RouteChange, 0, limit)
-	for _, record := range changed[:limit] {
-		route := record.Route
-		route.WorkerTLSHash, route.WorkerSignKey = bytes.Clone(route.WorkerTLSHash), bytes.Clone(route.WorkerSignKey)
-		out = append(out, centeridentity.RouteChange{Sequence: record.Sequence, Node: route})
-	}
-	return out, nil
+	route := record.Route
+	route.WorkerSignKey = bytes.Clone(route.WorkerSignKey)
+	return contract.ImportedNode{Route: route, TLSHash: record.TLSHash}, record.RegisteredBy, nil
 }
 
 func ImportRegistry(path string, nodes []contract.ImportedNode) error {

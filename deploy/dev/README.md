@@ -2,13 +2,13 @@
 
 ## 宿主机端到端测试
 
-在仓库根目录执行以下命令。需要 Go、Python 3.11+、支持 Ed25519 的 OpenSSL 和 Dex v2.46。
+在仓库根目录执行以下命令。需要 Go、Python 3.11+、Bash、支持 Ed25519 的 OpenSSL 和 Dex v2.46。运行环境须能绑定多个 `127.0.0.x` 地址。
 
 ```sh
 python3 deploy/dev/network_e2e.py --dex /path/to/dex
 ```
 
-脚本编译当前工作树，启动独立服务和确定性模型，在多个回环地址之间使用真实 mTLS。测试覆盖角色授权、节点注册、任务执行、Viewer、审批、存储重启、撤销和双 Worker 交接。脚本退出时清理进程及临时目录。使用 `--keep-state /path/to/new-directory` 可以保留日志。宿主机部署的配置字段见 [Center 架构](../../docs/CENTER-ARCHITECTURE.md#内部服务跨主机部署)。
+脚本编译当前工作树，启动独立服务和确定性模型，在多个回环地址之间使用真实 mTLS。测试覆盖角色授权、节点注册、任务执行、Viewer、审批、存储重启、Enrollment 停机、Worker 直查、撤销和双 Worker 交接。脚本退出时清理进程及临时目录。使用 `--keep-state /path/to/new-directory` 可以保留日志。宿主机部署的配置字段见 [Center 架构](../../docs/CENTER-ARCHITECTURE.md#内部服务跨主机部署)。
 
 ## 旧版 Compose 开发入口
 

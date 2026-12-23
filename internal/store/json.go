@@ -26,7 +26,8 @@ var (
 )
 
 type snapshot struct {
-	RouteVersions  map[string]uint64                 `json:"route_versions,omitempty"`
+	AuthorityKeys  map[string][32]byte               `json:"authority_keys,omitempty"`
+	NodeEvents     []storeprotocol.NodeEvent         `json:"node_events,omitempty"`
 	Version        int                               `json:"version"`
 	Executors      map[string]storeprotocol.Executor `json:"executors"`
 	Audit          []storeprotocol.AuditEvent        `json:"audit"`
@@ -96,15 +97,21 @@ func (s snapshot) valid() bool {
 	if s.Version != snapshotVersion || s.Executors == nil {
 		return false
 	}
-	for id, version := range s.RouteVersions {
-		if version == 0 || (s.Executors[id].ID == "") == (s.Workers[id].ID == "") {
+	for id, key := range s.AuthorityKeys {
+		executor, worker := s.Executors[id], s.Workers[id]
+		if key == ([32]byte{}) || (executor.ID == "") == (worker.ID == "") ||
+			(worker.ID != "" && s.WorkerKeys[id] != key) {
 			return false
 		}
 	}
 	replayed := map[string]storeprotocol.Executor{}
 	names := map[string]bool{}
 	for i, event := range s.Audit {
-		if event.Sequence != uint64(i+1) || event.At.IsZero() || !validID.MatchString(event.ActorID) {
+		validActor := validID.MatchString(event.ActorID)
+		if _, authoritative := s.AuthorityKeys[event.ExecutorID]; authoritative {
+			validActor = validNodeActor(event.ActorID)
+		}
+		if event.Sequence != uint64(i+1) || event.At.IsZero() || !validActor {
 			return false
 		}
 		final, exists := s.Executors[event.ExecutorID]
@@ -180,7 +187,7 @@ func (j *JSON) transition(ctx context.Context, actorID, id string, state storepr
 	if err := j.check(ctx); err != nil {
 		return storeprotocol.Executor{}, err
 	}
-	if j.state.RouteVersions[id] != 0 {
+	if j.state.AuthorityKeys[id] != ([32]byte{}) {
 		return storeprotocol.Executor{}, storeprotocol.ErrFenced
 	}
 	node, exists := j.state.Executors[id]

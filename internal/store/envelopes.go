@@ -29,7 +29,7 @@ func (j *JSON) SubmitSealedJob(ctx context.Context, q storeprotocol.SealedJobSub
 		if ws.Owner != auth.User || !j.workerOwnsWorkspace(ws, q.Spec.WorkerID) {
 			return storeprotocol.Job{}, storeprotocol.ErrFenced
 		}
-	} else if len(j.state.RouteVersions) != 0 {
+	} else if len(j.state.AuthorityKeys) != 0 {
 		return storeprotocol.Job{}, storeprotocol.ErrInvalid
 	}
 	if j.state.Executors[q.Spec.ExecutorID].State != storeprotocol.Active {

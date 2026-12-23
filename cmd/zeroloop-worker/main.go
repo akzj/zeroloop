@@ -24,6 +24,7 @@ import (
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/servicehttp"
+	"github.com/akzj/zeroloop/internal/storeclient"
 	"github.com/akzj/zeroloop/internal/workeragent"
 	"github.com/akzj/zeroloop/internal/workeragent/centerworker"
 )
@@ -41,7 +42,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	flags := flag.NewFlagSet("zeroloop-worker", flag.ContinueOnError)
 	flags.SetOutput(log)
 	flags.Usage = func() {
-		fmt.Fprintln(log, "usage: zeroloop-worker -url URL -cert FILE -key FILE -ca FILE -config FILE [-sign-key FILE -key-service-socket FILE | -key-service-network-config FILE] -state-dir DIR [-max-active N]")
+		fmt.Fprintln(log, "usage: zeroloop-worker -url URL -cert FILE -key FILE -ca FILE -config FILE [-sign-key FILE -key-service-socket FILE | -key-service-network-config FILE] -state-dir DIR [-max-active N] [-store-network-config FILE]")
 		fmt.Fprintln(log, "       zeroloop-worker redeem -enroll-url URL -ca FILE -invite-id ID -token TOKEN -out-dir DIR")
 	}
 	base := flags.String("url", "", "Center Worker HTTPS origin")
@@ -53,6 +54,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	bindingRoot := flags.String("binding-root", "", "trusted HPKE binding signer public key PEM")
 	keySocket := flags.String("key-service-socket", "", "Key Service Unix socket for tasks and outputs")
 	keyNetwork := flags.String("key-service-network-config", "", "Key Service mTLS client configuration")
+	storeNetwork := flags.String("store-network-config", "", "optional Store mTLS configuration for Executor discovery")
 	stateDir := flags.String("state-dir", "", "required durable Agent directory")
 	maxActive := flags.Int("max-active", 32, "maximum Agent runs in flight")
 	if err := flags.Parse(args); err != nil {
@@ -61,7 +63,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		}
 		return 2
 	}
-	if *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || *config == "" || *stateDir == "" || *maxActive < 1 || ((*keySocket == "" && *keyNetwork == "") != (*signKeyFile == "")) || (*keySocket != "" && *keyNetwork != "") || flags.NArg() != 0 {
+	if *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || *config == "" || *stateDir == "" || *maxActive < 1 || ((*keySocket == "" && *keyNetwork == "") != (*signKeyFile == "")) || (*keySocket != "" && *keyNetwork != "") || (*storeNetwork != "" && *signKeyFile == "") || flags.NArg() != 0 {
 		flags.Usage()
 		return 2
 	}
@@ -98,6 +100,15 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		httpOrigin = "https://" + strings.TrimPrefix(centerBase, "wss://")
 	}
 	cfg.ToolHTTP, cfg.ToolBaseURL = httpClient, httpOrigin
+	if *storeNetwork != "" {
+		directory, err := storeclient.Connect("", *storeNetwork)
+		if err != nil {
+			fmt.Fprintln(log, err)
+			return 2
+		}
+		defer directory.CloseIdleConnections()
+		cfg.ListExecutors = directory.WorkerExecutors
+	}
 
 	if *signKeyFile != "" {
 		leaf, err := x509.ParseCertificate(cert.Certificate[0])

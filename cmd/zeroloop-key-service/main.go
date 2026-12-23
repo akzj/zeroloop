@@ -16,18 +16,17 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerservicetls"
-	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/serviceunix"
 	"github.com/akzj/zeroloop/internal/storeclient"
 )
 
 type config struct {
-	Socket, State, StoreSocket                                 string
-	NetworkConfig, StoreNetworkConfig, EnrollmentNetworkConfig string
-	VaultAddress, VaultKey                                     string
-	EdgeKeyDir, EnrollmentSocket                               string
-	Callers                                                    []struct {
+	Socket, State, StoreSocket        string
+	NetworkConfig, StoreNetworkConfig string
+	VaultAddress, VaultKey            string
+	EdgeKeyDir                        string
+	Callers                           []struct {
 		keyservice.Identity
 		TokenEnv string
 	}
@@ -71,8 +70,8 @@ func run(ctx context.Context, path string) error {
 		return err
 	}
 	if c.EdgeKeyDir != "" {
-		if !filepath.IsAbs(c.EdgeKeyDir) || (c.EnrollmentSocket != "" && !filepath.IsAbs(c.EnrollmentSocket)) {
-			return errors.New("absolute edge key and enrollment paths required")
+		if !filepath.IsAbs(c.EdgeKeyDir) {
+			return errors.New("absolute edge key directory required")
 		}
 		service.EdgeKeys, err = centersecret.LoadKeyRing(c.EdgeKeyDir)
 		if err != nil {
@@ -81,12 +80,7 @@ func run(ctx context.Context, path string) error {
 		if len(service.EdgeKeys) == 0 {
 			return errors.New("no Key Service HPKE private keys")
 		}
-		registry, err := edgeauth.Connect(c.EnrollmentSocket, c.EnrollmentNetworkConfig)
-		if err != nil {
-			return err
-		}
-		defer registry.HTTP.CloseIdleConnections()
-		service.Registry = registry
+		service.Registry = store
 	}
 	handler, err := service.Routes(callers)
 	if err != nil {

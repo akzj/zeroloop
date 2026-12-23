@@ -334,7 +334,16 @@ func (c *Client) HandoffWorkspace(ctx context.Context, q centerprotocol.Workspac
 	return err
 }
 
-func (c *Client) ApplyNodeRoute(ctx context.Context, q centeridentity.RouteChange) error {
-	_, err := call[struct{}](ctx, c, "apply-node-route", q)
+func (c *Client) EnrollNode(ctx context.Context, q storeprotocol.EnrollNodeRequest) error {
+	_, err := call[struct{}](ctx, c, "enroll-node", q)
 	return err
+}
+
+func (c *Client) RevokeNode(ctx context.Context, q storeprotocol.RevokeNodeRequest) error {
+	_, err := call[struct{}](ctx, c, "revoke-node", q)
+	return err
+}
+
+func (c *Client) WorkerExecutors(ctx context.Context, origin storeprotocol.ChatOrigin) ([]storeprotocol.AvailableExecutor, error) {
+	return call[[]storeprotocol.AvailableExecutor](ctx, c, "worker-executors", origin)
 }

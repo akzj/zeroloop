@@ -6,48 +6,24 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
-	"errors"
 	"os"
 	"path/filepath"
 
 	"github.com/akzj/zeroloop/internal/centerenroll"
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
-	storeimpl "github.com/akzj/zeroloop/internal/store"
+	"github.com/akzj/zeroloop/internal/storeclient"
 )
-
-func importNodes(c config, source string) error {
-	if !filepath.IsAbs(c.Directory) {
-		return enrollmentprotocol.ErrInvalid
-	}
-	if err := os.MkdirAll(c.Directory, 0700); err != nil {
-		return err
-	}
-	nodes, err := storeimpl.ReadEnrollmentBindings(source)
-	if err != nil {
-		return err
-	}
-	return centerenroll.ImportRegistry(filepath.Join(c.Directory, "registry.json"), nodes)
-}
-
-func openRegistry(dir string) (*centerenroll.JSONRegistry, error) {
-	path := filepath.Join(dir, "registry.json")
-	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		if _, legacyErr := os.Lstat(filepath.Join(dir, "nodes.json")); !errors.Is(legacyErr, os.ErrNotExist) {
-			return nil, errors.New("legacy nodes.json exists; run -import-registry with the offline snapshot")
-		}
-	}
-	return centerenroll.OpenRegistry(path)
-}
 
 func issueExisting(ctx context.Context, c config, csrPath, node string, role centeridentity.Role) ([]byte, error) {
 	if !filepath.IsAbs(c.Directory) || !centeridentity.ValidNodeID(node) || (role != centeridentity.Executor && role != centeridentity.Worker) {
 		return nil, enrollmentprotocol.ErrInvalid
 	}
-	store, err := openRegistry(c.Directory)
+	store, err := storeclient.Connect(c.StoreSocket, c.StoreNetworkConfig)
 	if err != nil {
 		return nil, err
 	}
+	defer store.CloseIdleConnections()
 	raw, err := os.ReadFile(csrPath)
 	if err != nil {
 		return nil, err

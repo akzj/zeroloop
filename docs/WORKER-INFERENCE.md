@@ -122,7 +122,6 @@ Key Service 使用独立目录中的 JSON 文件保存审批和发放结果。�
   "VaultAddress": "http://127.0.0.1:18200",
   "VaultKey": "zeroloop-final-output",
   "EdgeKeyDir": "/private/key-service/hpke",
-  "EnrollmentSocket": "/private/enrollment/service.sock",
   "Callers": [
     { "Role": "worker", "Node": "dev-worker", "TokenEnv": "KEY_SERVICE_WORKER" },
     { "Role": "authority", "TokenEnv": "KEY_SERVICE_AUTHORITY" },

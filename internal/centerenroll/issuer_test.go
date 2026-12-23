@@ -104,6 +104,17 @@ func TestConcurrentIssueRecoversOneCertificateAfterReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	i.Enrollment.Store = store
+	i.Admit = func(context.Context, string) error { return enrollmentprotocol.ErrUnavailable }
+	if got, err := i.Issue(ctx, creds, csr); len(got) != 0 || !errors.Is(err, enrollmentprotocol.ErrUnavailable) {
+		t.Fatalf("certificate returned before Store commit: %d bytes, %v", len(got), err)
+	}
+	i.Admit = func(ctx context.Context, id string) error {
+		binding, _, err := store.CertificateBinding(ctx, id)
+		if err == nil && binding.Route.ID != "node-a" {
+			t.Fatalf("unexpected binding: %+v", binding)
+		}
+		return err
+	}
 	got, err := i.Issue(ctx, creds, csr)
 	if err != nil || calls.Load() != 2 || !bytes.Equal(got, a.der) {
 		t.Fatalf("retry reissued: calls %d, error %v", calls.Load(), err)

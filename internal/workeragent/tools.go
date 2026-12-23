@@ -19,6 +19,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centertask"
 	"github.com/akzj/zeroloop/internal/keyservice"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/pkg/engine"
 )
 
@@ -204,6 +205,12 @@ func (t taskTools) runTool(ctx context.Context, ref engine.AgentRef, d engine.De
 	}
 	switch action {
 	case centerprotocol.ToolListExecutors:
+		if t.listExecutors != nil {
+			executors, err := t.listExecutors(ctx, storeprotocol.ChatOrigin{
+				ChatRef: storeprotocol.ChatRef{WorkspaceID: q.WorkspaceID, AgentID: q.AgentID}, EventID: source,
+			})
+			return map[string]any{"executors": executors}, err
+		}
 		var executors []centerprotocol.AvailableExecutor
 		err := t.control.call(ctx, source, action, q, &executors)
 		return map[string]any{"executors": executors}, err

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -136,5 +137,57 @@ func TestDirectoryCachesPerNodeAtFleetScale(t *testing.T) {
 	}
 	if len(lookups) != nodes {
 		t.Fatalf("got %d requests for %d nodes", len(lookups), nodes)
+	}
+}
+
+func TestAuthorityRoutesKeepHTTPContract(t *testing.T) {
+	_, signer, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, err := OpenAuthority(filepath.Join(t.TempDir(), "keys.json"), fixtureRegistry{}, x509.NewCertPool(), "edge.fixture", signer, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := authority.Publish("node-a", ExecutorInput, key.PublicKey().Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	router := authority.Routes()
+	status := StatusPath + "node%2Da/" + ExecutorInput
+
+	for _, test := range []struct {
+		name, method, path, body string
+		want                     int
+	}{
+		{"status", http.MethodGet, status, "", http.StatusOK},
+		{"head", http.MethodHead, status, "", http.StatusOK},
+		{"wrong method", http.MethodGet, ChallengePath, "", http.StatusMethodNotAllowed},
+		{"bad path", http.MethodGet, status + "/", "", http.StatusNotFound},
+		{"challenge", http.MethodPost, ChallengePath, `{"operation":"` + Bind + `"}`, http.StatusOK},
+		{"extra field", http.MethodPost, ChallengePath, `{"operation":"` + Bind + `","extra":true}`, http.StatusBadRequest},
+		{"extra value", http.MethodPost, ChallengePath, `{"operation":"` + Bind + `"} {}`, http.StatusBadRequest},
+		{"oversized", http.MethodPost, ChallengePath, `{"operation":"` + Bind + `"}` + strings.Repeat(" ", 64<<10), http.StatusBadRequest},
+		{"unsupported operation", http.MethodPost, ChallengePath, `{"operation":"invalid"}`, http.StatusForbidden},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			res := httptest.NewRecorder()
+			req := httptest.NewRequest(test.method, test.path, strings.NewReader(test.body))
+			router.ServeHTTP(res, req)
+			if res.Code != test.want {
+				t.Fatalf("status = %d, want %d: %s", res.Code, test.want, res.Body.String())
+			}
+			if test.want == http.StatusOK || test.want == http.StatusForbidden {
+				if res.Header().Get("Cache-Control") != "no-store" {
+					t.Fatal("missing no-store header")
+				}
+			}
+			if test.want == http.StatusMethodNotAllowed && res.Header().Get("Allow") != http.MethodPost {
+				t.Fatalf("Allow = %q, want POST", res.Header().Get("Allow"))
+			}
+		})
 	}
 }

@@ -92,13 +92,14 @@ async def main(role):
                      "-config", STACK / "tasks.json", "-shell-dir", "/runtime/tasks", "-outbox", "/runtime/outbox"],
                      requires=(executor / "certificate.pem", STACK / "trust.json"))]
     else:
-        private_dirs("store", "notify", "keys", "workers", "enrollment-gateway", "enrollment")
+        private_dirs("store", "notify", "keys", "workers", "enrollment-gateway", "enrollment", "enrollment-store")
         cfg = json.loads((STACK / "center.json").read_text())
         deployment = json.loads((STACK / "deployment.json").read_text())
         base = deployment["browser_ports"][0]
         worker = STACK / "worker"
         store_socket = RUNTIME / "store/store.sock"
-        for socket in (store_socket, RUNTIME / "notify/notify.sock", KEY_SOCKET, ENROLL_SOCKET):
+        enrollment_store = RUNTIME / "enrollment-store/store.sock"
+        for socket in (store_socket, enrollment_store, RUNTIME / "notify/notify.sock", KEY_SOCKET, ENROLL_SOCKET):
             socket.unlink(missing_ok=True)
         for offset in (4, 5):
             servers.append(await listen("0.0.0.0", 28443 + offset, "127.0.0.1", base + offset))
@@ -108,13 +109,13 @@ async def main(role):
             from fixture_model import start_fixture
             start_fixture()
         services = [
-            supervise("store", ["-dir", "/runtime/store"]),
+            supervise("store", ["-dir", "/runtime/store", "-enrollment-socket", enrollment_store]),
             supervise("notify", ["-dir", "/runtime/notify"]),
             supervise("enrollment", ["-config", STACK / "enrollment.json"],
-                      ("ENROLLMENT_OIDC_SECRET", "KEY_SERVICE_AUTHORITY"), requires=(store_socket,)),
+                      ("ENROLLMENT_OIDC_SECRET", "KEY_SERVICE_AUTHORITY"), requires=(enrollment_store,)),
             supervise("key-service", ["-config", STACK / "key-service.json"],
                       ("KEY_SERVICE_VIEWER", "KEY_SERVICE_WORKER", "KEY_SERVICE_AUTHORITY"),
-                      requires=(STACK / "vault-service-token", store_socket, ENROLL_SOCKET)),
+                      requires=(STACK / "vault-service-token", store_socket)),
             supervise("viewer", ["-listen", deployment["viewer_listen"], "-origin", cfg["viewer_origin"],
                                  "-tls-cert", STACK / "web.pem", "-tls-key", STACK / "web-key.pem",
                                  "-oidc-issuer", cfg["oidc_issuer"], "-oidc-client-id", "zeroloop-viewer-dev",

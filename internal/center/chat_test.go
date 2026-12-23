@@ -204,7 +204,10 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.RegisterWorker(ctx, "worker-a", centeridentity.PublicKeyHash(workerLeaf)); err != nil {
+	if err := store.EnrollNode(ctx, storeprotocol.EnrollNodeRequest{
+		Node:    centeridentity.Node{ID: "worker-a", Role: centeridentity.Worker},
+		TLSHash: centeridentity.PublicKeyHash(workerLeaf), WorkerSignKey: workerPub, Actor: "operator",
+	}); err != nil {
 		t.Fatal(err)
 	}
 	workerTLS := &tls.Config{

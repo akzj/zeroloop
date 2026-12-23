@@ -122,9 +122,10 @@ def run(state, dex):
         endpoints = {name: local_address(f"127.0.0.{i}") for i, name in enumerate(
             ("store", "notify", "enrollment", "key-service"), 10)}
         roles = {
-            "store": {"center": "center", "key-service": "key-service"},
+            "store": {"center": "center", "key-service": "key-service", "enrollment": "enrollment",
+                      "worker": "worker", "replacement": "worker"},
             "notify": {"center": ""},
-            "enrollment": {"center": "center", "key-service": "key-service"},
+            "enrollment": {"center": "center"},
             "key-service": {"enrollment": "authority", "worker": f"worker:{WORKER}",
                             "replacement": f"worker:{REPLACEMENT_WORKER}", "viewer": "viewer"},
         }
@@ -135,7 +136,8 @@ def run(state, dex):
             path = cfg / f"{name}-listen.json"
             write_json(path, {"address": endpoints[name], "certificate": service_cert, "key": service_key,
                               "client_ca": str(services_pki.cert),
-                              "peers": {uris[peer]: peer for peer in roles[name]},
+                              "peers": {uris[peer]: ({"worker": WORKER, "replacement": REPLACEMENT_WORKER}[peer]
+                                                    if role == "worker" else peer) for peer, role in roles[name].items()},
                               "roles": {uris[peer]: role for peer, role in roles[name].items() if role}})
             return str(path)
 
@@ -190,6 +192,7 @@ def run(state, dex):
 
         enroll_cfg = configure("enrollment", {"Directory": str(dirs["enrollment"]), "Socket": str(dirs["enrollment"] / "api.sock"),
             "NetworkConfig": server_config("enrollment"), "KeyServiceNetworkConfig": dial("enrollment", "key-service"),
+            "StoreNetworkConfig": dial("enrollment", "store"),
             "CA": str(enrollment_pki.cert), "CAKey": str(enrollment_pki.key), "TrustDomain": "zeroloop.test", "BindingKey": str(binding_key),
             "AdminOrigin": stack.enrollment, "OIDCIssuer": stack.issuer, "OIDCClientID": "enrollment", "OIDCSecretEnv": "TEST_ENROLL_OIDC",
             "Admins": [owner], "Admin": listener(public["admin"], True), "Redemption": listener(redemption, True)})
@@ -198,7 +201,6 @@ def run(state, dex):
         enrollment = start("enrollment", enrollment_args, enrollment_env)
         key_cfg = configure("key-service", {"Socket": str(dirs["key-service"] / "api.sock"), "State": str(dirs["key-service"] / "state.json"),
             "NetworkConfig": server_config("key-service"), "StoreNetworkConfig": dial("key-service", "store"),
-            "EnrollmentNetworkConfig": dial("key-service", "enrollment"),
             "EdgeKeyDir": str(hpke), "VaultAddress": "http://127.0.0.1:1", "VaultKey": "unused"})
         start("key-service", [binary("key-service"), "-config", key_cfg], {**osenv, "ZEROLOOP_VAULT_TOKEN": "unused-fixture"})
         center_cfg = configure("center", {"web": listener(public["center"]), "executor": listener(ports["executor"]),
@@ -253,13 +255,17 @@ def run(state, dex):
                 assert error.code == status, (error.code, status, path)
 
         reject(404, "key-service", "store", "/v1/append-message", {})
-        reject(404, "key-service", "enrollment", "/internal/v1/node-routes")
+        for peer in ("center", "key-service", "worker"):
+            for operation in ("enroll-node", "revoke-node", "apply-node-route"):
+                reject(404, peer, "store", "/v1/" + operation, {})
+        reject(404, "enrollment", "store", "/v1/append-message", {})
+        reject(404, "worker", "store", "/v1/node-binding", {})
         reject(404, "center", "store", "/v1/create-invite", {})
         reject(404, "center", "store", "/v1/register-worker", {})
         reject(403, "viewer", "key-service", "/v1/register", {})
         try:
-            with peer_request(None, "enrollment", "/internal/v1/node-routes"):
-                raise AssertionError("Enrollment accepted an unauthenticated TLS peer")
+            with peer_request(None, "store", "/v1/node-binding", {}):
+                raise AssertionError("Store accepted an unauthenticated TLS peer")
         except (urllib.error.URLError, ssl.SSLError, ConnectionError) as error:
             assert not isinstance(error, urllib.error.HTTPError), error
         print("mTLS identities and service route boundaries verified", flush=True)
@@ -273,7 +279,7 @@ def run(state, dex):
             assert result.returncode == 0, result.stderr
 
 
-        def has_projection():
+        def store_has_nodes():
             try:
                 with peer_request("center", "store", "/v1/lookup", {"Key": EXECUTOR}) as res:
                     assert json.load(res)["state"] == "active"
@@ -284,7 +290,7 @@ def run(state, dex):
                     raise
                 return False
 
-        wait_for(has_projection, "Center routing projection")
+        assert store_has_nodes(), "Store must commit node identity before returning the certificate"
         agent_list = f"/v1/workspaces/{WORKSPACE}/agents"
         agent = agent_list + "/" + AGENT
         request(stack.center, "/v1/workspaces", {"id": WORKSPACE})
@@ -315,15 +321,21 @@ def run(state, dex):
               "-outbox", dirs["executor"] / "outbox", "-config", tasks, "-shell-dir", dirs["executor"]], osenv)
         def worker_args(name):
             return [binary("worker"), *node_args(name), "-config", model_cfg, "-sign-key", dirs[name] / "sign-key.pem",
-                    "-key-service-network-config", dial(name, "key-service"), "-binding-root", binding_pub,
+                    "-key-service-network-config", dial(name, "key-service"), "-store-network-config", dial(name, "store"),
+                    "-binding-root", binding_pub,
                     "-state-dir", dirs[name] / "state"]
 
         worker = start("worker", worker_args("worker"), osenv)
 
-        def job():
+        def job(active="worker"):
             marker = secrets.token_hex(5)
             previous = {item["spec"]["id"] for item in json.loads(request(stack.center, "/v1/jobs"))["jobs"]}
-            request(stack.center, agent + "/messages", {"text": "ZL_EDGE_RUN_" + marker})
+            message = json.loads(request(stack.center, agent + "/messages", {"text": "ZL_EDGE_RUN_" + marker}))
+            discovery = {"workspace_id": WORKSPACE, "agent_id": AGENT, "EventID": message["id"], "WorkerID": WORKER}
+            inactive = "worker" if active == "replacement" else "replacement"
+            with peer_request(active, "store", "/v1/worker-executors", discovery) as response:
+                assert any(row["id"] == EXECUTOR for row in json.load(response))
+            reject(403, inactive, "store", "/v1/worker-executors", discovery)
 
             def finished():
                 assert executor.poll() is None and worker.poll() is None, "node exited during execution"
@@ -379,9 +391,13 @@ def run(state, dex):
         assert any(item["spec"]["id"] == job_id for item in json.loads(request(stack.center, "/v1/jobs"))["jobs"])
         print("Remote Store restarted and durable records remained readable", flush=True)
         stop(enrollment)
-        reject(403, "worker", "key-service", "/v1/read",
-               {"Job": {"ID": job_id, "Workspace": WORKSPACE, "Agent": AGENT, "Executor": EXECUTOR}})
+        with peer_request("worker", "key-service", "/v1/read",
+                          {"Job": {"ID": job_id, "Workspace": WORKSPACE, "Agent": AGENT, "Executor": EXECUTOR}}) as response:
+            assert base64.b64decode(json.load(response)["Output"]) == output
+        with peer_request("center", "store", "/v1/node-binding", {"Role": "executor", "ID": EXECUTOR}) as response:
+            assert json.load(response)["Enabled"]
         assert request(stack.viewer, viewer_path) == output
+        print("Running node identities and output authorization remained available with Enrollment stopped", flush=True)
         stop(worker)
         start("enrollment-restart", enrollment_args, enrollment_env)
         wait_for(lambda: probe(public["admin"]), "restarted Enrollment")
@@ -408,11 +424,11 @@ def run(state, dex):
                     raise
                 return False
 
-        wait_for(handoff_route, "Workspace handoff after revoked route was projected")
+        assert handoff_route(), "Worker revocation must be visible as soon as the Store commits it"
         with peer_request("replacement", "key-service", "/v1/read", qp) as response:
             assert base64.b64decode(json.load(response)["Output"]) == output
         worker = start("replacement", worker_args("replacement"), osenv)
-        job()
+        job("replacement")
         reject(403, "worker", "key-service", "/v1/read", qp)
         persisted = json.loads((dirs["key-service"] / "state.json").read_text())
         assert not persisted.get("Jobs"), "edge jobs were registered outside the Store commit"
@@ -423,7 +439,7 @@ def run(state, dex):
             with peer_request("center", "store", "/v1/lookup", {"Key": EXECUTOR}) as response:
                 return json.load(response)["state"] == "revoked"
 
-        wait_for(executor_revoked, "Center applied revocation snapshot")
+        assert executor_revoked(), "Executor revocation must be visible as soon as the Store commits it"
         assert approval("collect").returncode != 0
         reject(403, "worker", "key-service", "/v1/read",
                {"Job": {"ID": job_id, "Workspace": WORKSPACE, "Agent": AGENT, "Executor": EXECUTOR}})

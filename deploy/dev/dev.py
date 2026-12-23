@@ -236,7 +236,7 @@ class Stack:
         })
         write_json(cfg / "enrollment.json", {
             "Directory": "/runtime/enrollment", "Socket": "/runtime/enrollment-gateway/service.sock",
-            "KeyServiceSocket": "/runtime/keys/service.sock",
+            "KeyServiceSocket": "/runtime/keys/service.sock", "StoreSocket": "/runtime/enrollment-store/store.sock",
             "CA": "/stack/enroll-ca.pem", "CAKey": "/stack/enroll-key.pem", "TrustDomain": "zeroloop.local",
             "BindingKey": "/stack/binding-key.pem", "AdminOrigin": self.enrollment, "OIDCIssuer": self.issuer,
             "OIDCClientID": "zeroloop-enrollment-dev", "OIDCSecretEnv": "ENROLLMENT_OIDC_SECRET",
@@ -250,7 +250,6 @@ class Stack:
             "Socket": "/runtime/keys/service.sock", "State": "/runtime/keys/state.json",
             "StoreSocket": "/runtime/store/store.sock", "VaultAddress": "http://127.0.0.1:18200",
             "VaultKey": "zeroloop-final-output", "EdgeKeyDir": "/stack/hpke",
-            "EnrollmentSocket": "/runtime/enrollment-gateway/service.sock",
             "Callers": [
                 {"Role": role, "TokenEnv": f"KEY_SERVICE_{role.upper()}", **({"Node": node} if node else {})}
                 for role, node in (("worker", WORKER), ("authority", ""), ("viewer", ""))

@@ -25,6 +25,8 @@ type Issuer struct {
 	Signer      Signer
 	Roots       *x509.CertPool
 	TrustDomain string
+	// Admit commits the verified certificate binding before the certificate is returned.
+	Admit func(context.Context, string) error
 }
 
 // Issue runs proof of possession, verifies the issuer's output against the
@@ -49,7 +51,7 @@ func (i Issuer) Issue(ctx context.Context, creds Credentials, csr []byte) ([]byt
 		if err := i.verify(ctx, node, stored); err != nil {
 			return nil, err
 		}
-		return stored, nil
+		return i.admit(ctx, creds.ID, stored)
 	}
 	if !errors.Is(err, enrollmentprotocol.ErrNotFound) {
 		return nil, err
@@ -68,7 +70,7 @@ func (i Issuer) Issue(ctx context.Context, creds Credentials, csr []byte) ([]byt
 	if err := i.verify(ctx, node, stored); err != nil {
 		return nil, err
 	}
-	return stored, nil
+	return i.admit(ctx, creds.ID, stored)
 }
 
 func (i Issuer) verify(ctx context.Context, node enrollmentprotocol.Executor, der []byte) error {
@@ -95,4 +97,13 @@ func (i Issuer) verify(ctx context.Context, node enrollmentprotocol.Executor, de
 		return centeridentity.ErrDenied
 	}
 	return nil
+}
+
+func (i Issuer) admit(ctx context.Context, invitationID string, cert []byte) ([]byte, error) {
+	if i.Admit != nil {
+		if err := i.Admit(ctx, invitationID); err != nil {
+			return nil, err
+		}
+	}
+	return cert, nil
 }

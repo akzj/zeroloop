@@ -88,7 +88,10 @@ func (i Issuer) IssueWorker(ctx context.Context, creds Credentials, csrDER []byt
 	}
 	stored, err := ws.PublishWorkerCertificate(ctx, creds.ID, token, key, nil)
 	if err == nil {
-		return stored, i.verifyWorker(ctx, node, stored)
+		if err := i.verifyWorker(ctx, node, stored); err != nil {
+			return nil, err
+		}
+		return i.admit(ctx, creds.ID, stored)
 	}
 	if !errors.Is(err, enrollmentprotocol.ErrNotFound) {
 		return nil, err
@@ -110,7 +113,10 @@ func (i Issuer) IssueWorker(ctx context.Context, creds Credentials, csrDER []byt
 	if err != nil {
 		return nil, err
 	}
-	return stored, i.verifyWorker(ctx, node, stored)
+	if err := i.verifyWorker(ctx, node, stored); err != nil {
+		return nil, err
+	}
+	return i.admit(ctx, creds.ID, stored)
 }
 
 func (i Issuer) verifyWorker(ctx context.Context, node enrollmentprotocol.Worker, der []byte) error {

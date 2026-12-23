@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
@@ -44,8 +43,8 @@ func Handler(s Store) http.Handler {
 	bind(m, "audit", func(ctx context.Context, q storeprotocol.AuditPageRequest) ([]storeprotocol.AuditEvent, error) {
 		return s.AuditAfter(ctx, q.Cursor, q.Limit)
 	})
-	if auth, ok := s.(centeridentity.Registry); ok {
-		bind(m, "node-binding", auth.Binding)
+	if auth, ok := s.(storeprotocol.NodeAuthority); ok {
+		bind(m, "node-binding", auth.AuthoritativeBinding)
 	}
 	if policy, ok := s.(centerpolicy.Authority); ok {
 		bind(m, "evaluate-execution", policy.EvaluateExecution)
@@ -194,11 +193,6 @@ func Handler(s Store) http.Handler {
 			return workspaces.WorkspaceAccess(ctx, q.Key)
 		})
 		bind(m, "handoff-workspace", workspaces.HandoffWorkspace)
-	}
-	if routes, ok := s.(interface {
-		ApplyNodeRoute(context.Context, centeridentity.RouteChange) (struct{}, error)
-	}); ok {
-		bind(m, "apply-node-route", routes.ApplyNodeRoute)
 	}
 
 	return m

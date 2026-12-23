@@ -26,6 +26,7 @@ import (
 	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
 
 	"github.com/akzj/zeroloop/internal/centerenroll"
+	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centeroidc/statewire"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
@@ -129,7 +130,7 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 		ExecutorCA: caPath, ExecutorDomain: "edge.fixture",
 		WebOrigin: "https://" + a, OIDCIssuer: idp.URL, OIDCClientID: "fixture", OIDCSecretEnv: "ZEROLOOP_TEST_OIDC_SECRET",
 	}
-	fixtureEnrollment(t, ctx, dir, &cfg, caPath, caKeyPath, store)
+	enrollment := fixtureEnrollment(t, ctx, dir, &cfg, caPath, caKeyPath, store)
 	t.Setenv(cfg.OIDCSecretEnv, "fixture-only")
 	bad := cfg
 	bad.Web.Address = "0.0.0.0:10099"
@@ -227,7 +228,7 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	}
 
 	// Enrollment redemption is reachable only on the enrollment listener.
-	creds, err := centerenroll.Service{Store: store}.Create(ctx, "operator", storeprotocol.InvitationSpec{ExecutorID: "node-a", Name: "node-a", ExpiresAt: now.Add(time.Minute)})
+	creds, err := centerenroll.Service{Store: enrollment}.Create(ctx, "operator", storeprotocol.InvitationSpec{ExecutorID: "node-a", Name: "node-a", ExpiresAt: now.Add(time.Minute)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +367,9 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	if completed, err := store.Job(ctx, offer.JobID); err != nil || completed.State != storeprotocol.Finished {
 		t.Fatalf("recovered job was not finished: %+v %v", completed, err)
 	}
-	if _, err := store.RevokeExecutor(ctx, "operator", "node-a"); err != nil {
+	if err := store.RevokeNode(ctx, storeprotocol.RevokeNodeRequest{
+		Node: centeridentity.Node{Role: centeridentity.Executor, ID: "node-a"}, Actor: "operator",
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := conn.Read(ctx); err == nil || errors.Is(err, context.DeadlineExceeded) {

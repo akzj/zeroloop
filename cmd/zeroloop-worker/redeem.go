@@ -77,11 +77,20 @@ func redeemWorker(ctx context.Context, opts redeemOpts, log io.Writer) error {
 	if !roots.AppendCertsFromPEM(pemBytes) {
 		return errors.New("no CA certificates")
 	}
-	tlsPub, tlsKey, err := ed25519.GenerateKey(rand.Reader)
+	if err := os.MkdirAll(opts.outDir, 0700); err != nil {
+		return err
+	}
+	certPath := filepath.Join(opts.outDir, "certificate.pem")
+	if _, err := os.Lstat(certPath); !errors.Is(err, os.ErrNotExist) {
+		return errors.New("enrollment certificate already exists or cannot be checked")
+	}
+	keyPath := filepath.Join(opts.outDir, "key.pem")
+	signPath := filepath.Join(opts.outDir, "sign-key.pem")
+	tlsKey, err := loadOrCreateRedeemKey(keyPath)
 	if err != nil {
 		return err
 	}
-	signPub, signKey, err := ed25519.GenerateKey(rand.Reader)
+	signKey, err := loadOrCreateRedeemKey(signPath)
 	if err != nil {
 		return err
 	}
@@ -90,7 +99,7 @@ func redeemWorker(ctx context.Context, opts redeemOpts, log io.Writer) error {
 		return err
 	}
 	body, err := json.Marshal(enrollmentprotocol.WorkerRedemptionRequest{
-		InvitationID: opts.inviteID, Token: opts.token, CSR: csrDER, SignPublicKey: signPub,
+		InvitationID: opts.inviteID, Token: opts.token, CSR: csrDER, SignPublicKey: signKey.Public().(ed25519.PublicKey),
 	})
 	if err != nil {
 		return err
@@ -117,37 +126,53 @@ func redeemWorker(ctx context.Context, opts redeemOpts, log io.Writer) error {
 	if json.Unmarshal(raw, &out) != nil || len(out.Certificate) == 0 {
 		return errors.New("invalid redeem response")
 	}
-	if _, err := x509.ParseCertificate(out.Certificate); err != nil {
+	cert, err := x509.ParseCertificate(out.Certificate)
+	if err != nil || !tlsKey.Public().(ed25519.PublicKey).Equal(cert.PublicKey) {
 		return errors.New("invalid certificate from enrollment")
 	}
-	if err := os.MkdirAll(opts.outDir, 0o700); err != nil {
+	if err := writeRedeemCredential(certPath, &pem.Block{Type: "CERTIFICATE", Bytes: out.Certificate}); err != nil {
 		return err
 	}
-	tlsKeyDER, err := x509.MarshalPKCS8PrivateKey(tlsKey)
-	if err != nil {
-		return err
+	for _, path := range []string{certPath, keyPath, signPath} {
+		fmt.Fprintln(log, "wrote", path)
 	}
-	signKeyDER, err := x509.MarshalPKCS8PrivateKey(signKey)
-	if err != nil {
-		return err
-	}
-	writes := []struct {
-		name  string
-		block *pem.Block
-	}{
-		{"certificate.pem", &pem.Block{Type: "CERTIFICATE", Bytes: out.Certificate}},
-		{"key.pem", &pem.Block{Type: "PRIVATE KEY", Bytes: tlsKeyDER}},
-		{"sign-key.pem", &pem.Block{Type: "PRIVATE KEY", Bytes: signKeyDER}},
-	}
-	for _, w := range writes {
-		path := filepath.Join(opts.outDir, w.name)
-		if err := os.WriteFile(path, pem.EncodeToMemory(w.block), 0o600); err != nil {
-			return err
-		}
-	}
-	_ = tlsPub // bound via CSR
-	fmt.Fprintln(log, "wrote", filepath.Join(opts.outDir, "certificate.pem"))
-	fmt.Fprintln(log, "wrote", filepath.Join(opts.outDir, "key.pem"))
-	fmt.Fprintln(log, "wrote", filepath.Join(opts.outDir, "sign-key.pem"))
 	return nil
+}
+
+func loadOrCreateRedeemKey(path string) (ed25519.PrivateKey, error) {
+	info, err := os.Lstat(path)
+	if err == nil {
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 4096 {
+			return nil, errors.New("invalid Worker enrollment private key file")
+		}
+		return loadSignKey(path)
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(der)
+	if err := writeRedeemCredential(path, &pem.Block{Type: "PRIVATE KEY", Bytes: der}); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
+func writeRedeemCredential(path string, block *pem.Block) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	err = errors.Join(pem.Encode(f, block), f.Sync(), f.Close())
+	if err != nil {
+		_ = os.Remove(path)
+	}
+	return err
 }

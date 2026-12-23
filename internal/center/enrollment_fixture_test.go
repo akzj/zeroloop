@@ -10,12 +10,14 @@ import (
 	"testing"
 
 	"github.com/akzj/zeroloop/internal/centerenroll"
+	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/serviceunix"
 	storeimpl "github.com/akzj/zeroloop/internal/store"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
-func fixtureEnrollment(t *testing.T, ctx context.Context, dir string, cfg *config, caPath, caKeyPath string, store *storeimpl.JSON) {
+func fixtureEnrollment(t *testing.T, ctx context.Context, dir string, cfg *config, caPath, caKeyPath string, store *storeimpl.JSON) *centerenroll.JSONRegistry {
 	t.Helper()
 	ca, roots, err := centerenroll.LoadLocalCA(caPath, caKeyPath, cfg.ExecutorDomain)
 	if err != nil {
@@ -25,7 +27,11 @@ func fixtureEnrollment(t *testing.T, ctx context.Context, dir string, cfg *confi
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys, err := edgeauth.OpenAuthority(filepath.Join(dir, "hpke.json"), store, roots, cfg.ExecutorDomain, signing, nil)
+	local, err := centerenroll.OpenRegistry(filepath.Join(dir, "registry.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := edgeauth.OpenAuthority(filepath.Join(dir, "hpke.json"), testNodeRegistry{store}, roots, cfg.ExecutorDomain, signing, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,8 +49,26 @@ func fixtureEnrollment(t *testing.T, ctx context.Context, dir string, cfg *confi
 		t.Fatal(err)
 	}
 	cfg.EnrollmentUpstream = listener.Addr().String()
-	issuer := centerenroll.Issuer{Enrollment: centerenroll.Service{Store: store}, Signer: ca, Roots: roots, TrustDomain: cfg.ExecutorDomain}
+	issuer := centerenroll.Issuer{Enrollment: centerenroll.Service{Store: local}, Signer: ca, Roots: roots, TrustDomain: cfg.ExecutorDomain,
+		Admit: func(ctx context.Context, id string) error {
+			binding, actor, err := local.CertificateBinding(ctx, id)
+			if err != nil {
+				return err
+			}
+			return store.EnrollNode(ctx, storeprotocol.EnrollNodeRequest{
+				Node: centeridentity.Node{Role: binding.Route.Role, ID: binding.Route.ID},
+				Name: binding.Route.ExecutorName, TLSHash: binding.TLSHash, WorkerSignKey: binding.Route.WorkerSignKey, Actor: actor,
+			})
+		},
+	}
 	server := &http.Server{Handler: issuer.RedemptionHandler()}
 	go server.ServeTLS(listener, cfg.Enrollment.Certificate, cfg.Enrollment.Key)
 	t.Cleanup(func() { _ = server.Close() })
+	return local
+}
+
+type testNodeRegistry struct{ store *storeimpl.JSON }
+
+func (r testNodeRegistry) Binding(ctx context.Context, node centeridentity.Node) (centeridentity.Binding, error) {
+	return r.store.AuthoritativeBinding(ctx, node)
 }

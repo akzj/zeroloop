@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"html/template"
@@ -13,6 +14,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
 var adminPage = template.Must(template.New("enrollment").Parse(`<!doctype html>
@@ -33,7 +35,7 @@ var adminPage = template.Must(template.New("enrollment").Parse(`<!doctype html>
 <form method="post" action="/auth/logout"><button>Sign out</button></form>
 </main></body></html>`))
 
-func adminRoutes(c config, web *centeroidc.Web, enrollment centerenroll.Service, store *centerenroll.JSONRegistry, auth *edgeauth.Authority) http.Handler {
+func adminRoutes(c config, web *centeroidc.Web, enrollment centerenroll.Service, revoke func(context.Context, storeprotocol.RevokeNodeRequest) error, auth *edgeauth.Authority) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/auth/", web.Routes())
 	for _, route := range []string{"GET /{$}", "POST /invite", "POST /revoke", "POST /output-key"} {
@@ -73,7 +75,7 @@ func adminRoutes(c config, web *centeroidc.Web, enrollment centerenroll.Service,
 						err = edgeauth.ErrDenied
 					}
 				case "/revoke":
-					err = store.Revoke(ctx, centeridentity.Node{Role: centeridentity.Role(role), ID: node}, actor.ID)
+					err = revoke(ctx, storeprotocol.RevokeNodeRequest{Node: centeridentity.Node{Role: centeridentity.Role(role), ID: node}, Actor: actor.ID})
 					page.Message = "Node revoked"
 				case "/output-key":
 					var raw []byte

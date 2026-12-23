@@ -61,7 +61,7 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 		guard.allowed[tool.name] = true
 	}
 	ready := make(chan struct{})
-	handler := taskTools{jobs: c.Jobs, post: func(ctx context.Context, ref engine.AgentRef, event engine.Event) (engine.EventSeq, error) {
+	handler := taskTools{jobs: c.Jobs, listExecutors: c.ListExecutors, post: func(ctx context.Context, ref engine.AgentRef, event engine.Event) (engine.EventSeq, error) {
 		select {
 		case <-ready:
 		case <-ctx.Done():

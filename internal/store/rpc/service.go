@@ -12,6 +12,18 @@ import (
 // The legacy dispatch profile and the trusted Unix handler stay separate.
 func ServiceHandler(local http.Handler, store storeprotocol.Dispatch, config centerservicetls.Config) http.Handler {
 	dispatch := NetworkHandler(store, config.Peers)
+	var enrollment http.Handler
+	if authority, ok := store.(storeprotocol.NodeAuthority); ok {
+		enrollment = EnrollmentHandler(authority)
+	}
+	directories := make(map[string]http.Handler)
+	if directory, ok := store.(workerDirectory); ok {
+		for peer, id := range config.Peers {
+			if config.Roles[peer] == "worker" {
+				directories[peer] = workerDirectoryHandler(id, directory)
+			}
+		}
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		peer := centerservicetls.PeerID(r)
 		id := config.Peers[peer]
@@ -29,8 +41,20 @@ func ServiceHandler(local http.Handler, store storeprotocol.Dispatch, config cen
 			}
 			dispatch.ServeHTTP(w, r)
 		case "key-service":
-			if r.URL.Path == "/v1/job" || r.URL.Path == "/v1/get-sealed" || r.URL.Path == "/v1/workspace-access" {
+			if keyServiceOperation(r.URL.Path) {
 				local.ServeHTTP(w, r)
+				return
+			}
+			http.NotFound(w, r)
+		case "enrollment":
+			if enrollment != nil {
+				enrollment.ServeHTTP(w, r)
+				return
+			}
+			http.NotFound(w, r)
+		case "worker":
+			if directory := directories[peer]; directory != nil {
+				directory.ServeHTTP(w, r)
 				return
 			}
 			http.NotFound(w, r)
@@ -50,7 +74,7 @@ func centerOperation(path string) bool {
 		return false
 	}
 	switch strings.TrimPrefix(path, "/v1/") {
-	case "handoff-workspace", "apply-node-route", "lookup", "evaluate-execution", "worker-sign-key",
+	case "handoff-workspace", "node-binding", "lookup", "evaluate-execution", "worker-sign-key",
 		"create-workspace", "list-workspaces", "create-agent", "list-agents", "append-message", "list-messages",
 		"execution-policy", "change-policy-grant", "change-policy-delegation", "agent-executor-access", "set-agent-executor-access",
 		"record-tool-call", "list-tool-calls", "get-envelope", "submit-sealed-job", "put-sealed", "get-sealed",
@@ -59,4 +83,31 @@ func centerOperation(path string) bool {
 		return true
 	}
 	return false
+}
+
+// RuntimeHandler limits the Unix socket shared by the local Center and Key
+// Service to their runtime APIs. Enrollment writes use its own listener.
+func RuntimeHandler(local http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if centerOperation(r.URL.Path) || keyServiceOperation(r.URL.Path) {
+			local.ServeHTTP(w, r)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/attach", "/v1/detach", "/v1/expire", "/v1/submit", "/v1/pending", "/v1/claim",
+			"/v1/check-offer", "/v1/acknowledge", "/v1/mark-unknown", "/v1/finish":
+			local.ServeHTTP(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+}
+
+func keyServiceOperation(path string) bool {
+	switch path {
+	case "/v1/job", "/v1/get-sealed", "/v1/workspace-access", "/v1/node-binding":
+		return true
+	default:
+		return false
+	}
 }

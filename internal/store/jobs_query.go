@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
@@ -91,6 +92,27 @@ func (j *JSON) ExecutorsForAgent(ctx context.Context, scope storeprotocol.JobSco
 	if err := j.check(ctx); err != nil {
 		return nil, err
 	}
+	return j.executorsForAgent(scope), nil
+}
+
+func (j *JSON) WorkerExecutors(ctx context.Context, worker string, origin storeprotocol.ChatOrigin) ([]storeprotocol.AvailableExecutor, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.check(ctx); err != nil {
+		return nil, err
+	}
+	origin.WorkerID = worker
+	if j.state.AuthorityKeys[worker] == ([32]byte{}) || !j.state.nodeActive(centeridentity.Node{Role: centeridentity.Worker, ID: worker}) {
+		return nil, storeprotocol.ErrFenced
+	}
+	scope, err := j.resolveAgentScope(origin)
+	if err != nil {
+		return nil, err
+	}
+	return j.executorsForAgent(scope), nil
+}
+
+func (j *JSON) executorsForAgent(scope storeprotocol.JobScope) []storeprotocol.AvailableExecutor {
 	allowed := map[string]storeprotocol.AvailableExecutor{}
 	for k, grant := range j.state.agentGrants(scope.User, scope.WorkspaceID, scope.AgentID) {
 		node := j.state.Executors[k.executorID]
@@ -110,7 +132,7 @@ func (j *JSON) ExecutorsForAgent(ctx context.Context, scope storeprotocol.JobSco
 		out = append(out, executor)
 	}
 	slices.SortFunc(out, func(a, b storeprotocol.AvailableExecutor) int { return strings.Compare(a.ID, b.ID) })
-	return out, nil
+	return out
 }
 
 func (j *JSON) CancelAgentJob(ctx context.Context, scope storeprotocol.JobScope, id string) (storeprotocol.Job, error) {

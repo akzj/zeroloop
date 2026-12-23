@@ -13,16 +13,11 @@ func ServiceHandler(routes http.Handler, roles map[string]string) http.Handler {
 		switch roles[centerservicetls.PeerID(r)] {
 		case "center":
 			switch r.URL.Path {
-			case NodeRoutesPath, "/internal/node-binding", ChallengePath, BindPath, SubmitPath, CollectPath:
+			case ChallengePath, BindPath, SubmitPath, CollectPath:
 				routes.ServeHTTP(w, r)
 				return
 			}
 			if strings.HasPrefix(r.URL.Path, StatusPath) {
-				routes.ServeHTTP(w, r)
-				return
-			}
-		case "key-service":
-			if r.URL.Path == "/internal/node-binding" {
 				routes.ServeHTTP(w, r)
 				return
 			}

@@ -1,4 +1,4 @@
-// zeroloop-enrollment owns node identity and HPKE binding issuance.
+// zeroloop-enrollment issues node certificates and HPKE bindings.
 package main
 
 import (
@@ -29,6 +29,9 @@ import (
 	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/servicehttp"
 	"github.com/akzj/zeroloop/internal/serviceunix"
+	"github.com/akzj/zeroloop/internal/storeclient"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
+	"github.com/gin-gonic/gin"
 )
 
 type listener struct {
@@ -36,22 +39,21 @@ type listener struct {
 }
 
 type config struct {
-	Directory, Socket, KeyServiceSocket                                    string
-	NetworkConfig, KeyServiceNetworkConfig                                 string
-	CA, CAKey, TrustDomain, BindingKey                                     string
-	AdminOrigin, OIDCIssuer, OIDCClientID, OIDCSecretEnv, ApprovalTokenEnv string
-	Admin, Redemption                                                      listener
-	Admins                                                                 []centerpolicy.Subject
+	Directory, Socket, KeyServiceSocket                                     string
+	NetworkConfig, KeyServiceNetworkConfig, StoreSocket, StoreNetworkConfig string
+	CA, CAKey, TrustDomain, BindingKey                                      string
+	AdminOrigin, OIDCIssuer, OIDCClientID, OIDCSecretEnv, ApprovalTokenEnv  string
+	Admin, Redemption                                                       listener
+	Admins                                                                  []centerpolicy.Subject
 }
 
 func main() {
 	path := flag.String("config", "", "required configuration file")
-	importPath := flag.String("import-registry", "", "offline import from trusted Store snapshot")
-	csrPath := flag.String("issue-csr", "", "offline reissue for a registered node with the same TLS key")
+	csrPath := flag.String("issue-csr", "", "reissue for a registered node with the same TLS key")
 	node := flag.String("node", "", "reissue node ID")
 	role := flag.String("role", "", "reissue node role")
 	flag.Parse()
-	if *path == "" || flag.NArg() != 0 || (*importPath != "" && *csrPath != "") || (*csrPath == "" && (*node != "" || *role != "")) {
+	if *path == "" || flag.NArg() != 0 || (*csrPath == "" && (*node != "" || *role != "")) {
 		log.Fatal("-config is required")
 	}
 	f, err := os.Open(*path)
@@ -65,12 +67,6 @@ func main() {
 	_ = f.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if *importPath != "" {
-		if err := importNodes(c, *importPath); err != nil {
-			log.Fatal(err)
-		}
-		return
-	}
 	if *csrPath != "" {
 		certificate, err := issueExisting(ctx, c, *csrPath, *node, centeridentity.Role(*role))
 		if err != nil {
@@ -80,6 +76,9 @@ func main() {
 			log.Fatal(err)
 		}
 		return
+	}
+	if os.Getenv("GIN_MODE") == "" {
+		gin.SetMode(gin.ReleaseMode)
 	}
 	if err := run(ctx, c); err != nil {
 		log.Fatal(err)
@@ -96,10 +95,15 @@ func run(ctx context.Context, c config) error {
 	if err := os.MkdirAll(c.Directory, 0700); err != nil {
 		return err
 	}
-	local, err := openRegistry(c.Directory)
+	local, err := centerenroll.OpenRegistry(filepath.Join(c.Directory, "registry.json"))
 	if err != nil {
 		return err
 	}
+	nodeStore, err := storeclient.Connect(c.StoreSocket, c.StoreNetworkConfig)
+	if err != nil {
+		return err
+	}
+	defer nodeStore.CloseIdleConnections()
 	ca, roots, err := centerenroll.LoadLocalCA(c.CA, c.CAKey, c.TrustDomain)
 	if err != nil {
 		return err
@@ -113,7 +117,7 @@ func run(ctx context.Context, c config) error {
 		return err
 	}
 	defer approval.Close()
-	authority, err := edgeauth.OpenAuthority(filepath.Join(c.Directory, "hpke.json"), local, roots, c.TrustDomain, bindingKey,
+	authority, err := edgeauth.OpenAuthority(filepath.Join(c.Directory, "hpke.json"), nodeStore, roots, c.TrustDomain, bindingKey,
 		func(ctx context.Context, node string, request edgeauth.Request) (any, error) {
 			var result any
 			var err error
@@ -140,7 +144,19 @@ func run(ctx context.Context, c config) error {
 		return err
 	}
 	enrollment := centerenroll.Service{Store: local}
-	issuer := centerenroll.Issuer{Enrollment: enrollment, Signer: ca, Roots: roots, TrustDomain: c.TrustDomain}
+	issuer := centerenroll.Issuer{Enrollment: enrollment, Signer: ca, Roots: roots, TrustDomain: c.TrustDomain,
+		Admit: func(ctx context.Context, invitationID string) error {
+			binding, actor, err := local.CertificateBinding(ctx, invitationID)
+			if err != nil {
+				return err
+			}
+			route := binding.Route
+			return nodeStore.EnrollNode(ctx, storeprotocol.EnrollNodeRequest{
+				Node: centeridentity.Node{Role: route.Role, ID: route.ID}, Name: route.ExecutorName,
+				TLSHash: binding.TLSHash, WorkerSignKey: route.WorkerSignKey, Actor: actor,
+			})
+		},
+	}
 	login, err := centeroidc.New(ctx, centeroidc.Config{
 		Issuer: c.OIDCIssuer, ClientID: c.OIDCClientID, ClientSecret: os.Getenv(c.OIDCSecretEnv), RedirectURL: c.AdminOrigin + "/auth/callback",
 	}, new(centeroidc.MemoryFlows), nil)
@@ -151,7 +167,7 @@ func run(ctx context.Context, c config) error {
 	if err != nil {
 		return err
 	}
-	admin := adminRoutes(c, web, enrollment, local, authority)
+	admin := adminRoutes(c, web, enrollment, nodeStore.RevokeNode, authority)
 	adminListener, err := net.Listen("tcp", c.Admin.Address)
 	if err != nil {
 		return err
@@ -170,9 +186,7 @@ func run(ctx context.Context, c config) error {
 
 	adminServer := httpServer(admin)
 	redemptionServer := httpServer(issuer.RedemptionHandler())
-	internalRoutes := http.NewServeMux()
-	internalRoutes.Handle("GET "+edgeauth.NodeRoutesPath, edgeauth.NodeRoutesHandler(local))
-	internalRoutes.Handle("/", authority.Routes())
+	internalRoutes := authority.Routes()
 	var networkAddress string
 	var networkServer *http.Server
 	if c.NetworkConfig != "" {

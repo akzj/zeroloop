@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -36,7 +37,14 @@ func TestWorkerRedeemWritesCreds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var attempts atomic.Int32
 	issuer := centerenroll.Issuer{
+		Admit: func(context.Context, string) error {
+			if attempts.Add(1) == 1 {
+				return storeprotocol.ErrUnavailable
+			}
+			return nil
+		},
 		Enrollment:  centerenroll.Service{Store: store},
 		Signer:      local,
 		Roots:       roots,
@@ -75,13 +83,21 @@ func TestWorkerRedeemWritesCreds(t *testing.T) {
 
 	outDir := filepath.Join(dir, "out")
 	var stderr bytes.Buffer
-	code := runRedeem(ctx, []string{
+	args := []string{
 		"-enroll-url", srv.URL,
 		"-ca", caPath,
 		"-invite-id", creds.ID,
 		"-token", creds.Token,
 		"-out-dir", outDir,
-	}, &stderr)
+	}
+	if code := runRedeem(ctx, args, &stderr); code == 0 {
+		t.Fatal("redeem succeeded while Store was unavailable")
+	}
+	if _, err := os.Stat(filepath.Join(outDir, "certificate.pem")); !os.IsNotExist(err) {
+		t.Fatalf("certificate written before Store commit: %v", err)
+	}
+	stderr.Reset()
+	code := runRedeem(ctx, args, &stderr)
 	if code != 0 {
 		t.Fatalf("redeem exit %d: %s", code, stderr.String())
 	}

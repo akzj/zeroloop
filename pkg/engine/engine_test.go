@@ -1,0 +1,544 @@
+package engine_test
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"reflect"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/akzj/zeroloop/internal/workeragent/jsonstore"
+	"github.com/akzj/zeroloop/pkg/engine"
+)
+
+type modelInput struct {
+	engine.ModelInput
+	Messages []engine.Message
+}
+
+type modelFunc func(context.Context, modelInput) (engine.ModelOutput, error)
+
+func (f modelFunc) Generate(ctx context.Context, input engine.ModelInput) (engine.ModelOutput, error) {
+	entries, err := input.History.ReadAfter(ctx, 0)
+	if err != nil {
+		return engine.ModelOutput{}, err
+	}
+	view := modelInput{ModelInput: input}
+	for _, entry := range entries {
+		view.Messages = append(view.Messages, entry.Message)
+	}
+	return f(ctx, view)
+}
+
+type handlerFunc func(context.Context, engine.AgentRef, engine.Delivery) error
+
+func (f handlerFunc) Handle(ctx context.Context, ref engine.AgentRef, delivery engine.Delivery) error {
+	return f(ctx, ref, delivery)
+}
+
+var agent = engine.AgentRef{WorkspaceID: "workspace", AgentID: "agent"}
+
+func TestEngineContinuesUntilWaitAndDeliversToolResults(t *testing.T) {
+	ctx := t.Context()
+	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
+	second := engine.AgentRef{WorkspaceID: "another", AgentID: agent.AgentID}
+	calls := make(chan modelInput, 10)
+	peerCalls := make(chan modelInput, 1)
+	result := engine.Event{ID: "result", Kind: engine.ToolResult, CallID: "search-call"}
+	pendingAtWait := engine.Event{ID: "at-wait", Kind: engine.UserMessage}
+	var eng engine.Engine
+	deliveries := make(chan engine.Delivery, 5)
+	firstCalls := 0
+
+	options := optionsFor(store, func(ctx context.Context, input modelInput) (engine.ModelOutput, error) {
+		if input.Agent == second {
+			peerCalls <- input
+			return wait(), nil
+		}
+		calls <- input
+		firstCalls++
+		switch firstCalls {
+		case 1:
+			return output(engine.Message{Kind: engine.AssistantMessage, Payload: json.RawMessage(`"working"`)}), nil
+		case 2:
+			return output(engine.Message{Kind: engine.ToolCall, ToolName: "search", CallID: result.CallID}), nil
+		case 3:
+			if _, err := eng.Post(ctx, agent, pendingAtWait); err != nil {
+				return engine.ModelOutput{}, err
+			}
+		}
+		return wait(), nil
+	})
+	options.Handler = handlerFunc(func(ctx context.Context, ref engine.AgentRef, d engine.Delivery) error {
+		deliveries <- d
+		if d.Message.Kind == engine.ToolCall {
+			_, err := eng.Post(ctx, ref, result)
+			return err
+		}
+		return nil
+	})
+	eng = newEngine(t, options)
+	createAgent(t, eng, agent)
+	createAgent(t, eng, second)
+	post(t, eng, agent, engine.Event{ID: "initial", Kind: engine.UserMessage})
+	post(t, eng, second, engine.Event{ID: "second", Kind: engine.UserMessage})
+
+	for _, want := range []engine.MessageKind{
+		engine.UserMessage, engine.AssistantMessage, engine.ToolResult, engine.UserMessage,
+	} {
+		input := receive(t, calls)
+		messages := input.Messages
+		if input.Agent != agent || messages[len(messages)-1].Kind != want {
+			t.Fatalf("last message should be %q, input was %+v", want, input)
+		}
+	}
+	if input := receive(t, peerCalls); input.Agent != second {
+		t.Fatalf("second workspace did not run its own input: %+v", input)
+	}
+	for _, kind := range []engine.MessageKind{engine.AssistantMessage, engine.ToolCall} {
+		if delivered := receive(t, deliveries); delivered.Message.Kind != kind {
+			t.Fatalf("expected %q to be delivered, got %+v", kind, delivered)
+		}
+	}
+	awaitState(t, eng, agent, engine.Waiting)
+	if seq := post(t, eng, agent, result); seq != 2 {
+		t.Fatalf("duplicate result sequence = %d, want 2", seq)
+	}
+	_, err := eng.Post(ctx, agent, engine.Event{ID: "other-result", Kind: engine.ToolResult, CallID: result.CallID})
+	if !errors.Is(err, engine.ErrConflict) {
+		t.Fatalf("second final result should conflict: %v", err)
+	}
+	post(t, eng, agent, engine.Event{ID: "wake", Kind: engine.UserMessage})
+	input := receive(t, calls)
+	if got := input.Messages[len(input.Messages)-1].EventID; got != "wake" {
+		t.Fatalf("wake input = %q", got)
+	}
+	awaitState(t, eng, agent, engine.Waiting)
+}
+
+func TestStartupRecoversPendingBeforeNotificationAndKeepsStoppedAgent(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "data.json")
+	store := openStore(t, path)
+	stopped := engine.AgentRef{WorkspaceID: agent.WorkspaceID, AgentID: "stopped"}
+	must(t, store.CreateWorkspace(ctx, agent.WorkspaceID))
+	must(t, store.CreateAgent(ctx, agent, engine.Checkpoint{State: engine.Waiting}))
+	must(t, store.CreateAgent(ctx, stopped, engine.Checkpoint{State: engine.Stopped}))
+	event := engine.Event{ID: "saved", Kind: engine.UserMessage, Payload: json.RawMessage(`{"body": "saved"}`)}
+	for _, ref := range []engine.AgentRef{agent, stopped} {
+		seq, err := store.Append(ctx, ref, event)
+		must(t, err)
+		if seq != 1 {
+			t.Fatalf("first event sequence = %d", seq)
+		}
+	}
+
+	calls := make(chan modelInput, 3)
+	eng := newEngine(t, optionsFor(openStore(t, path), func(_ context.Context, input modelInput) (engine.ModelOutput, error) {
+		calls <- input
+		return wait(), nil
+	}))
+	input := receive(t, calls)
+	if input.Agent != agent || len(input.Messages) != 1 || input.Messages[0].EventID != event.ID || input.Messages[0].At.IsZero() {
+		t.Fatalf("waiting agent did not recover pending input: %+v", input)
+	}
+	awaitState(t, eng, agent, engine.Waiting)
+	status, err := eng.Status(ctx, stopped)
+	must(t, err)
+	if status.State != engine.Stopped {
+		t.Fatalf("unexpected state: %+v", status)
+	}
+	must(t, eng.Resume(ctx, stopped))
+	if input := receive(t, calls); input.Agent != stopped || input.Messages[0].EventSeq != 1 {
+		t.Fatalf("stopped agent did not recover pending input: %+v", input)
+	}
+	// Dedupe metadata must survive both consumption and reopening the file.
+	awaitState(t, eng, stopped, engine.Waiting)
+	must(t, eng.Close(ctx))
+	seq, err := openStore(t, path).Append(ctx, stopped, event)
+	must(t, err)
+	if seq != 1 {
+		t.Fatalf("reopened store did not deduplicate: %d", seq)
+	}
+}
+
+func TestPostPersistsRunnableAgentAndRejectsConflictingEvent(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "agents")
+	store := openStore(t, path)
+	must(t, store.CreateWorkspace(ctx, agent.WorkspaceID))
+	must(t, store.CreateAgent(ctx, agent, engine.Checkpoint{State: engine.Waiting}))
+	_, err := store.Append(ctx, agent, engine.Event{ID: "committed", Kind: engine.UserMessage})
+	must(t, err)
+	reopened := openStore(t, path)
+	ready, err := reopened.ListRunnable(ctx, 4)
+	must(t, err)
+	if !reflect.DeepEqual(ready, []engine.AgentRef{agent}) {
+		t.Fatalf("durable readiness: %v", ready)
+	}
+	_, err = reopened.Append(ctx, agent, engine.Event{ID: "committed", Kind: engine.UserMessage, Payload: json.RawMessage(`"different"`)})
+	if !errors.Is(err, engine.ErrConflict) {
+		t.Fatalf("expected conflicting event, got %v", err)
+	}
+}
+
+func TestCloseKeepsInterruptedRunRecoverable(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "data.json")
+	store := openStore(t, path)
+	block := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	options := optionsFor(store, func(ctx context.Context, _ modelInput) (engine.ModelOutput, error) {
+		entered <- struct{}{}
+		select {
+		case <-block:
+			return wait(), nil
+		case <-ctx.Done():
+			return engine.ModelOutput{}, ctx.Err()
+		}
+	})
+	eng, err := engine.New(ctx, options)
+	must(t, err)
+	createAgent(t, eng, agent)
+	post(t, eng, agent, engine.Event{ID: "first", Kind: engine.UserMessage})
+	receive(t, entered)
+
+	closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	must(t, eng.Close(closeCtx))
+	close(block)
+
+	record, err := openStore(t, path).Load(ctx, agent)
+	must(t, err)
+	if record.Checkpoint.State != engine.Running {
+		t.Fatalf("shutdown checkpoint state = %q, want running", record.Checkpoint.State)
+	}
+	if len(record.Checkpoint.Deliveries) != 0 {
+		t.Fatalf("unexpected deliveries after clean shutdown: %+v", record.Checkpoint.Deliveries)
+	}
+}
+
+func TestStartupReplaysUnacknowledgedDeliveryWithOriginalID(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "data.json")
+	calls := make(chan engine.Delivery, 1)
+	options := optionsFor(openStore(t, path), func(context.Context, modelInput) (engine.ModelOutput, error) {
+		return output(engine.Message{Kind: engine.ToolCall, ToolName: "lookup", CallID: "original"}), nil
+	})
+	options.Handler = handlerFunc(func(ctx context.Context, _ engine.AgentRef, delivery engine.Delivery) error {
+		calls <- delivery
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	eng := newEngine(t, options)
+	createAgent(t, eng, agent)
+	post(t, eng, agent, engine.Event{ID: "first", Kind: engine.UserMessage})
+	original := receive(t, calls)
+	must(t, eng.Close(ctx))
+
+	replayed := make(chan engine.Delivery, 1)
+	options = optionsFor(openStore(t, path), func(context.Context, modelInput) (engine.ModelOutput, error) {
+		return wait(), nil
+	})
+	options.Handler = handlerFunc(func(_ context.Context, _ engine.AgentRef, delivery engine.Delivery) error {
+		replayed <- delivery
+		return nil
+	})
+	eng = newEngine(t, options)
+	if next := receive(t, replayed); next.ID != original.ID || next.Message.CallID != original.Message.CallID {
+		t.Fatalf("delivery identity changed on replay: original=%+v replayed=%+v", original, next)
+	}
+	awaitState(t, eng, agent, engine.Waiting)
+}
+
+func TestStopAndResumeWaitForPreviousRunToRelease(t *testing.T) {
+	ctx := t.Context()
+	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
+	release := make(chan struct{})
+	deferFunc := sync.OnceFunc(func() { close(release) })
+	calls := make(chan modelInput, 3)
+	options := optionsFor(store, func(_ context.Context, input modelInput) (engine.ModelOutput, error) {
+		calls <- input
+		if len(input.Messages) == 1 {
+			<-release
+			return output(engine.Message{Kind: engine.AssistantMessage}), nil
+		}
+		return wait(), nil
+	})
+	eng := newEngine(t, options)
+	defer deferFunc()
+	createAgent(t, eng, agent)
+	post(t, eng, agent, engine.Event{ID: "first", Kind: engine.UserMessage})
+	receive(t, calls)
+	must(t, eng.Stop(ctx, agent))
+	post(t, eng, agent, engine.Event{ID: "stopped", Kind: engine.UserMessage})
+	must(t, eng.Resume(ctx, agent))
+	status, err := eng.Status(ctx, agent)
+	must(t, err)
+	if status.State != engine.Waiting {
+		t.Fatalf("resume should be queued behind old ownership: %+v", status)
+	}
+	deferFunc()
+	if got := messageIDs(receive(t, calls)); !reflect.DeepEqual(got, []string{"first", "stopped"}) {
+		t.Fatalf("obsolete run committed or input was lost: %v", got)
+	}
+	awaitState(t, eng, agent, engine.Waiting)
+}
+
+type failingStore struct {
+	engine.Store
+}
+
+func (s *failingStore) Commit(ctx context.Context, ref engine.AgentRef, expected engine.Revision, next engine.Checkpoint, messages []engine.Message) (engine.Revision, error) {
+	if next.ConsumedThrough == 1 && next.State == engine.Running {
+		return 0, errors.New("injected pre-model checkpoint failure")
+	}
+	return s.Store.Commit(ctx, ref, expected, next, messages)
+}
+
+func TestCheckpointFailurePreventsModelCall(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
+	calls := make(chan modelInput, 1)
+	options := optionsFor(store, func(_ context.Context, input modelInput) (engine.ModelOutput, error) {
+		calls <- input
+		return wait(), nil
+	})
+	options.Store = &failingStore{Store: store}
+	eng := newEngine(t, options)
+	createAgent(t, eng, agent)
+	post(t, eng, agent, engine.Event{ID: "pending", Kind: engine.UserMessage})
+	if status := awaitFailure(t, eng, agent); status.State != engine.Waiting {
+		t.Fatalf("state after failure: %+v", status)
+	}
+	select {
+	case <-calls:
+		t.Fatal("model called after checkpoint failure")
+	default:
+	}
+	pending, err := store.ReadAfter(t.Context(), agent, 0)
+	must(t, err)
+	if len(pending) != 1 || pending[0].ID != "pending" {
+		t.Fatalf("pending input was lost: %+v", pending)
+	}
+}
+
+func TestWaitBeforeToolDoesNotDispatch(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
+	dispatched := make(chan engine.Delivery, 1)
+	options := optionsFor(store, func(context.Context, modelInput) (engine.ModelOutput, error) {
+		return output(
+			engine.Message{Kind: engine.Wait, CallID: "wait-1", ToolName: "wait"},
+			engine.Message{Kind: engine.ToolCall, ToolName: "tool", CallID: "one"},
+		), nil
+	})
+	options.Handler = handlerFunc(func(_ context.Context, _ engine.AgentRef, d engine.Delivery) error {
+		dispatched <- d
+		return nil
+	})
+	eng := newEngine(t, options)
+	createAgent(t, eng, agent)
+	post(t, eng, agent, engine.Event{ID: "first", Kind: engine.UserMessage})
+	if status := awaitFailure(t, eng, agent); status.State != engine.Waiting {
+		t.Fatalf("state after failure: %+v", status)
+	}
+	select {
+	case delivery := <-dispatched:
+		t.Fatalf("dispatched invalid turn: %+v", delivery)
+	default:
+	}
+}
+
+func TestTextAndToolThenWaitAreDelivered(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
+	dispatched := make(chan engine.Delivery, 2)
+	step := 0
+	options := optionsFor(store, func(context.Context, modelInput) (engine.ModelOutput, error) {
+		step++
+		if step == 1 {
+			return output(
+				engine.Message{Kind: engine.AssistantMessage, Payload: json.RawMessage(`"working"`)},
+				engine.Message{Kind: engine.ToolCall, ToolName: "tool", CallID: "one", Payload: json.RawMessage(`{}`)},
+				engine.Message{Kind: engine.Wait, CallID: "wait-1", ToolName: "wait"},
+			), nil
+		}
+		return wait(), nil
+	})
+	options.Handler = handlerFunc(func(_ context.Context, _ engine.AgentRef, d engine.Delivery) error {
+		dispatched <- d
+		return nil
+	})
+	eng := newEngine(t, options)
+	createAgent(t, eng, agent)
+	post(t, eng, agent, engine.Event{ID: "first", Kind: engine.UserMessage})
+	first := receive(t, dispatched)
+	second := receive(t, dispatched)
+	if first.Message.Kind != engine.AssistantMessage || second.Message.Kind != engine.ToolCall {
+		t.Fatalf("unexpected deliveries: %+v %+v", first, second)
+	}
+	post(t, eng, agent, engine.Event{ID: "result", Kind: engine.ToolResult, CallID: "one"})
+	awaitState(t, eng, agent, engine.Waiting)
+}
+
+func TestLastExchangePersistsOnSuccessAndFailure(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
+	calls := make(chan int, 2)
+	n := 0
+	eng := newEngine(t, optionsFor(store, func(context.Context, modelInput) (engine.ModelOutput, error) {
+		n++
+		calls <- n
+		out := engine.ModelOutput{}
+		if n == 1 {
+			out.Exchange.Request = json.RawMessage(`{"n":1}`)
+			out.Exchange.Response = json.RawMessage(`{"ok":true}`)
+			out.Messages = wait().Messages
+			return out, nil
+		}
+		out.Exchange.Request = json.RawMessage(`{"n":2}`)
+		out.Exchange.Response = json.RawMessage(`{"ok":false}`)
+		return out, errors.New("provider down")
+	}))
+	createAgent(t, eng, agent)
+	post(t, eng, agent, engine.Event{ID: "go", Kind: engine.UserMessage})
+	if got := receive(t, calls); got != 1 {
+		t.Fatalf("first call = %d", got)
+	}
+	awaitState(t, eng, agent, engine.Waiting)
+	record, err := store.Load(t.Context(), agent)
+	must(t, err)
+	assertExchange(t, record.Checkpoint.LastExchange, `{"n":1}`, `{"ok":true}`)
+
+	post(t, eng, agent, engine.Event{ID: "again", Kind: engine.UserMessage})
+	if got := receive(t, calls); got != 2 {
+		t.Fatalf("second call = %d", got)
+	}
+	awaitFailure(t, eng, agent)
+	record, err = store.Load(t.Context(), agent)
+	must(t, err)
+	assertExchange(t, record.Checkpoint.LastExchange, `{"n":2}`, `{"ok":false}`)
+}
+
+func assertExchange(t *testing.T, got *engine.ModelExchange, wantRequest, wantResponse string) {
+	t.Helper()
+	if got == nil {
+		t.Fatal("expected last_exchange")
+	}
+	var request, response, wantReq, wantResp any
+	must(t, json.Unmarshal(got.Request, &request))
+	must(t, json.Unmarshal(got.Response, &response))
+	must(t, json.Unmarshal([]byte(wantRequest), &wantReq))
+	must(t, json.Unmarshal([]byte(wantResponse), &wantResp))
+	if !reflect.DeepEqual(request, wantReq) || !reflect.DeepEqual(response, wantResp) {
+		t.Fatalf("exchange = {request:%s response:%s}", got.Request, got.Response)
+	}
+}
+
+func optionsFor(store *jsonstore.Store, model modelFunc) engine.Options {
+	return engine.Options{
+		Model: model, Store: store,
+		Handler: handlerFunc(func(context.Context, engine.AgentRef, engine.Delivery) error { return nil }),
+	}
+}
+
+func openStore(t *testing.T, path string) *jsonstore.Store {
+	t.Helper()
+	store, err := jsonstore.Open(path)
+	must(t, err)
+	return store
+}
+
+func newEngine(t *testing.T, options engine.Options) engine.Engine {
+	t.Helper()
+	eng, err := engine.New(t.Context(), options)
+	must(t, err)
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		must(t, eng.Close(ctx))
+	})
+	return eng
+}
+
+func createAgent(t *testing.T, eng engine.Engine, ref engine.AgentRef) {
+	t.Helper()
+	if err := eng.CreateWorkspace(t.Context(), ref.WorkspaceID); !errors.Is(err, engine.ErrExists) {
+		must(t, err)
+	}
+	must(t, eng.CreateAgent(t.Context(), ref))
+}
+
+func post(t *testing.T, eng engine.Engine, ref engine.AgentRef, event engine.Event) engine.EventSeq {
+	t.Helper()
+	seq, err := eng.Post(t.Context(), ref, event)
+	must(t, err)
+	return seq
+}
+
+func awaitState(t *testing.T, eng engine.Engine, ref engine.AgentRef, want engine.State) engine.Status {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		status, err := eng.Status(t.Context(), ref)
+		must(t, err)
+		if status.State == want {
+			return status
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("state: %+v, want %s", status, want)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func awaitFailure(t *testing.T, eng engine.Engine, ref engine.AgentRef) engine.Status {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		status, err := eng.Status(t.Context(), ref)
+		must(t, err)
+		if status.Failure != "" {
+			return status
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected failure in status: %+v", status)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+func receive[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case value := <-ch:
+		return value
+	case <-time.After(5 * time.Second):
+		t.Fatal("expected work did not arrive")
+		var zero T
+		return zero
+	}
+}
+
+func messageIDs(input modelInput) []string {
+	var ids []string
+	for _, message := range input.Messages {
+		ids = append(ids, message.EventID)
+	}
+	return ids
+}
+
+func output(messages ...engine.Message) engine.ModelOutput {
+	return engine.ModelOutput{Messages: messages}
+}
+
+func wait() engine.ModelOutput {
+	return output(engine.Message{Kind: engine.Wait})
+}
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}

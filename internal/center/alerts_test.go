@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/akzj/zeroloop/internal/centeralert"
+	"github.com/akzj/zeroloop/internal/center/centeralert"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 )
 

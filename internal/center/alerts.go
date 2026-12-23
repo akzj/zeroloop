@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
-	"github.com/akzj/zeroloop/internal/centeralert"
+	"github.com/akzj/zeroloop/internal/center/centeralert"
 	"github.com/akzj/zeroloop/internal/centeroidc"
 )
 

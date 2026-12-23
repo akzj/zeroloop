@@ -11,32 +11,8 @@ import (
 	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
 )
 
-// RedemptionPath belongs to a dedicated enrollment listener, not the browser
-// login or runtime Executor listener.
-const RedemptionPath = "/v1/executor/enrollment/redeem"
-
-// WorkerRedemptionPath is the Worker invite redeem route on the enrollment listener.
-const WorkerRedemptionPath = "/v1/worker/enrollment/redeem"
-
 // Allow the JSON/base64 representation of the 4096-byte CSR plus credentials.
 const maxRedemptionBody = 8 << 10
-
-type redemptionRequest struct {
-	InvitationID string `json:"invitation_id"`
-	Token        string `json:"token"`
-	CSR          []byte `json:"csr_der"`
-}
-
-type workerRedemptionRequest struct {
-	InvitationID  string `json:"invitation_id"`
-	Token         string `json:"token"`
-	CSR           []byte `json:"csr_der"`
-	SignPublicKey []byte `json:"sign_public_key"` // raw ed25519 public key (32 bytes)
-}
-
-type redemptionResponse struct {
-	Certificate []byte `json:"certificate_der"`
-}
 
 // RedemptionHandler exposes Executor and Worker invitation redemption only.
 func (i Issuer) RedemptionHandler() http.Handler {
@@ -45,7 +21,7 @@ func (i Issuer) RedemptionHandler() http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		path := r.URL.EscapedPath()
 		switch path {
-		case RedemptionPath, WorkerRedemptionPath:
+		case enrollmentprotocol.RedemptionPath, enrollmentprotocol.WorkerRedemptionPath:
 		default:
 			http.NotFound(w, r)
 			return
@@ -73,8 +49,8 @@ func (i Issuer) RedemptionHandler() http.Handler {
 		dec := json.NewDecoder(body)
 		dec.DisallowUnknownFields()
 		var cert []byte
-		if path == WorkerRedemptionPath {
-			var req workerRedemptionRequest
+		if path == enrollmentprotocol.WorkerRedemptionPath {
+			var req enrollmentprotocol.WorkerRedemptionRequest
 			err = dec.Decode(&req)
 			if err == nil {
 				err = requireEOF(dec)
@@ -85,7 +61,7 @@ func (i Issuer) RedemptionHandler() http.Handler {
 			}
 			cert, err = i.IssueWorker(r.Context(), Credentials{ID: req.InvitationID, Token: req.Token}, req.CSR, req.SignPublicKey)
 		} else {
-			var req redemptionRequest
+			var req enrollmentprotocol.RedemptionRequest
 			err = dec.Decode(&req)
 			if err == nil {
 				err = requireEOF(dec)
@@ -108,7 +84,7 @@ func (i Issuer) RedemptionHandler() http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(redemptionResponse{Certificate: cert})
+		_ = json.NewEncoder(w).Encode(enrollmentprotocol.RedemptionResponse{Certificate: cert})
 	})
 }
 

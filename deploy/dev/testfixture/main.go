@@ -11,11 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerexecutor"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerstoreunix"
 	"github.com/akzj/zeroloop/internal/edgeauth"
+	"github.com/akzj/zeroloop/internal/executor/centerexecutor"
 	"github.com/akzj/zeroloop/internal/keyservice"
 )
 

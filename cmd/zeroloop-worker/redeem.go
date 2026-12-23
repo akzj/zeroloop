@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerenroll"
+	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
 )
 
 func runRedeem(ctx context.Context, args []string, log io.Writer) int {
@@ -89,9 +89,8 @@ func redeemWorker(ctx context.Context, opts redeemOpts, log io.Writer) error {
 	if err != nil {
 		return err
 	}
-	body, err := json.Marshal(map[string]any{
-		"invitation_id": opts.inviteID, "token": opts.token,
-		"csr_der": csrDER, "sign_public_key": []byte(signPub),
+	body, err := json.Marshal(enrollmentprotocol.WorkerRedemptionRequest{
+		InvitationID: opts.inviteID, Token: opts.token, CSR: csrDER, SignPublicKey: signPub,
 	})
 	if err != nil {
 		return err
@@ -99,7 +98,7 @@ func redeemWorker(ctx context.Context, opts redeemOpts, log io.Writer) error {
 	tr := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots}}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	url := strings.TrimRight(opts.enrollURL, "/") + centerenroll.WorkerRedemptionPath
+	url := strings.TrimRight(opts.enrollURL, "/") + enrollmentprotocol.WorkerRedemptionPath
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 	if err != nil {
 		return err
@@ -114,9 +113,7 @@ func redeemWorker(ctx context.Context, opts redeemOpts, log io.Writer) error {
 	if res.StatusCode != http.StatusOK {
 		return fmt.Errorf("redeem %d: %s", res.StatusCode, bytes.TrimSpace(raw))
 	}
-	var out struct {
-		Certificate []byte `json:"certificate_der"`
-	}
+	var out enrollmentprotocol.RedemptionResponse
 	if json.Unmarshal(raw, &out) != nil || len(out.Certificate) == 0 {
 		return errors.New("invalid redeem response")
 	}

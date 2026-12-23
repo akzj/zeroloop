@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerschedule"
+	"github.com/akzj/zeroloop/internal/center/centerschedule"
 	"github.com/akzj/zeroloop/internal/centerstore"
 )
 

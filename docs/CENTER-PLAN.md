@@ -37,7 +37,7 @@
 - 阶段 1 验收通过：`go test -race -count=5 ./internal/centerprotocol ./internal/centerstore`、`go build ./...`、`go test ./...`、Web UI Node 回归（33/33）；检查了 Go 格式和新增文件的行尾空白。JSON 验收覆盖重开恢复、坏快照拒绝、写入失败不发布新状态。同一个 JSON 文件只能有一个拥有者，不能让多个 Center 直接打开它。
 - 下一切片（阶段 2）：先冻结「待派发 → 已取得派发权 → 已确认／结果未知 → 最终结果」的条件转换与幂等规则，再实现 Store 适配和 Notify。验收用两个本地 Center 夹具、一个 Store，模拟漏通知和换副本；暂不接公网、LLM 或远程 Shell。
 
-- 阶段 2a：`internal/centerstore` 增加单次派发、幂等提交/结果、连接代次和结果未知；`internal/centerschedule` 增加写前核验、主动补查入口与有界进程内 Notify；`cmd/zeroloop-store` 通过私有 Unix socket 提供同主机开发服务。两套 Center 调度夹具用独立客户端经真实 socket 读写同一 Store，没有公网监听或执行器进程。
+- 阶段 2a：`internal/centerstore` 增加单次派发、幂等提交/结果、连接代次和结果未知；`internal/center/centerschedule` 增加写前核验、主动补查入口与有界进程内 Notify；`cmd/zeroloop-store` 通过私有 Unix socket 提供同主机开发服务。两套 Center 调度夹具用独立客户端经真实 socket 读写同一 Store，没有公网监听或执行器进程。
 - 阶段 2a 定向验收通过：状态机和本地调度 5 轮竞态测试；加入 socket 服务后，相关 4 个包又通过 3 轮竞态测试。覆盖漏通知、并发争抢、排队后撤销、换连接、重开 Store、写入结果未知、跨节点回报拒绝及迟到结果幂等。
 - 下一切片（阶段 2b）：分离 Notify 传输，使 Center 驱动定期补查和超时；明确失联且永不重连的派发何时进入「结果未知」。同主机 socket 不等于跨主机认证，后者须引入独立服务身份后才接入。阶段 3–5 暂未实现。
 
@@ -49,7 +49,7 @@
 - 阶段 3a：节点证书验证要求独立登记的公钥、角色和域，已验签的同 CA 证书不能冒名；连接业务收发可检查当前状态，未知、撤销和过期拒绝。Executor 邀请独占名字，随机短时凭据只存摘要；CSR 使用标准库验证持钥。原子绑定首个公钥，外部签发候选通过独立 CA 和身份验证后，只返回同一份持久证书。竞态测试覆盖并发兑换／签发、重开重取、角色／公钥不符及撤销。签发仍是接口与本地 CA 夹具，没有绑定公网入口或真实签发服务。
 - 阶段 3b 先落 Executor 的限型 WSS 路由：身份由 mTLS + 登记产生，消息只能是本节点任务的确认和结果，收发必须复查；只传不透明内容引用。随后处理 OIDC、管理入口与用户／Agent 权限，前述能力未验收前不开放生产调度。
 
-- 阶段 3b WSS 切片：`internal/centerexecutor` 的受限 Executor 处理器通过本地真实 mTLS/WSS 夹具验证：只接已验证节点的任务确认和结果，返回显式应用 ACK；拒绝 `send_to`，撤销后断线。尚未接到 Center 进程，只传不透明内容引用，不分发脚本。
+- 阶段 3b WSS 切片：`internal/center/centerexecutor` 的受限 Executor 处理器通过本地真实 mTLS/WSS 夹具验证：只接已验证节点的任务确认和结果，返回显式应用 ACK；拒绝 `send_to`，撤销后断线。尚未接到 Center 进程，只传不透明内容引用，不分发脚本。
 - 阶段 3b 授权切片：`internal/centerpolicy` 定义一次权威版本下的用户、Agent、Executor 权限交集；拒绝混用目标身份、任一方拒绝或登记不可用。之后接入 OIDC／显式委托、权威策略实现与派发和启动检查；没有把节点证书当作用户授权。
 
 - 阶段 3b 派发授权：开发 JSON Store 按版本保存明确的三方策略，派发提交和实际写出前均复查。已用排队后撤销夹具验证无写出，且过期策略不能覆盖撤销；重开后恢复策略。相关包 3 轮竞态、全量构建／测试与 Web UI 33/33 均通过。策略写入未对外开放；下一切片为标准库以外的成熟 OIDC 客户端、隔离身份源夹具与独立的用户会话契约。
@@ -57,7 +57,7 @@
 - 阶段 3b OIDC 与会话：固定 `go-oidc` v3.22.0，HTTPS 本地 IdP 验证 PKCE、nonce、受众、浏览器绑定与一次性 state。浏览器适配使用 Secure / HttpOnly / SameSite Cookie；重新登录替换旧会话，同源退出即时撤销。开发 Store 的私有 Unix socket 提供共享短时状态，两套客户端验证并发只消费一次并跨副本撤销；凭据不进磁盘快照，整个 Store 重启后需重新登录。该状态路由不开放在跨主机 dispatch 监听上。
 - 截至该切片：`go test -race -count=3 -timeout=45s ./internal/center...`、全量 Go 构建和测试、Web UI Node 33/33 通过。阶段 3b 尚未完成：需把登录、邀请和已验证的 Executor WSS 接到新的 Center 宿主，统一配置与信任边界，用真实本地夹具验收；跨主机 Web 会话和启动前授权未接入。阶段 4–5 未实现。
 
-- 阶段 3b 开发宿主：`zeroloop-center` 仅绑定两个独立的数值回环 TLS 地址。浏览器入口提供 OIDC 登录、退出与只读会话，Executor 入口要求 mTLS，只提供受限 WSS。通过真实回环 TLS 和独立 HTTP 客户端连接私有 Store socket 的宿主夹具；`go test -race -count=3 -timeout=30s ./cmd/zeroloop-center ./internal/centerexecutor ./internal/centerstoreunix` 通过。验证入口不混用、拒绝无证节点、已登记节点按策略领取不透明引用以及撤销后关闭连接。宿主夹具只验登录跳转；完整登录回调与双副本会话由 OIDC 组件夹具覆盖。没有部署或接入真实 IdP、Worker、脚本执行或公网。
+- 阶段 3b 开发宿主：`zeroloop-center` 仅绑定两个独立的数值回环 TLS 地址。浏览器入口提供 OIDC 登录、退出与只读会话，Executor 入口要求 mTLS，只提供受限 WSS。通过真实回环 TLS 和独立 HTTP 客户端连接私有 Store socket 的宿主夹具；`go test -race -count=3 -timeout=30s ./cmd/zeroloop-center ./internal/center/centerexecutor ./internal/centerstoreunix` 通过。验证入口不混用、拒绝无证节点、已登记节点按策略领取不透明引用以及撤销后关闭连接。宿主夹具只验登录跳转；完整登录回调与双副本会话由 OIDC 组件夹具覆盖。没有部署或接入真实 IdP、Worker、脚本执行或公网。
 - 下一切片：先以独立 HTTPS 夹具验收邀请兑换的传输契约，兑换和创建邀请分权，签发由独立适配器承担。兑换接口不挂到上述两个入口；后续接线须另行满足专用入口的权限和运维约束。
 
 - 阶段 3b 注册兑换传输切片：独立 `centerenroll.Issuer.RedemptionHandler` 仅接受专用路径的 HTTPS `POST`，限制 JSON 请求体且不接受查询参数；不提供创建邀请、节点管理或直接签发。凭据仅在请求体，响应禁缓存；兑换拒绝统一返回，不泄露邀请、绑定或签发细节。真实回环 HTTPS 夹具验证转发头不能代替 TLS、无关路由和畸形/超限请求拒绝、CSR 持钥和登记身份匹配、签发故障不能换钥、同钥重试取回同一证书、撤销后拒绝。现有发行组件测试另覆盖并发签发和 Store 重开。注册、身份、Store 三包 3 轮竞态，全量 Go 构建/测试及 Web UI 33/33 通过。处理器未挂到 Center 的任何端口，未接真实签发服务；HTTPS 监听和管理员邀请入口仍未开放。
@@ -70,10 +70,10 @@
 - 阶段 3b 管理员邀请与策略：Web 口 `POST /v1/admin/executor/invites` 与 `POST /v1/admin/policy` 要求 OIDC 会话；Unix Store 增加 `create-invite` / `replace-policy` 等管理路由，**未**进入跨主机 `NetworkHandler`。网络夹具确认 `replace-policy`、邀请与 `/v1/auth/*` 在 dispatch 监听上为 404。
 - 阶段 3b 启动前授权：`Connection.AuthorizeLaunch` + Executor WSS `launch`/`launch_ack`；撤销后策略复查 fail-closed。跨主机会话：`statewire.NetworkClient` 专用 HTTPS 共享短时会话，不进 dispatch。
 - 阶段 3b 开发宿主验收：`go test ./cmd/zeroloop-center ./internal/center...` 通过。阶段 3b 表项标为完成（开发宿主）；生产 IdP、公网入口与完整管理 UI 仍不开放。
-- 阶段 4 签名与 Center 客户端：`internal/centertask` Worker 签名/验签/重放；`centerexecutor.Client` 走 accept→launch→result；`zeroloop-executor center` 子命令与旧 Hub/SSH 分离。夹具验证篡改与重放拒绝、客户端完整收尾。直连推理组件仍独立；产品 Web UI/CLI 路由与隔离运行时生产接线未做。
+- 阶段 4 签名与 Center 客户端：`internal/centertask` Worker 签名/验签/重放；`internal/executor/centerexecutor.Client` 走 accept→launch→result；`zeroloop-executor center` 子命令与旧 Hub/SSH 分离。夹具验证篡改与重放拒绝、客户端完整收尾。直连推理组件仍独立；产品 Web UI/CLI 路由与隔离运行时生产接线未做。
 - 阶段 5 组件夹具：`internal/centersecret` 落盘信封加密（换接收公钥失败）；`internal/keyservice` 独立审批与同钥重试（Center 无代批路径）；`centerpolicy.IPPolicy` 未知地址默认告警而非撤销。告警/审批 UI 与生产 Key Service 部署未做。
 - 产品化推进（开发宿主范围）已完成：密封内容引用、会话落盘、审批 UI、Worker `redeem` CLI、告警 UI。Admin 一次性签发仍保留为开发路径。生产 IdP、公网拓扑、多副本 HA、独立 Key Service/Vault 未做；仍禁止接触生产。
-- 旧部署拆除：删除 `docs/REMOTE-WORKER.md`、`docs/DISTRIBUTED.md`、`zeroloop-inference`、`zeroloop-task`、`internal/workerhub`、`internal/inference`；`zeroloop-executor` 仅保留 `center`；`remoteexec` 保留任务注册表供 Executor 使用。
+- 旧部署拆除：删除 `docs/REMOTE-WORKER.md`、`docs/DISTRIBUTED.md`、`zeroloop-inference`、`zeroloop-task`、`internal/workerhub`、`internal/inference`；`zeroloop-executor` 仅保留 `center`；`internal/executor/remoteexec` 保留任务注册表供 Executor 使用。
 - 拆除过渡宿主 `cmd/agent-cli`（含 apphost/webui/bashrunner/cliconfig）；不做会话或配置兼容。
 - 单一接入模式：`zeroloop-worker` / `zeroloop-executor` 直接连 Center（无 `center` 子命令、无 stdin 本地推理旁路）。
 - 产品 Web UI：仓库 `web/`（Vite + React + TypeScript），构建产物 embed 为 `internal/center/ui/dist`，由 Web TLS 口同域托管。未登录 `GET /` 与深链接回退到 `/auth/login`；登录后壳调用 `GET /v1/session`、`POST /auth/logout`；路由 `/app`、`/app/workspaces`、`/app/workspaces/:ws/agents/:agent`、`/app/jobs`、`/app/alerts`、`/app/admin`。开发可用 `-web-dir` 覆盖嵌入资源。agent-cli WebUI 不恢复。
@@ -85,7 +85,7 @@
 - 早期密封内容引用入库：`centerstore.SealedObjects`（`PutSealed`/`GetSealed`）把 `centersecret.Envelope` 写入开发 JSON Store；Unix `put-sealed`/`get-sealed` 不进跨主机 NetworkHandler。Worker 提交时密封任务名，`content_ref` 为不透明 id，`ContentHash`/`Purpose`/`Permission` 绑定密文与该 id；Center 只存密文、不持 master、不 `Open`。Executor 通过 `-worker-trust` 为每个 Worker 配置密封材料，从 `GET /v1/jobs/{id}/sealed` 取内容并解封后执行；`PUT /v1/jobs/{id}/logs` 上传密封 stdout，`logs_ref` 指向 Store。可选 `-seal-dir` 仅本地镜像。验收：定向竞态与宿主夹具通过；重开 `store.json` 无明文任务名作 content_ref；错接收方 `ErrDenied`。
 - 旧版审批 UI（现已移除）：`centerkeysvc` 持久化到 Store 同目录 `keysvc.json`；`Pending`/`RetryRelease`；Web `GET /v1/admin/keysvc/pending`、`POST …/approve`、`POST …/retry`（admin 闸门）。Submit 要求对应密封日志对象存在；Approve 发放 Store 中密封信封的 `wrapped_key`（不 `Open` 明文）。Admin SPA 队列展示 ticket/job/node/recipient 指纹与 Approve；响应无明文日志。仍为进程内 stand-in，非独立 Key Service / Vault。
 - Worker 邀请兑换 CLI：`zeroloop-worker redeem -enroll-url -ca -invite-id -token -out-dir` 生成 TLS 密钥/CSR 与 Ed25519 签名密钥，`POST` Enrollment `WorkerRedemptionPath`，落盘 `certificate.pem`/`key.pem`/`sign-key.pem`；同邀请换钥拒绝。Admin 一次性签发仍可用。
-- 告警 UI：`internal/centeralert` 持久化 `alerts.json`；IP 中间件对 reject/suspend 记账，有规则时对 unknown 记 alert，绝不因 IP 自动撤销；`GET /v1/admin/alerts` + SPA `/app/alerts`。suspend 仅记录，派发围栏仍走显式撤销。
+- 告警 UI：`internal/center/centeralert` 持久化 `alerts.json`；IP 中间件对 reject/suspend 记账，有规则时对 unknown 记 alert，绝不因 IP 自动撤销；`GET /v1/admin/alerts` + SPA `/app/alerts`。suspend 仅记录，派发围栏仍走显式撤销。
 
 - 事件化开发版本已替换同步对话桥接。Web 持久接收后返回 202，Center 和 Worker 使用消息 ID 关联邮箱写入 ACK。Center 的聊天和待投递目录以及 Worker 每个 Agent 的运行状态都使用 JSON。Worker 按 Agent 独立调度并释放等待中的 goroutine 和运行记录。开发环境从空数据目录启动，旧回合协议和单文件 Agent 数据不迁移。
 

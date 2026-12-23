@@ -13,7 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerschedule"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
+
+	"github.com/akzj/zeroloop/internal/center/centerschedule"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centerstoreunix"
 	"github.com/akzj/zeroloop/internal/serviceunix"
@@ -69,7 +71,7 @@ func TestDriveRecoversWithoutSeparateNotifyProcess(t *testing.T) {
 	// Delivery has no durability or subscription barrier; a test hint can be
 	// missed before the first poll. Retry until this fixture observes one.
 	for received := false; !received; {
-		n.Hint(centerschedule.Hint{ExecutorID: "node"})
+		n.Hint(centerprotocol.DispatchHint{ExecutorID: "node"})
 		select {
 		case h, ok := <-hints:
 			if !ok || h.ExecutorID != "node" {

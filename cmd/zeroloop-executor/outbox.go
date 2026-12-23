@@ -10,8 +10,8 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/akzj/zeroloop/internal/centerexecutor"
 	"github.com/akzj/zeroloop/internal/centersecret"
+	"github.com/akzj/zeroloop/internal/executor/centerexecutor"
 	"github.com/akzj/zeroloop/internal/jsonfile"
 )
 

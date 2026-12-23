@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akzj/zeroloop/jsonstore"
+	"github.com/akzj/zeroloop/internal/workeragent/jsonstore"
 )
 
 type residencyModel func(context.Context, ModelInput) (ModelOutput, error)

@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
+
 	"github.com/akzj/zeroloop/internal/centerstore"
 )
 
@@ -80,7 +82,7 @@ func TestRedemptionOverHTTPS(t *testing.T) {
 	}
 	encode := func(token string, csr []byte) []byte {
 		t.Helper()
-		raw, err := json.Marshal(redemptionRequest{InvitationID: creds.ID, Token: token, CSR: csr})
+		raw, err := json.Marshal(enrollmentprotocol.RedemptionRequest{InvitationID: creds.ID, Token: token, CSR: csr})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -112,11 +114,11 @@ func TestRedemptionOverHTTPS(t *testing.T) {
 	}
 	post := func(body []byte, want int) []byte {
 		t.Helper()
-		return send(http.MethodPost, RedemptionPath, "application/json", bytes.NewReader(body), want)
+		return send(http.MethodPost, enrollmentprotocol.RedemptionPath, "application/json", bytes.NewReader(body), want)
 	}
 	pub, csr := makeCSR()
 	valid := encode(creds.Token, csr)
-	plainReq := httptest.NewRequest(http.MethodPost, "http://example.test"+RedemptionPath, bytes.NewReader(valid))
+	plainReq := httptest.NewRequest(http.MethodPost, "http://example.test"+enrollmentprotocol.RedemptionPath, bytes.NewReader(valid))
 	plainReq.Header.Set("Content-Type", "application/json")
 	plainReq.Header.Set("X-Forwarded-Proto", "https")
 	plain := httptest.NewRecorder()
@@ -125,14 +127,14 @@ func TestRedemptionOverHTTPS(t *testing.T) {
 		t.Fatalf("plaintext accepted: %d", plain.Code)
 	}
 	send(http.MethodPost, "/v1/executor/enrollment/create", "application/json", bytes.NewReader(valid), http.StatusNotFound)
-	send(http.MethodGet, RedemptionPath, "application/json", nil, http.StatusMethodNotAllowed)
-	send(http.MethodPost, RedemptionPath+"?fixture=reject", "application/json", bytes.NewReader(valid), http.StatusBadRequest)
-	send(http.MethodPost, RedemptionPath, "text/plain", bytes.NewReader(valid), http.StatusUnsupportedMediaType)
+	send(http.MethodGet, enrollmentprotocol.RedemptionPath, "application/json", nil, http.StatusMethodNotAllowed)
+	send(http.MethodPost, enrollmentprotocol.RedemptionPath+"?fixture=reject", "application/json", bytes.NewReader(valid), http.StatusBadRequest)
+	send(http.MethodPost, enrollmentprotocol.RedemptionPath, "text/plain", bytes.NewReader(valid), http.StatusUnsupportedMediaType)
 	post(append(bytes.Clone(valid), []byte(` {}`)...), http.StatusBadRequest)
 	post([]byte(`{"executor_id":"self-claimed"}`), http.StatusBadRequest)
 	// Reader without known length exercises the streaming body limit even when
 	// the first JSON object fits and the remainder is only whitespace.
-	send(http.MethodPost, RedemptionPath, "application/json", io.MultiReader(bytes.NewReader(valid), strings.NewReader(strings.Repeat(" ", maxRedemptionBody))), http.StatusRequestEntityTooLarge)
+	send(http.MethodPost, enrollmentprotocol.RedemptionPath, "application/json", io.MultiReader(bytes.NewReader(valid), strings.NewReader(strings.Repeat(" ", maxRedemptionBody))), http.StatusRequestEntityTooLarge)
 	badCSR := bytes.Clone(csr)
 	badCSR[len(badCSR)-1] ^= 1
 	denied := post(encode(creds.Token, badCSR), http.StatusForbidden)
@@ -146,7 +148,7 @@ func TestRedemptionOverHTTPS(t *testing.T) {
 		t.Fatal("responses disclosed why enrollment was denied")
 	}
 	issued := post(valid, http.StatusOK)
-	var resp redemptionResponse
+	var resp enrollmentprotocol.RedemptionResponse
 	if err := json.Unmarshal(issued, &resp); err != nil {
 		t.Fatal(err)
 	}

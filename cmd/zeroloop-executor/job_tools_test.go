@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/remoteexec"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 )
 
 func TestRunShellWritesLargeHeredoc(t *testing.T) {
@@ -18,7 +18,7 @@ func TestRunShellWritesLargeHeredoc(t *testing.T) {
 	const header = "cat > output.txt <<'EOF'\n"
 	const end = "\nEOF"
 	line := "literal $HOME and `pwd`\n"
-	dataSize := remoteexec.MaxShellBytes - len(header) - len(end)
+	dataSize := centerprotocol.MaxShellBytes - len(header) - len(end)
 	data := strings.Repeat(line, dataSize/len(line)) + strings.Repeat("x", dataSize%len(line))
 	result := runShell(t.Context(), dir, header+data+end, new(jobOutput))
 	if result.code != 0 || result.output != "" {

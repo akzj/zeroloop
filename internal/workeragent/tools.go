@@ -19,7 +19,6 @@ import (
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centertask"
 	"github.com/akzj/zeroloop/internal/keyservice"
-	"github.com/akzj/zeroloop/internal/remoteexec"
 	"github.com/akzj/zeroloop/pkg/engine"
 )
 
@@ -222,7 +221,7 @@ func (t taskTools) runTool(ctx context.Context, ref engine.AgentRef, d engine.De
 		if _, err := centerprotocol.NormalizeExecIntent(args.Intent); err != nil {
 			return nil, fmt.Errorf("%w: %s", errToolInput, err)
 		}
-		if err := remoteexec.ValidateShell(args.Shell); err != nil {
+		if err := centerprotocol.ValidateShell(args.Shell); err != nil {
 			return nil, fmt.Errorf("%w: %s", errToolInput, err)
 		}
 		job, err := t.submitJob(ctx, d, q, args.Shell, centerpolicy.OperationShell, centertask.VersionShellV1)
@@ -359,7 +358,7 @@ func agentToolDefinitions(c Config) []toolDefinition {
 	}
 	if c.ToolHTTP != nil && c.Jobs != nil {
 		tools = append(tools,
-			toolDefinition{centerprotocol.ToolExecCommand, fmt.Sprintf("Run Bash in the authorized Executor's host working directory. Multiline scripts and here-documents are accepted, up to %d KiB of script text. After submission, waits up to %s for completion and returns the job_id and any available output.", remoteexec.MaxShellBytes>>10, execCommandWait), schema(map[string]any{
+			toolDefinition{centerprotocol.ToolExecCommand, fmt.Sprintf("Run Bash in the authorized Executor's host working directory. Multiline scripts and here-documents are accepted, up to %d KiB of script text. After submission, waits up to %s for completion and returns the job_id and any available output.", centerprotocol.MaxShellBytes>>10, execCommandWait), schema(map[string]any{
 				"executor_id": text, "shell": text,
 				"intent": map[string]string{"type": "string", "description": fmt.Sprintf("One plain-language sentence, up to %d characters, explaining what this command will do. Use the user's language and omit credentials.", centerprotocol.MaxExecIntentChars)},
 			})},

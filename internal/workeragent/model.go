@@ -10,12 +10,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/akzj/zeroloop/chatcompletions"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
-	"github.com/akzj/zeroloop/internal/remoteexec"
 	"github.com/akzj/zeroloop/internal/servicehttp"
+	"github.com/akzj/zeroloop/internal/workeragent/chatcompletions"
+	"github.com/akzj/zeroloop/internal/workeragent/openairesponses"
 	"github.com/akzj/zeroloop/modelcontext"
-	"github.com/akzj/zeroloop/openairesponses"
 	"github.com/akzj/zeroloop/pkg/engine"
 	"github.com/akzj/zeroloop/protocol"
 	"github.com/openai/openai-go/v4"
@@ -29,7 +28,7 @@ const (
 	continuePrompt  = "Continue processing the inbox and tool results. Call " + centerprotocol.ToolWait + " when idle."
 	maxProviderBody = 1 << 20
 	// A decoded script byte can occupy six bytes as an escaped JSON argument.
-	maxShellArguments = 6*remoteexec.MaxShellBytes + 12*centerprotocol.MaxExecIntentChars + 1024
+	maxShellArguments = 6*centerprotocol.MaxShellBytes + 12*centerprotocol.MaxExecIntentChars + 1024
 )
 
 type Config struct {

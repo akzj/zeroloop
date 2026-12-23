@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/center/centerworker"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centerstoreunix"
-	"github.com/akzj/zeroloop/internal/centerworker"
 )
 
 func sendAgentMessage(ctx context.Context, st *centerstoreunix.Client, scope centerstore.JobScope, recipient, text, deliveryID string) (map[string]string, error) {

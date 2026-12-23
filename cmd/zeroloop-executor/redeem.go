@@ -17,7 +17,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/akzj/zeroloop/internal/centerenroll"
+	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
+
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/jsonfile"
 )
@@ -83,11 +84,9 @@ func redeemExecutor(ctx context.Context, origin, ca, id, token, dir string) erro
 	tr := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots}}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	var result struct {
-		Certificate []byte `json:"certificate_der"`
-	}
-	err = edgeauth.Call(ctx, client, strings.TrimRight(origin, "/")+centerenroll.RedemptionPath, map[string]any{
-		"invitation_id": id, "token": token, "csr_der": csr,
+	var result enrollmentprotocol.RedemptionResponse
+	err = edgeauth.Call(ctx, client, strings.TrimRight(origin, "/")+enrollmentprotocol.RedemptionPath, enrollmentprotocol.RedemptionRequest{
+		InvitationID: id, Token: token, CSR: csr,
 	}, &result)
 	if err != nil {
 		return err

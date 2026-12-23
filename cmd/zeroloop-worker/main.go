@@ -21,11 +21,11 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
-	"github.com/akzj/zeroloop/internal/centerworker"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/servicehttp"
 	"github.com/akzj/zeroloop/internal/workeragent"
+	"github.com/akzj/zeroloop/internal/workeragent/centerworker"
 )
 
 func main() {

@@ -21,10 +21,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/center/centerworker"
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerstore"
-	"github.com/akzj/zeroloop/internal/centerworker"
 	"github.com/akzj/zeroloop/internal/workeragent"
+	workerclient "github.com/akzj/zeroloop/internal/workeragent/centerworker"
 )
 
 func TestWorkerAcceptsOtherAgentsWhileModelIsBusy(t *testing.T) {
@@ -107,7 +108,7 @@ func TestWorkerAcceptsOtherAgentsWhileModelIsBusy(t *testing.T) {
 	base := "wss" + strings.TrimPrefix(server.URL, "https")
 	done := make(chan error, 1)
 	go func() {
-		done <- (&centerworker.Client{
+		done <- (&workerclient.Client{
 			HTTP: &http.Client{Transport: tr}, BaseURL: base,
 			Post: sess.Post,
 		}).Run(ctx)

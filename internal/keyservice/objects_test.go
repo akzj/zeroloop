@@ -3,16 +3,16 @@ package keyservice
 import (
 	"bytes"
 	"encoding/json"
-	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/akzj/zeroloop/internal/centerprotocol"
+
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
-	"github.com/akzj/zeroloop/internal/remoteexec"
 )
 
 func TestTaskInputAndSnapshotRolesAndBinding(t *testing.T) {
@@ -62,7 +62,7 @@ func TestTaskInputAndSnapshotRolesAndBinding(t *testing.T) {
 	}
 
 	job := Job{ID: "job", Workspace: "ws", Agent: "agent.v1", Executor: "exec-a"}
-	script := bytes.Repeat([]byte(" "), remoteexec.MaxShellBytes)
+	script := bytes.Repeat([]byte(" "), centerprotocol.MaxShellBytes)
 	input := apiRequest{Job: job, ContentRef: "object-1", Output: script}
 	call("other-worker", "seal-input", input, http.StatusForbidden)
 	call("viewer", "seal-input", input, http.StatusForbidden)

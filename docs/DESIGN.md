@@ -41,12 +41,12 @@ flowchart TD
 | `history/` | 定义稳定的历史序号和独立的范围读取接口。 |
 | `mailbox/` | 定义入站事件的持久化与有序读取。 |
 | `modelcontext/` | 定义模型接口和固定到已提交历史尾部的只读视图。适配器按需读取，不依赖存储实现。 |
-| `jsonstore/` | 每个 Agent 独立保存 checkpoint、邮箱和历史。就绪目录只索引有工作或需要恢复的 Agent。 |
-| `compact/` | **可选**上下文压缩包。宿主调用模型生成 `blocks_to_remove` 和可选工作记忆，校验后更新模型的历史视图。Engine 不依赖此包。 |
+| `internal/workeragent/jsonstore/` | Worker 的本地持久化适配器。每个 Agent 独立保存 checkpoint、邮箱和历史。就绪目录只索引有工作或需要恢复的 Agent。 |
+| `internal/workeragent/compact/` | Worker 调用模型生成 `blocks_to_remove` 和可选工作记忆，校验后更新模型的历史视图。 |
 | 模型适配器 | 将通用消息和控制信号映射到模型协议。模型选择、会话续接、prompt、工具 schema 和流式响应都在此层。 |
 | 消息处理器 | 把面向用户的输出和工具请求交给宿主。工具的返回通过独立的邮箱事件到达。 |
 
-`pkg/engine` 提供 Engine 和组装入口，常用契约类型通过别名重新导出。原有根包导入路径仍可使用。存储和 Responses 适配器只依赖契约包，不依赖 Engine。模型和 handler 通过 AgentRef 找到对应的宿主配置。parent 与 sub-agent 的关系由宿主维护，parent 发出的停止请求由宿主转换为 `Engine.Stop(child)`。
+`pkg/engine` 提供 Engine 和组装入口，常用契约类型通过别名重新导出。外部宿主从 `github.com/akzj/zeroloop/pkg/engine` 导入。存储和 Responses 适配器只依赖契约包，不依赖 Engine。模型和 handler 通过 AgentRef 找到对应的宿主配置。parent 与 sub-agent 的关系由宿主维护，parent 发出的停止请求由宿主转换为 `Engine.Stop(child)`。
 
 ## 公开接口
 
@@ -113,9 +113,9 @@ type Wakeups interface {
 
 公开调用的 context 控制该 API 调用的生命周期。一次 `Post` 成功后，消息及其后续运行拥有独立的生命周期。Engine 在关闭时停止受理新工作，取消并等待当前运行归还执行权，期间不把所有 agent 转为 `stopped`。所有运行退出后，对仍为 `running` 且没有未确认交付的 agent 再提交一次 checkpoint，把状态写成 `waiting`（有未确认交付的保持 `running`，便于重启重放）。`Stop` 与 `Resume` 表达 agent 生命周期控制。
 
-Engine 只依赖这些接口。Mailbox 保存事件正文，Wakeups 只传 AgentRef。首版 Wakeups 可以用进程内的就绪队列实现，重启时从 JSON 中的 pending 消息重建通知。JSON 后端对 Engine 暴露 Store 和 Mailbox，文件路径、序列化和写入协调由宿主组装时配置。
+宿主通过 `Options.Store` 注入实现了 `checkpoint.Store` 的存储。该契约包含邮箱和历史读写。唤醒只在 Engine 进程内传递 AgentRef，重启时从持久化就绪索引恢复工作。
 
-首版可以把同一个 `jsonstore.Open(path)` 返回值注入 `Options.Store` 和 `Options.Mailbox`，用 `wakequeue.New()` 构造 `Options.Wakeups`。宿主再提供 Model 和 Handler 后调用 `zeroloop.New(ctx, options)`。重启用同一个路径打开数据文件，创建新的 Engine 和唤醒队列。契约的所有权和并发约定见上表中相应目录。
+Worker 打开 `<state-dir>/runtime` 下的 JSON 存储，再与 Model 和 Handler 一起传给 Engine。Worker 重启时打开同一个目录。其他 Engine 宿主可以提供各自的 `checkpoint.Store` 实现。
 
 ## 消息协议
 
@@ -237,6 +237,6 @@ Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、�
 
 信任边界与进度见 [Center 架构](CENTER-ARCHITECTURE.md)、[开发计划](CENTER-PLAN.md)；Worker 用法见 [Worker 直连模型](WORKER-INFERENCE.md)。
 
-引擎库仍提供可选 `compact/`（按 ID 移出消息块）及 `chatcompletions` / `openairesponses` 适配器，由宿主自行接线。
+Worker 在 `internal/workeragent/` 下组装 `compact`、`chatcompletions` 和 `openairesponses`。这三个包属于 Worker 实现，Engine 宿主通过模型、历史和上下文契约接入自己的实现。
 
 **产品 Web UI** 是 Center 同域托管的 React SPA（仓库 `web/`，Vite + TypeScript；构建产物 embed 进 `zeroloop-center`）。浏览器只打同源 `/auth/*` 与 `/v1/*`，沿用 OIDC Cookie 会话；不恢复 `agent-cli` WebUI，也不单独部署前端域名。对话经 Center Worker mTLS 桥接；Worker 用 `Session.Turn` 直连模型并回写 Store，Center 不跑模型。

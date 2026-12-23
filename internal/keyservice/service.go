@@ -22,7 +22,6 @@ import (
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/jsonfile"
-	"github.com/akzj/zeroloop/internal/remoteexec"
 )
 
 var (
@@ -287,7 +286,7 @@ func (s *Service) Seal(ctx context.Context, executor, id string, plain []byte) (
 }
 
 func (s *Service) SealInput(ctx context.Context, worker string, job Job, ref string, plain []byte) (centersecret.Envelope, error) {
-	if !taskID.MatchString(ref) || len(plain) == 0 || len(plain) > remoteexec.MaxShellBytes {
+	if !taskID.MatchString(ref) || len(plain) == 0 || len(plain) > centerprotocol.MaxShellBytes {
 		return centersecret.Envelope{}, ErrDenied
 	}
 	if err := s.register(ctx, worker, job); err != nil {
@@ -298,7 +297,7 @@ func (s *Service) SealInput(ctx context.Context, worker string, job Job, ref str
 
 func (s *Service) OpenInput(ctx context.Context, executor, id, ref string, env centersecret.Envelope) ([]byte, error) {
 	job := s.job(id)
-	if job.ID == "" || job.Executor != executor || !s.nodeEnabled(ctx, centeridentity.Executor, executor) || !taskID.MatchString(ref) || len(env.Ciphertext) > remoteexec.MaxShellBytes+16 {
+	if job.ID == "" || job.Executor != executor || !s.nodeEnabled(ctx, centeridentity.Executor, executor) || !taskID.MatchString(ref) || len(env.Ciphertext) > centerprotocol.MaxShellBytes+16 {
 		return nil, ErrDenied
 	}
 	return s.open(ctx, job, taskInput, ref, env)
@@ -346,7 +345,7 @@ func (s *Service) ReadInput(ctx context.Context, user centerpolicy.Subject, scop
 	if err != nil {
 		return nil, ErrUnavailable
 	}
-	if len(env.Ciphertext) > remoteexec.MaxShellBytes+16 || (job.ContentHash != "" && job.ContentHash != version(env)) {
+	if len(env.Ciphertext) > centerprotocol.MaxShellBytes+16 || (job.ContentHash != "" && job.ContentHash != version(env)) {
 		return nil, ErrDenied
 	}
 	return s.open(ctx, job, taskInput, ref, env)

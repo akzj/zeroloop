@@ -13,7 +13,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"io"
 	"net/http"
 	"net/url"
@@ -24,13 +23,15 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerexecutor"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
+
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centertask"
 	"github.com/akzj/zeroloop/internal/edgeauth"
-	"github.com/akzj/zeroloop/internal/remoteexec"
+	"github.com/akzj/zeroloop/internal/executor/centerexecutor"
+	"github.com/akzj/zeroloop/internal/executor/remoteexec"
 )
 
 func main() {
@@ -199,7 +200,7 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 			control := jobControl{client: httpClient, origin: origin, offer: offer, key: outputKey}
 			result, err := trackJob(ctx, control, func(runCtx context.Context, out *jobOutput) executionResult {
 				if p.Version == centertask.VersionShellV1 {
-					if err := remoteexec.ValidateShell(input); err != nil {
+					if err := centerprotocol.ValidateShell(input); err != nil {
 						return executionResult{code: 125, output: err.Error()}
 					}
 					return runShell(runCtx, shellDir, input, out)

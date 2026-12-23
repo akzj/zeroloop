@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
+
 	"github.com/akzj/zeroloop/internal/centerenroll"
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centeroidc/statewire"
@@ -190,7 +192,7 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	}
 	get(client, cfg.WebOrigin+"/v1/executor", 404)
 	get(client, cfg.WebOrigin+"/v1/worker", 404)
-	get(client, cfg.WebOrigin+centerenroll.RedemptionPath, 404)
+	get(client, cfg.WebOrigin+enrollmentprotocol.RedemptionPath, 404)
 	get(client, "https://"+e+"/auth/login", 404)
 	get(client, "https://"+e+"/v1/executor", 404)
 	if res, err := client.Get("https://" + w + "/auth/login"); err == nil {
@@ -218,7 +220,7 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 		res.Body.Close()
 		t.Fatal("certificate-free public access accepted")
 	}
-	if res, err := client.Get("https://" + b + centerenroll.RedemptionPath); err == nil {
+	if res, err := client.Get("https://" + b + enrollmentprotocol.RedemptionPath); err == nil {
 		res.Body.Close()
 		t.Fatal("certificate-free enrollment on executor listener accepted")
 	}
@@ -242,7 +244,7 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	}
 	redeem := func(base string, want int) []byte {
 		t.Helper()
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+centerenroll.RedemptionPath, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+enrollmentprotocol.RedemptionPath, bytes.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -259,7 +261,7 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 		return data
 	}
 	redeem(cfg.WebOrigin, 404)
-	if res, err := client.Post("https://"+b+centerenroll.RedemptionPath, "application/json", bytes.NewReader(body)); err == nil {
+	if res, err := client.Post("https://"+b+enrollmentprotocol.RedemptionPath, "application/json", bytes.NewReader(body)); err == nil {
 		res.Body.Close()
 		t.Fatal("certificate-free redeem on executor listener accepted")
 	}
@@ -284,7 +286,7 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	defer nodeTr.CloseIdleConnections()
 	nodeClient := &http.Client{Transport: nodeTr, Timeout: time.Second}
 	get(nodeClient, "https://"+b+"/auth/login", 404)
-	get(nodeClient, "https://"+b+centerenroll.RedemptionPath, 404)
+	get(nodeClient, "https://"+b+enrollmentprotocol.RedemptionPath, 404)
 	recipient, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)

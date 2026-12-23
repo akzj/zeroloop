@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/centerprotocol"
+
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
@@ -21,7 +23,6 @@ import (
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/jsonfile"
 	"github.com/akzj/zeroloop/internal/keyservice"
-	"github.com/akzj/zeroloop/internal/remoteexec"
 	"github.com/akzj/zeroloop/pkg/engine"
 )
 
@@ -58,7 +59,7 @@ func (c *JobClient) submit(ctx context.Context, ref engine.AgentRef, executorID,
 		return "", errors.New("invalid task request")
 	}
 	if operation == centerpolicy.OperationShell {
-		if err := remoteexec.ValidateShell(input); err != nil {
+		if err := centerprotocol.ValidateShell(input); err != nil {
 			return "", err
 		}
 	}

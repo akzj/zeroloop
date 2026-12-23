@@ -8,9 +8,11 @@ import (
 	"slices"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/centerprotocol"
+
+	"github.com/akzj/zeroloop/internal/center/centerworker"
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centerstoreunix"
-	"github.com/akzj/zeroloop/internal/centerworker"
 	"github.com/akzj/zeroloop/protocol"
 )
 
@@ -29,7 +31,7 @@ func workspaceContextHandler(web *centeroidc.Web, store *centerstoreunix.Client,
 			return
 		}
 		result := make(map[protocol.AgentID]protocol.AgentContext)
-		for agents := range slices.Chunk(route.Agents, centerworker.MaxContextAgents) {
+		for agents := range slices.Chunk(route.Agents, centerprotocol.MaxContextAgents) {
 			contexts, err := workers.ContextUsage(ctx, route.WorkerID, protocol.WorkspaceID(workspace), agents)
 			if errors.Is(err, centerworker.ErrNoWorker) {
 				break

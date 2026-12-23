@@ -6,10 +6,10 @@ import (
 	"log"
 	"strings"
 
-	"github.com/akzj/zeroloop/compact"
 	"github.com/akzj/zeroloop/history"
+	"github.com/akzj/zeroloop/internal/workeragent/compact"
+	"github.com/akzj/zeroloop/internal/workeragent/openairesponses"
 	"github.com/akzj/zeroloop/modelcontext"
-	"github.com/akzj/zeroloop/openairesponses"
 	"github.com/akzj/zeroloop/pkg/engine"
 	"github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/responses"

@@ -22,7 +22,6 @@ import (
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centertask"
 	"github.com/akzj/zeroloop/internal/keyservice"
-	"github.com/akzj/zeroloop/internal/remoteexec"
 	"github.com/akzj/zeroloop/pkg/engine"
 )
 
@@ -32,8 +31,8 @@ func TestSessionRunRegisteredTaskReturnsJobID(t *testing.T) {
 
 func TestSessionSubmitsLargeShellScript(t *testing.T) {
 	const header, end = "cat > output.txt <<'EOF'\n", "\nEOF"
-	shell := header + strings.Repeat("文", (remoteexec.MaxShellBytes-len(header)-len(end))/len("文"))
-	shell += strings.Repeat("x", remoteexec.MaxShellBytes-len(shell)-len(end)) + end
+	shell := header + strings.Repeat("文", (centerprotocol.MaxShellBytes-len(header)-len(end))/len("文"))
+	shell += strings.Repeat("x", centerprotocol.MaxShellBytes-len(shell)-len(end)) + end
 	testSessionJob(t, centerprotocol.ToolExecCommand, centerpolicy.OperationShell, shell)
 }
 

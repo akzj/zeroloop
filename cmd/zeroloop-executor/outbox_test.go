@@ -12,8 +12,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/akzj/zeroloop/internal/centerexecutor"
 	"github.com/akzj/zeroloop/internal/centersecret"
+	"github.com/akzj/zeroloop/internal/executor/centerexecutor"
 )
 
 func TestOutboxRetriesSameCiphertextAfterRestart(t *testing.T) {

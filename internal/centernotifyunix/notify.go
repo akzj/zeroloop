@@ -12,7 +12,8 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerschedule"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
+
 	"github.com/akzj/zeroloop/internal/centerservicetls"
 )
 
@@ -27,7 +28,7 @@ const (
 // authorization, durable offsets or decryption APIs. A gap between polls can
 // lose a hint by design, including the first hint after connection.
 func Handler() http.Handler {
-	bus := new(centerschedule.LocalNotify)
+	bus := new(localNotify)
 	m := http.NewServeMux()
 	m.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
 		h, err := readHint(http.MaxBytesReader(w, r.Body, 512))
@@ -64,12 +65,12 @@ func Handler() http.Handler {
 	return m
 }
 
-func readHint(r io.Reader) (centerschedule.Hint, error) {
-	var h centerschedule.Hint
+func readHint(r io.Reader) (centerprotocol.DispatchHint, error) {
+	var h centerprotocol.DispatchHint
 	d := json.NewDecoder(r)
 	d.DisallowUnknownFields()
 	if err := d.Decode(&h); err != nil || !executorID.MatchString(h.ExecutorID) || d.Decode(new(any)) != io.EOF {
-		return centerschedule.Hint{}, errors.New("invalid notification hint")
+		return centerprotocol.DispatchHint{}, errors.New("invalid notification hint")
 	}
 	return h, nil
 }
@@ -78,8 +79,6 @@ type Client struct {
 	http *http.Client
 	base string
 }
-
-var _ centerschedule.Notifier = (*Client)(nil)
 
 func NewClient(socket string) *Client {
 	return &Client{base: "http://notify", http: &http.Client{
@@ -93,7 +92,7 @@ func NewClient(socket string) *Client {
 
 func (c *Client) CloseIdleConnections() { c.http.CloseIdleConnections() }
 
-func (c *Client) Hint(h centerschedule.Hint) {
+func (c *Client) Hint(h centerprotocol.DispatchHint) {
 	// A slow or unavailable hint service cannot make a stored mutation fail.
 	// Reconciliation is the recovery path, not retries of individual hints.
 	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
@@ -114,8 +113,8 @@ func (c *Client) Hint(h centerschedule.Hint) {
 
 // Watch is best effort. It retries after unavailability without blocking the
 // scheduler's independent polling loop. Cancel the context to release it.
-func (c *Client) Watch(ctx context.Context) <-chan centerschedule.Hint {
-	out := make(chan centerschedule.Hint, 1)
+func (c *Client) Watch(ctx context.Context) <-chan centerprotocol.DispatchHint {
+	out := make(chan centerprotocol.DispatchHint, 1)
 	go func() {
 		defer close(out)
 		for ctx.Err() == nil {
@@ -138,8 +137,8 @@ func (c *Client) Watch(ctx context.Context) <-chan centerschedule.Hint {
 	return out
 }
 
-func (c *Client) poll(ctx context.Context) (centerschedule.Hint, bool, error) {
-	var zero centerschedule.Hint
+func (c *Client) poll(ctx context.Context) (centerprotocol.DispatchHint, bool, error) {
+	var zero centerprotocol.DispatchHint
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
 	if err != nil {
 		return zero, false, err

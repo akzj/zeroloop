@@ -32,7 +32,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centerstoreunix"
-	"github.com/akzj/zeroloop/internal/centerworker"
+	"github.com/akzj/zeroloop/internal/workeragent/centerworker"
 	"github.com/akzj/zeroloop/protocol"
 )
 

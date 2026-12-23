@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"io"
 	"net/http"
 	"os"
@@ -16,9 +15,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerexecutor"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
+
 	"github.com/akzj/zeroloop/internal/centersecret"
-	"github.com/akzj/zeroloop/internal/jobprocess"
+	"github.com/akzj/zeroloop/internal/executor/centerexecutor"
+	"github.com/akzj/zeroloop/internal/executor/jobprocess"
 )
 
 type jobControl struct {

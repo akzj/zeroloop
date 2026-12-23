@@ -21,16 +21,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akzj/zeroloop"
-	"github.com/akzj/zeroloop/internal/centerexecutor"
+	"github.com/akzj/zeroloop/internal/center/centerexecutor"
+	"github.com/akzj/zeroloop/internal/center/centerschedule"
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
-	"github.com/akzj/zeroloop/internal/centerschedule"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centertask"
+	executorclient "github.com/akzj/zeroloop/internal/executor/centerexecutor"
 	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/workeragent"
+	"github.com/akzj/zeroloop/protocol"
 )
 
 func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
@@ -113,7 +114,7 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 		WorkerID: "worker-a", HTTP: &http.Client{Transport: wTr}, BaseURL: workerSrv.URL, SignKey: signKey,
 		KeyService: jobFixture{key: dataKey},
 	}
-	ref := zeroloop.AgentRef{WorkspaceID: "ws1", AgentID: "agent"}
+	ref := protocol.AgentRef{WorkspaceID: "ws1", AgentID: "agent"}
 	jobs.WorkerID = "worker-b"
 	if _, err := jobs.SubmitRegistered(ctx, ref, "node-a", "uptime", "event-1", "wrong-worker"); err == nil {
 		t.Fatal("accepted a signed Worker ID that differs from the mTLS identity")
@@ -163,15 +164,15 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 	defer stop()
 	errCh := make(chan error, 1)
 	go func() {
-		errCh <- (&centerexecutor.Client{
+		errCh <- (&executorclient.Client{
 			HTTP: httpClient, BaseURL: "wss" + execSrv.URL[len("https"):],
 			Verify: func(p centertask.Payload, sig []byte) error {
 				return centertask.Verify(signPub, p, sig, time.Now(), nil)
 			},
-			Launch: func(ctx context.Context, offer centerexecutor.Offer) (centertask.Payload, []byte, error) {
+			Launch: func(ctx context.Context, offer executorclient.Offer) (centertask.Payload, []byte, error) {
 				return loadSignedOffer(ctx, httpClient, execSrv.URL, offer)
 			},
-			Execute: func(ctx context.Context, offer centerexecutor.Offer, p centertask.Payload) (int, string, error) {
+			Execute: func(ctx context.Context, offer executorclient.Offer, p centertask.Payload) (int, string, error) {
 				task, err := openSealedTask(ctx, httpClient, execSrv.URL, offer, p, dataKey)
 				if err != nil || task != "uptime" {
 					return 0, "", err
@@ -292,7 +293,7 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 		WorkerID: "worker-a", HTTP: &http.Client{Transport: wTr}, BaseURL: workerSrv.URL, SignKey: signKey,
 		KeyService: jobFixture{key: dataKey},
 	}
-	if _, err := jobs.SubmitRegistered(ctx, zeroloop.AgentRef{WorkspaceID: "ws1", AgentID: "agent"}, "node-a", "uptime", "event-1", "job-1"); err == nil {
+	if _, err := jobs.SubmitRegistered(ctx, protocol.AgentRef{WorkspaceID: "ws1", AgentID: "agent"}, "node-a", "uptime", "event-1", "job-1"); err == nil {
 		t.Fatal("policy deny expected")
 	}
 
@@ -435,7 +436,7 @@ func TestJobsRejectTamperedEnvelope(t *testing.T) {
 }
 
 // loadSignedOffer is duplicated from zeroloop-executor for Center-side fixtures.
-func loadSignedOffer(ctx context.Context, client *http.Client, httpsOrigin string, offer centerexecutor.Offer) (centertask.Payload, []byte, error) {
+func loadSignedOffer(ctx context.Context, client *http.Client, httpsOrigin string, offer executorclient.Offer) (centertask.Payload, []byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, httpsOrigin+"/v1/jobs/"+offer.JobID+"/signed", nil)
 	if err != nil {
 		return centertask.Payload{}, nil, err
@@ -463,7 +464,7 @@ func loadSignedOffer(ctx context.Context, client *http.Client, httpsOrigin strin
 	return p, append([]byte(nil), env.Signature...), nil
 }
 
-func openSealedTask(ctx context.Context, client *http.Client, httpsOrigin string, offer centerexecutor.Offer, p centertask.Payload, dataKey []byte) (string, error) {
+func openSealedTask(ctx context.Context, client *http.Client, httpsOrigin string, offer executorclient.Offer, p centertask.Payload, dataKey []byte) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, httpsOrigin+"/v1/jobs/"+offer.JobID+"/sealed", nil)
 	if err != nil {
 		return "", err

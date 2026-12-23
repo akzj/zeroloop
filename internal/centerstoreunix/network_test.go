@@ -18,8 +18,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/centerprotocol"
+
 	"github.com/akzj/zeroloop/internal/centernotifyunix"
-	"github.com/akzj/zeroloop/internal/centerschedule"
 	"github.com/akzj/zeroloop/internal/centerservicetls"
 	"github.com/akzj/zeroloop/internal/centerstore"
 )
@@ -135,7 +136,7 @@ func TestRestrictedNetworkServices(t *testing.T) {
 	}
 	hints := n.Watch(ctx)
 	for {
-		n.Hint(centerschedule.Hint{ExecutorID: "node-a"})
+		n.Hint(centerprotocol.DispatchHint{ExecutorID: "node-a"})
 		select {
 		case hint := <-hints:
 			if hint.ExecutorID != "node-a" {

@@ -33,7 +33,19 @@ export default defineConfig(({ command }) => {
             })
           },
         },
-        '/v1': proxy,
+        '/v1': {
+          ...proxy,
+          configure(server) {
+            if (!origin || !center) return
+            server.on('proxyReq', (out, request) => {
+              if (request.headers.origin === origin &&
+                  (request.method === 'PATCH' && request.url?.endsWith('/executor-access') ||
+                   request.method === 'POST' && ['/v1/admin/policy/grant', '/v1/admin/policy/delegation'].includes(request.url ?? ''))) {
+                out.setHeader('Origin', new URL(center).origin)
+              }
+            })
+          },
+        },
       },
     },
     build: {

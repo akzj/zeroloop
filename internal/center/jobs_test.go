@@ -61,7 +61,7 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 	req := centerpolicy.Request{
 		User: owner, WorkspaceID: "ws1", AgentID: "agent", ExecutorID: "node-a", Operation: "task",
 	}
-	if _, err := s.ReplacePolicy(ctx, 0, []storeprotocol.Grant{{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
+	if _, err := s.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: storeprotocol.Grant{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -365,7 +365,7 @@ func TestJobsRejectTamperedEnvelope(t *testing.T) {
 	req := centerpolicy.Request{
 		User: owner, WorkspaceID: "ws1", AgentID: "agent", ExecutorID: "node-a", Operation: "task",
 	}
-	if _, err := s.ReplacePolicy(ctx, 0, []storeprotocol.Grant{{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
+	if _, err := s.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: storeprotocol.Grant{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
 		t.Fatal(err)
 	}
 	workerRoots := x509.NewCertPool()

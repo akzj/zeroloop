@@ -2,6 +2,7 @@ package centerenroll
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/subtle"
@@ -11,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"sync"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 )
 
 type storedNode struct {
+	Sequence     uint64                   `json:"sequence"`
 	Route        centeridentity.NodeRoute `json:"route"`
 	TLSHash      [32]byte                 `json:"tls_hash"`
 	RegisteredBy string                   `json:"registered_by"`
@@ -51,10 +54,12 @@ type JSONRegistry struct {
 	failed bool
 }
 
+const registryVersion = 2
+
 var executorName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
 func OpenRegistry(path string) (*JSONRegistry, error) {
-	state := registryState{Version: 1, Nodes: make(map[string]storedNode), Invitations: make(map[string]invitation)}
+	state := registryState{Version: registryVersion, Nodes: make(map[string]storedNode), Invitations: make(map[string]invitation)}
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return &JSONRegistry{path: path, state: state}, nil
@@ -65,14 +70,16 @@ func OpenRegistry(path string) (*JSONRegistry, error) {
 	var loaded registryState
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&loaded); err != nil || !json.Valid(raw) || loaded.Version != 1 ||
+	if err := dec.Decode(&loaded); err != nil || !json.Valid(raw) || loaded.Version != registryVersion ||
 		loaded.Nodes == nil || loaded.Invitations == nil || loaded.Revision < uint64(len(loaded.Nodes)) {
 		return nil, contract.ErrInvalid
 	}
+	sequences := make(map[uint64]bool, len(loaded.Nodes))
 	for id, node := range loaded.Nodes {
-		if !validStoredNode(id, node) {
+		if node.Sequence == 0 || node.Sequence > loaded.Revision || sequences[node.Sequence] || !validStoredNode(id, node) {
 			return nil, contract.ErrInvalid
 		}
+		sequences[node.Sequence] = true
 	}
 	for id, inv := range loaded.Invitations {
 		if id != inv.ID || !validInvitation(inv) {
@@ -220,7 +227,7 @@ func (r *JSONRegistry) redeem(ctx context.Context, role centeridentity.Role, id 
 	next := r.state
 	next.Revision++
 	next.Nodes = maps.Clone(next.Nodes)
-	next.Nodes[node.ID] = storedNode{Route: node, TLSHash: key, RegisteredBy: i.Actor}
+	next.Nodes[node.ID] = storedNode{Sequence: next.Revision, Route: node, TLSHash: key, RegisteredBy: i.Actor}
 	return node, r.commit(next)
 }
 
@@ -290,6 +297,7 @@ func (r *JSONRegistry) Revoke(ctx context.Context, node centeridentity.Node, act
 	next := r.state
 	next.Revision++
 	next.Nodes = maps.Clone(next.Nodes)
+	record.Sequence = next.Revision
 	next.Nodes[node.ID] = record
 	return r.commit(next)
 }
@@ -308,17 +316,29 @@ func (r *JSONRegistry) Binding(ctx context.Context, node centeridentity.Node) (c
 		Enabled: record.Route.State == centeridentity.RouteActive}, nil
 }
 
-func (r *JSONRegistry) NodeRoutes(ctx context.Context) (centeridentity.RouteSnapshot, error) {
+// NodeRouteChanges returns each changed node's latest state in sequence order.
+func (r *JSONRegistry) NodeRouteChanges(ctx context.Context, after uint64) ([]centeridentity.RouteChange, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := r.check(ctx); err != nil {
-		return centeridentity.RouteSnapshot{}, err
+		return nil, err
 	}
-	out := centeridentity.RouteSnapshot{Revision: r.state.Revision, Nodes: make([]centeridentity.NodeRoute, 0, len(r.state.Nodes))}
+	if after > r.state.Revision {
+		return nil, contract.ErrConflict
+	}
+	changed := make([]storedNode, 0)
 	for _, record := range r.state.Nodes {
+		if record.Sequence > after {
+			changed = append(changed, record)
+		}
+	}
+	slices.SortFunc(changed, func(a, b storedNode) int { return cmp.Compare(a.Sequence, b.Sequence) })
+	limit := min(len(changed), centeridentity.RouteChangePageSize)
+	out := make([]centeridentity.RouteChange, 0, limit)
+	for _, record := range changed[:limit] {
 		route := record.Route
 		route.WorkerTLSHash, route.WorkerSignKey = bytes.Clone(route.WorkerTLSHash), bytes.Clone(route.WorkerSignKey)
-		out.Nodes = append(out.Nodes, route)
+		out = append(out, centeridentity.RouteChange{Sequence: record.Sequence, Node: route})
 	}
 	return out, nil
 }
@@ -327,10 +347,20 @@ func ImportRegistry(path string, nodes []contract.ImportedNode) error {
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		return contract.ErrConflict
 	}
-	state := registryState{Version: 1, Revision: uint64(len(nodes)), Nodes: make(map[string]storedNode, len(nodes)), Invitations: make(map[string]invitation)}
-	for _, node := range nodes {
+	state := registryState{Version: registryVersion, Revision: uint64(len(nodes)), Nodes: make(map[string]storedNode, len(nodes)), Invitations: make(map[string]invitation)}
+	ordered := slices.Clone(nodes)
+	slices.SortStableFunc(ordered, func(a, b contract.ImportedNode) int {
+		if (a.Route.State == centeridentity.RouteDeregistered) == (b.Route.State == centeridentity.RouteDeregistered) {
+			return 0
+		}
+		if a.Route.State == centeridentity.RouteDeregistered {
+			return -1
+		}
+		return 1
+	})
+	for i, node := range ordered {
 		id := node.Route.ID
-		record := storedNode{Route: node.Route, TLSHash: node.TLSHash, RegisteredBy: "offline-import"}
+		record := storedNode{Sequence: uint64(i + 1), Route: node.Route, TLSHash: node.TLSHash, RegisteredBy: "offline-import"}
 		if _, exists := state.Nodes[id]; exists || !validStoredNode(id, record) {
 			return contract.ErrInvalid
 		}

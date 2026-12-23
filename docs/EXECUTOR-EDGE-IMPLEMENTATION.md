@@ -21,9 +21,11 @@ Enrollment 的 JSON 节点注册表是撤销依据。Center 在接入和使用�
 
 Enrollment 在独立的 `registry.json` 中提交注册与撤销。Center 通过 Enrollment 的 Unix socket 或私网 mTLS 查询 `GET /internal/v1/node-routes`，在启动时和运行期间同步到自己的 Store。Enrollment 配置无需 Center Store socket。
 
-路由接口返回单次读取的完整节点快照 `{"revision":42,"nodes":[...]}`，字段为节点角色、ID、路由状态，以及路由所需的 Executor 名称或 Worker 公开绑定。状态包括 `active`、`revoked` 和 Executor 专用的 `deregistered`。禁用记录保留在快照中。Center 每五秒调用 Store 的 `apply-node-routes`，一次提交整份快照。Store 拒绝旧版本、同版本异内容和遗漏已投影节点的快照。路由同步可以晚于权威状态生效，实时身份校验继续使用节点绑定接口。已经交付的明文和密钥仍由接收端控制。
+路由接口 `GET /internal/v1/node-routes?after=<sequence>` 按序号返回最多 64 个节点的最新路由。撤销记录保留在目录中，节点再次变化时使用新序号。Center 每五秒拉取变更，逐条调用 Store 的 `apply-node-route`。Store 按节点持久化已应用序号并检查重复内容。冲突节点单独重试，其他节点继续同步。Center 重启后从零分页重放，已有记录幂等处理。实时身份校验继续使用 Enrollment 的节点绑定接口。
 
 ## 升级已有部署
+
+开发环境中的 Store 和 Enrollment JSON 格式已升级为版本 2。请使用新的状态目录并一同启动新版 Enrollment、Store、Center 和 Worker。需要保留旧状态时先备份，并在切换前用旧版工具离线导出所需数据。
 
 从仍使用 `nodes.json` 的版本升级时，安排一次停机切换。路由快照格式、Store 写入接口和边缘任务提交协议需要各组件一起升级。
 
@@ -35,7 +37,7 @@ Enrollment 在独立的 `registry.json` 中提交注册与撤销。Center 通过
    ```
 
 3. 从 Key Service 配置删除 `Workspaces`。确认 Store 已保存需保留的 Workspace 与所有者。跨主机部署中，为 Store 的 mTLS 对端显式配置 `center`、`key-service` 或 `dispatch` 角色。 [配置与角色表](CENTER-ARCHITECTURE.md#内部服务跨主机部署)
-4. 启动 Store、Notify、Enrollment、Key Service、Viewer 和 Center。确认 Center 已同步节点快照，再恢复 Worker、Executor 和新任务。验证现有任务历史、节点重连、新任务及审批。
+4. 启动 Store、Notify、Enrollment、Key Service、Viewer 和 Center。确认 Center 已同步节点路由，再恢复 Worker、Executor 和新任务。验证现有任务历史、节点重连、新任务及审批。
 5. 如需回滚，在恢复业务写入前停服务并恢复切换前的状态备份与配置，再启动旧版。切换后已有新任务时，先排空并保留新状态，避免旧版无法读取仅由新版 Store 记录的任务。
 
 ## 切换和回滚

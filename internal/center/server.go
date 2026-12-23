@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -310,7 +311,32 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	webRoutes.Handle("GET /v1/admin/enrollment", admin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, c.EnrollmentAdmin, http.StatusSeeOther)
 	})))
-	webRoutes.Handle("POST /v1/admin/policy", admin(adminPolicyHandler(web, st)))
+	webRoutes.Handle("GET /v1/admin/policy", admin(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+		if _, ok := chatSessionUser(web, out, r); !ok {
+			return
+		}
+		values := r.URL.Query()
+		q := storeprotocol.ExecutionPolicyRequest{WorkspaceID: values.Get("workspace_id"), AgentID: values.Get("agent_id"), ExecutorID: values.Get("executor_id")}
+		if issuer, id := values.Get("issuer"), values.Get("subject"); issuer != "" || id != "" {
+			q.User = &centerpolicy.Subject{Issuer: issuer, ID: id}
+		}
+		if after := values.Get("after"); after != "" {
+			var err error
+			q.After, err = strconv.ParseUint(after, 10, 64)
+			if err != nil {
+				http.Error(out, "invalid policy cursor", http.StatusBadRequest)
+				return
+			}
+		}
+		p, err := st.ExecutionPolicy(r.Context(), q)
+		if err != nil {
+			chatWriteStoreErr(out, err)
+			return
+		}
+		chatWriteJSON(out, p)
+	})))
+	webRoutes.Handle("POST /v1/admin/policy/grant", admin(adminPolicyChange(web, c.WebOrigin, st.ChangePolicyGrant)))
+	webRoutes.Handle("POST /v1/admin/policy/delegation", admin(adminPolicyChange(web, c.WebOrigin, st.ChangePolicyDelegation)))
 	webRoutes.Handle("POST /v1/admin/workspace-handoff", admin(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Origin") != c.WebOrigin {
 			http.Error(out, "invalid origin", http.StatusForbidden)
@@ -334,6 +360,7 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	webRoutes.Handle("GET /v1/admin/alerts", admin(adminAlertsHandler(web, alerts)))
 	mountJobsWebAPI(webRoutes, web, st, c.ViewerOrigin)
 	mountChatAPI(webRoutes, web, st)
+	mountAgentExecutorAccess(webRoutes, web, st, c.WebOrigin)
 	webRoutes.HandleFunc("GET /v1/agent-state", streamAgentState(web, stateBroker))
 	webRoutes.HandleFunc("GET /v1/workspaces/{ws}/context-usage", workspaceContextHandler(web, st, workers))
 	spa, err := newSPA(ui.Dist, webDir, func(r *http.Request) bool {
@@ -462,41 +489,34 @@ func ipPolicyMiddleware(policy centerpolicy.IPPolicy, alerts *centeralert.Log) f
 	}
 }
 
-type policyBody struct {
-	Previous uint64                `json:"previous"`
-	Grants   []storeprotocol.Grant `json:"grants"`
-}
-
-func adminPolicyHandler(web *centeroidc.Web, st *storeclient.Client) http.Handler {
+func adminPolicyChange[Q any](web *centeroidc.Web, webOrigin string, change func(context.Context, Q) (uint64, error)) http.Handler {
 	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
-		out.Header().Set("Cache-Control", "no-store")
-		out.Header().Set("X-Content-Type-Options", "nosniff")
-		if _, err := web.User(r); err != nil {
-			http.Error(out, "login required", http.StatusUnauthorized)
+		if _, ok := chatRequireUser(web, out, r); !ok {
 			return
 		}
-		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
-			http.Error(out, "HTTPS and a query-free URL required", http.StatusBadRequest)
+		if origin := r.Header.Get("Origin"); origin != webOrigin {
+			http.Error(out, "invalid origin", http.StatusForbidden)
 			return
 		}
-		dec := json.NewDecoder(io.LimitReader(r.Body, 1<<20))
-		dec.DisallowUnknownFields()
-		var body policyBody
-		if dec.Decode(&body) != nil {
-			http.Error(out, "invalid policy", http.StatusBadRequest)
+		var body Q
+		if servicehttp.Decode(r.Body, 8192, &body) != nil {
+			http.Error(out, "invalid policy change", http.StatusBadRequest)
 			return
 		}
-		rev, err := st.ReplacePolicy(r.Context(), body.Previous, body.Grants)
+		rev, err := change(r.Context(), body)
+		if errors.Is(err, storeprotocol.ErrFenced) {
+			http.Error(out, "policy denied", http.StatusForbidden)
+			return
+		}
+		if errors.Is(err, storeprotocol.ErrConflict) {
+			http.Error(out, "rule already exists or has changed; refresh rules", http.StatusConflict)
+			return
+		}
+
 		if err != nil {
-			switch {
-			case errors.Is(err, storeprotocol.ErrConflict), errors.Is(err, storeprotocol.ErrFenced), errors.Is(err, storeprotocol.ErrInvalid):
-				http.Error(out, "policy denied", http.StatusConflict)
-			default:
-				http.Error(out, "policy unavailable", http.StatusServiceUnavailable)
-			}
+			chatWriteStoreErr(out, err)
 			return
 		}
-		out.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(out).Encode(map[string]uint64{"revision": rev})
+		chatWriteJSON(out, map[string]uint64{"revision": rev})
 	})
 }

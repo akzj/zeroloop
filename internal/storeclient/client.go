@@ -118,8 +118,8 @@ func (c *Client) ListToolCalls(ctx context.Context, owner centerpolicy.Subject, 
 	return call[[]storeprotocol.ToolCall](ctx, c, "list-tool-calls", storeprotocol.ChatMessageListRequest{Owner: owner, WorkspaceID: ref.WorkspaceID, AgentID: ref.AgentID})
 }
 
-func (c *Client) JobsForAgent(ctx context.Context, scope storeprotocol.JobScope) ([]storeprotocol.Job, error) {
-	return call[[]storeprotocol.Job](ctx, c, "jobs-for-agent", scope)
+func (c *Client) JobsForAgent(ctx context.Context, q storeprotocol.AgentJobsRequest) (storeprotocol.JobPage, error) {
+	return call[storeprotocol.JobPage](ctx, c, "jobs-for-agent", q)
 }
 func (c *Client) ExecutorsForAgent(ctx context.Context, scope storeprotocol.JobScope) ([]storeprotocol.AvailableExecutor, error) {
 	return call[[]storeprotocol.AvailableExecutor](ctx, c, "executors-for-agent", scope)
@@ -224,8 +224,24 @@ func (c *Client) PublishExecutorCertificate(ctx context.Context, id string, toke
 	return call[[]byte](ctx, c, "publish-certificate", storeprotocol.CertPublishRequest{ID: id, TokenHash: tokenHash, KeyHash: keyHash, Certificate: cert})
 }
 
-func (c *Client) ReplacePolicy(ctx context.Context, previous uint64, grants []storeprotocol.Grant) (uint64, error) {
-	return call[uint64](ctx, c, "replace-policy", storeprotocol.PolicyReplaceRequest{Previous: previous, Grants: grants})
+func (c *Client) ExecutionPolicy(ctx context.Context, q storeprotocol.ExecutionPolicyRequest) (storeprotocol.ExecutionPolicy, error) {
+	return call[storeprotocol.ExecutionPolicy](ctx, c, "execution-policy", q)
+}
+
+func (c *Client) ChangePolicyGrant(ctx context.Context, q storeprotocol.PolicyGrantChange) (uint64, error) {
+	return call[uint64](ctx, c, "change-policy-grant", q)
+}
+
+func (c *Client) ChangePolicyDelegation(ctx context.Context, q storeprotocol.PolicyDelegationChange) (uint64, error) {
+	return call[uint64](ctx, c, "change-policy-delegation", q)
+}
+
+func (c *Client) AgentExecutorAccess(ctx context.Context, q storeprotocol.AgentExecutorAccessRequest) ([]storeprotocol.AgentExecutorPermission, error) {
+	return call[[]storeprotocol.AgentExecutorPermission](ctx, c, "agent-executor-access", q)
+}
+
+func (c *Client) SetAgentExecutorAccess(ctx context.Context, q storeprotocol.AgentExecutorAccessUpdate) (storeprotocol.AgentExecutorPermission, error) {
+	return call[storeprotocol.AgentExecutorPermission](ctx, c, "set-agent-executor-access", q)
 }
 
 func (c *Client) CreateWorkspace(ctx context.Context, owner centerpolicy.Subject, id string) (storeprotocol.Workspace, error) {
@@ -305,8 +321,8 @@ func (c *Client) GetSealed(ctx context.Context, id string) (centersecret.Envelop
 	return call[centersecret.Envelope](ctx, c, "get-sealed", storeprotocol.LookupRequest{Key: id})
 }
 
-func (c *Client) ListJobsForUser(ctx context.Context, user centerpolicy.Subject) ([]storeprotocol.Job, error) {
-	return call[[]storeprotocol.Job](ctx, c, "list-jobs-for-user", storeprotocol.JobsForUserRequest{User: user})
+func (c *Client) ListJobsForUser(ctx context.Context, q storeprotocol.JobsForUserRequest) (storeprotocol.JobPage, error) {
+	return call[storeprotocol.JobPage](ctx, c, "list-jobs-for-user", q)
 }
 
 func (c *Client) WorkspaceAccess(ctx context.Context, id string) (centerprotocol.WorkspaceAccess, error) {
@@ -318,7 +334,7 @@ func (c *Client) HandoffWorkspace(ctx context.Context, q centerprotocol.Workspac
 	return err
 }
 
-func (c *Client) ApplyNodeRoutes(ctx context.Context, q centeridentity.RouteSnapshot) error {
-	_, err := call[struct{}](ctx, c, "apply-node-routes", q)
+func (c *Client) ApplyNodeRoute(ctx context.Context, q centeridentity.RouteChange) error {
+	_, err := call[struct{}](ctx, c, "apply-node-route", q)
 	return err
 }

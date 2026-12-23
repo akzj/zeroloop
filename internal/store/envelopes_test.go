@@ -51,8 +51,8 @@ func TestEnvelopePutGetAndListJobsForUser(t *testing.T) {
 		t.Fatalf("empty: %v", err)
 	}
 
-	jobs, err := s.ListJobsForUser(ctx, user)
-	if err != nil || len(jobs) != 1 || jobs[0].Spec.ID != "job-a" {
+	jobs, err := s.ListJobsForUser(ctx, storeprotocol.JobsForUserRequest{User: user})
+	if err != nil || len(jobs.Jobs) != 1 || jobs.Jobs[0].Spec.ID != "job-a" {
 		t.Fatalf("list = %+v %v", jobs, err)
 	}
 }

@@ -43,7 +43,7 @@ func TestCenterExecutorClientLaunchAndFinish(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := centerpolicy.Request{User: centerpolicy.Subject{Issuer: "https://issuer.fixture", ID: "user"}, WorkspaceID: "ws", AgentID: "agent", ExecutorID: "node-a", Operation: "uptime"}
-	if _, err := s.ReplacePolicy(ctx, 0, []storeprotocol.Grant{{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
+	if _, err := s.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: storeprotocol.Grant{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
 		t.Fatal(err)
 	}
 	scheduler := centerschedule.Scheduler{CenterID: "center-a", Store: s, Authority: s}

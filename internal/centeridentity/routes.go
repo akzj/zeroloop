@@ -21,11 +21,13 @@ type NodeRoute struct {
 	WorkerSignKey []byte         `json:"worker_sign_key,omitempty"`
 }
 
-type RouteSnapshot struct {
-	Revision uint64      `json:"revision"`
-	Nodes    []NodeRoute `json:"nodes"`
+const RouteChangePageSize = 64
+
+type RouteChange struct {
+	Sequence uint64    `json:"sequence"`
+	Node     NodeRoute `json:"node"`
 }
 
 type NodeRouteSource interface {
-	NodeRoutes(context.Context) (RouteSnapshot, error)
+	NodeRouteChanges(context.Context, uint64) ([]RouteChange, error)
 }

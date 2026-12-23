@@ -291,3 +291,9 @@
 .createAgentDialog h2 { font-size: 17px; margin: 0 0 8px; }
 .createAgentDialog > p { margin: 0 0 16px; color: var(--muted); overflow-wrap: anywhere; }
 .createAgentActions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+
+.executorDialog { width: min(460px, calc(100vw - 32px)); }
+.executorPermissions { list-style: none; padding: 0; margin: 0 0 16px; max-height: 50vh; overflow: auto; }
+.executorPermissions label { display: flex; gap: 10px; align-items: center; padding: 10px 4px; border-top: 1px solid var(--line); }
+.executorPermissions label span { flex: 1; overflow-wrap: anywhere; }
+.executorPermissions small { display: block; color: var(--muted); }

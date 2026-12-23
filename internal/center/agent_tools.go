@@ -26,6 +26,7 @@ func agentToolsHandler(identity *centeridentity.Authenticator, st *storeclient.C
 		var q struct {
 			storeprotocol.ChatRef
 			ExecutorID string `json:"executor_id"`
+			Cursor     string `json:"cursor"`
 			JobID      string `json:"job_id"`
 			Recipient  string `json:"id"`
 			Message    string `json:"message"`
@@ -47,7 +48,7 @@ func agentToolsHandler(identity *centeridentity.Authenticator, st *storeclient.C
 		var result any
 		switch r.PathValue("action") {
 		case centerprotocol.ToolJobs:
-			result, err = st.JobsForAgent(ctx, scope)
+			result, err = st.JobsForAgent(ctx, storeprotocol.AgentJobsRequest{Scope: scope, After: q.Cursor})
 		case centerprotocol.ToolListExecutors:
 			result, err = st.ExecutorsForAgent(ctx, scope)
 		case centerprotocol.ToolCancelJob:

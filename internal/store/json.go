@@ -18,7 +18,7 @@ import (
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
-const snapshotVersion = 1
+const snapshotVersion = 2
 
 var (
 	validName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
@@ -26,9 +26,7 @@ var (
 )
 
 type snapshot struct {
-	RouteRevision  *uint64                           `json:"route_revision,omitempty"`
-	RouteDigest    string                            `json:"route_digest,omitempty"`
-	RouteIDs       map[string]bool                   `json:"route_ids,omitempty"`
+	RouteVersions  map[string]uint64                 `json:"route_versions,omitempty"`
 	Version        int                               `json:"version"`
 	Executors      map[string]storeprotocol.Executor `json:"executors"`
 	Audit          []storeprotocol.AuditEvent        `json:"audit"`
@@ -36,6 +34,7 @@ type snapshot struct {
 	Jobs           map[string]storeprotocol.Job      `json:"jobs,omitempty"`
 	Invitations    map[string]Invitation             `json:"invitations,omitempty"`
 	NodeKeys       map[string][32]byte               `json:"node_keys,omitempty"`
+	AgentAccess    map[string]bool                   `json:"agent_executor_settings,omitempty"`
 	Policy         Policy                            `json:"policy,omitzero"`
 	Workers        map[string]storeprotocol.Worker   `json:"workers,omitempty"`
 	WorkerKeys     map[string][32]byte               `json:"worker_keys,omitempty"`
@@ -96,6 +95,11 @@ func OpenJSON(path string) (*JSON, error) {
 func (s snapshot) valid() bool {
 	if s.Version != snapshotVersion || s.Executors == nil {
 		return false
+	}
+	for id, version := range s.RouteVersions {
+		if version == 0 || (s.Executors[id].ID == "") == (s.Workers[id].ID == "") {
+			return false
+		}
 	}
 	replayed := map[string]storeprotocol.Executor{}
 	names := map[string]bool{}
@@ -176,7 +180,7 @@ func (j *JSON) transition(ctx context.Context, actorID, id string, state storepr
 	if err := j.check(ctx); err != nil {
 		return storeprotocol.Executor{}, err
 	}
-	if j.state.RouteIDs[id] {
+	if j.state.RouteVersions[id] != 0 {
 		return storeprotocol.Executor{}, storeprotocol.ErrFenced
 	}
 	node, exists := j.state.Executors[id]

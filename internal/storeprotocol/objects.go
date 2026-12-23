@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
 )
 
@@ -14,7 +15,7 @@ type JobReadRequest struct {
 }
 
 type JobTools interface {
-	JobsForAgent(context.Context, JobScope) ([]Job, error)
+	JobsForAgent(context.Context, AgentJobsRequest) (JobPage, error)
 	ExecutorsForAgent(context.Context, JobScope) ([]AvailableExecutor, error)
 	CancelAgentJob(context.Context, JobScope, string) (Job, error)
 	PublishJobOutput(context.Context, JobOutputUpdate) (struct{}, error)
@@ -38,11 +39,66 @@ type SealedJobSubmitter interface {
 }
 
 type Grant struct {
+	ID             uint64               `json:"id,omitempty"`
+	Revision       uint64               `json:"revision,omitempty"`
 	Request        centerpolicy.Request `json:"request"`
 	UserAllows     bool                 `json:"user_allows"`
 	AgentAllows    bool                 `json:"agent_allows"`
 	ExecutorAllows bool                 `json:"executor_allows"`
 }
+
+// ExecutorDelegation lets a Workspace owner enable an Executor operation for individual Agents.
+type ExecutorDelegation struct {
+	ID          uint64               `json:"id,omitempty"`
+	Revision    uint64               `json:"revision,omitempty"`
+	User        centerpolicy.Subject `json:"user"`
+	WorkspaceID string               `json:"workspace_id"`
+	ExecutorID  string               `json:"executor_id"`
+	Operation   string               `json:"operation"`
+}
+
+type AgentExecutorAccessRequest struct {
+	Owner centerpolicy.Subject
+	ChatRef
+}
+
+type AgentExecutorAccessUpdate struct {
+	AgentExecutorAccessRequest
+	Expected   uint64
+	ExecutorID string
+	Operation  string
+	Enabled    bool
+}
+
+type AgentExecutorPermission struct {
+	PolicyRevision uint64 `json:"policy_revision"`
+	ExecutorID     string `json:"executor_id"`
+	ExecutorName   string `json:"executor_name"`
+	Operation      string `json:"operation"`
+	Enabled        bool   `json:"enabled"`
+}
+
+type ExecutionPolicyRequest struct {
+	After       uint64
+	WorkspaceID string
+	AgentID     string
+	ExecutorID  string
+	User        *centerpolicy.Subject
+}
+
+type ExecutionPolicy struct {
+	Next        uint64               `json:"next,omitempty"`
+	Revision    uint64               `json:"revision"`
+	Grants      []Grant              `json:"grants"`
+	Delegations []ExecutorDelegation `json:"delegations"`
+}
+
+type AgentJobsRequest struct {
+	Scope JobScope
+	After string
+}
+
+type JobPage = centerprotocol.JobPage
 
 // SealedObjects persists centersecret envelopes. Center stores ciphertext only
 // and never holds the seal master.

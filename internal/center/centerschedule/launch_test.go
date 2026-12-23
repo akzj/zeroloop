@@ -26,7 +26,7 @@ func TestAuthorizeLaunchFailsClosedAfterRevoke(t *testing.T) {
 	if _, err := store.RegisterExecutor(ctx, "operator", "node-a", "node-a"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.ReplacePolicy(ctx, 0, []storeprotocol.Grant{{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
+	if _, err := store.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: storeprotocol.Grant{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
 		t.Fatal(err)
 	}
 	s := Scheduler{CenterID: "center-a", Store: store, Authority: store}

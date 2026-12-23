@@ -164,3 +164,18 @@
 .composeActions button { min-width: 63px; border-radius: 5px; border: 0; padding: 5px 9px; background: #b8c7ff; color: #171b2d; font: inherit; font-size: 12px; font-weight: 650; cursor: pointer; }
 .composeActions button:hover:not(:disabled) { background: #d1dbff; }
 .composeActions button:disabled { opacity: .48; cursor: default; }
+
+.executorAccessButton {
+  margin-left: auto;
+  flex: none;
+  padding: 4px 8px;
+  border: 1px solid #45454d;
+  border-radius: 5px;
+  background: transparent;
+  color: #dedee4;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.executorAccessButton:hover { background: #26262b; }

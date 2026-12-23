@@ -50,8 +50,9 @@ func centerOperation(path string) bool {
 		return false
 	}
 	switch strings.TrimPrefix(path, "/v1/") {
-	case "handoff-workspace", "apply-node-routes", "lookup", "evaluate-execution", "replace-policy", "worker-sign-key",
+	case "handoff-workspace", "apply-node-route", "lookup", "evaluate-execution", "worker-sign-key",
 		"create-workspace", "list-workspaces", "create-agent", "list-agents", "append-message", "list-messages",
+		"execution-policy", "change-policy-grant", "change-policy-delegation", "agent-executor-access", "set-agent-executor-access",
 		"record-tool-call", "list-tool-calls", "get-envelope", "submit-sealed-job", "put-sealed", "get-sealed",
 		"list-jobs-for-user", "jobs-for-agent", "executors-for-agent", "publish-job-output", "read-agent-job",
 		"cancel-agent-job", "next-inbox", "acknowledge-inbox", "resolve-agent-scope", "resolve-workspace-context", "resolve-agent-owner":

@@ -100,6 +100,32 @@ export function createAgent(workspaceId: string, id: string, name: string): Prom
   })
 }
 
+export type AgentExecutorPermission = {
+  policy_revision: number
+  executor_id: string
+  executor_name: string
+  operation: string
+  enabled: boolean
+}
+
+function executorAccessPath(workspaceId: string, agentId: string): string {
+  return `/v1/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}/executor-access`
+}
+
+export function listAgentExecutorAccess(workspaceId: string, agentId: string, signal?: AbortSignal): Promise<AgentExecutorPermission[]> {
+  return api(executorAccessPath(workspaceId, agentId), { signal })
+}
+
+export function setAgentExecutorAccess(
+  workspaceId: string, agentId: string, permission: AgentExecutorPermission, enabled: boolean,
+): Promise<AgentExecutorPermission> {
+  return api(executorAccessPath(workspaceId, agentId), {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ executor_id: permission.executor_id, operation: permission.operation, enabled, expected: permission.policy_revision }),
+  })
+}
+
 export function listMessages(workspaceId: string, agentId: string, signal?: AbortSignal): Promise<ChatMessage[]> {
   return api(
     `/v1/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}/messages`,
@@ -159,8 +185,12 @@ export type Job = {
   deadline?: string
 }
 
-export function listJobs(): Promise<Job[]> {
-  return api('/v1/jobs')
+export type JobPage = { jobs: Job[]; next?: string }
+
+export function listJobs(filters: Record<string, string>, after?: string, signal?: AbortSignal): Promise<JobPage> {
+  const query = new URLSearchParams(filters)
+  if (after) query.set('after', after)
+  return api('/v1/jobs?' + query, { signal })
 }
 
 export function getJob(id: string, signal?: AbortSignal): Promise<Job> {
@@ -182,11 +212,42 @@ export function getOwnerJobDetails(workspace: string, agent: string, job: string
   return api(`/v1/workspaces/${ws}/agents/${aid}/jobs/${id}`, { signal })
 }
 
-export function replacePolicy(previous: number, grants: unknown[]): Promise<{ revision: number }> {
-  return api('/v1/admin/policy', {
+export type ExecutorDelegation = {
+  revision?: number
+  user: Session
+  workspace_id: string
+  executor_id: string
+  operation: string
+}
+
+export type ExecutionGrant = {
+  revision?: number
+  request: {
+    User: Session
+    WorkspaceID: string
+    AgentID: string
+    ExecutorID: string
+    Operation: string
+  }
+  user_allows: boolean
+  agent_allows: boolean
+  executor_allows: boolean
+}
+
+export type ExecutionPolicy = { next?: number; revision: number; grants: ExecutionGrant[]; delegations: ExecutorDelegation[] }
+export type PolicyEntry = { kind: 'grant'; value: ExecutionGrant } | { kind: 'delegation'; value: ExecutorDelegation }
+
+export function getExecutionPolicy(filters: Record<string, string>, after: number, signal?: AbortSignal): Promise<ExecutionPolicy> {
+  const query = new URLSearchParams(filters)
+  if (after) query.set('after', String(after))
+  return api('/v1/admin/policy?' + query, { signal })
+}
+
+export function changeExecutionPolicy(action: 'create' | 'update' | 'delete', entry: PolicyEntry, expected?: number): Promise<{ revision: number }> {
+  return api(`/v1/admin/policy/${entry.kind}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ previous, grants }),
+    body: JSON.stringify({ action, expected, [entry.kind]: entry.value }),
   })
 }
 

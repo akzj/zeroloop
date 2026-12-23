@@ -261,6 +261,7 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		}
 		if body != "" {
 			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Origin", cfg.WebOrigin)
 		}
 		res, err := c.Do(req)
 		if err != nil {
@@ -284,6 +285,44 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces", `{"id":"ws1"}`, http.StatusOK)
 	doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces/ws1/agents", `{"id":"agent","name":"bot"}`, http.StatusOK)
 	doJSON(otherClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces/ws1/agents", `{"id":"x","name":"x"}`, http.StatusNotFound)
+
+	if _, err := store.RegisterExecutor(ctx, "operator", "exec-a", "exec-a"); err != nil {
+		t.Fatal(err)
+	}
+	doJSON(otherClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces", `{"id":"ws2"}`, http.StatusOK)
+	doJSON(otherClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces/ws2/agents", `{"id":"agent","name":"bot"}`, http.StatusOK)
+	policyURL := cfg.WebOrigin + "/v1/admin/policy"
+	accessURL := cfg.WebOrigin + "/v1/workspaces/ws2/agents/agent/executor-access"
+	policy := fmt.Sprintf(`{"action":"create","delegation":{"user":{"Issuer":%q,"ID":"user-b"},"workspace_id":"ws2","executor_id":"exec-a","operation":"shell"}}`, idp.URL)
+	doJSON(otherClient, http.MethodGet, policyURL, "", http.StatusForbidden)
+	doJSON(otherClient, http.MethodPost, policyURL+"/delegation", policy, http.StatusForbidden)
+	doJSON(ownerClient, http.MethodPost, policyURL+"/delegation", policy, http.StatusOK)
+	if raw := doJSON(ownerClient, http.MethodGet, policyURL, "", http.StatusOK); !bytes.Contains(raw, []byte(`"revision":1`)) {
+		t.Fatalf("policy: %s", raw)
+	}
+	grant := `{"executor_id":"exec-a","operation":"shell","enabled":true,"expected":1}`
+	doJSON(client, http.MethodGet, accessURL, "", http.StatusUnauthorized)
+	doJSON(ownerClient, http.MethodGet, accessURL, "", http.StatusNotFound)
+	doJSON(ownerClient, http.MethodPatch, accessURL, grant, http.StatusNotFound)
+	doJSON(otherClient, http.MethodPatch, accessURL, `{"executor_id":"exec-a","operation":"task","enabled":true,"expected":1}`, http.StatusForbidden)
+	if raw := doJSON(otherClient, http.MethodGet, accessURL, "", http.StatusOK); !bytes.Contains(raw, []byte(`"enabled":false`)) {
+		t.Fatalf("delegation should be opt-in: %s", raw)
+	}
+	doJSON(otherClient, http.MethodPatch, accessURL, grant, http.StatusOK)
+	if raw := doJSON(otherClient, http.MethodGet, accessURL, "", http.StatusOK); !bytes.Contains(raw, []byte(`"enabled":true`)) {
+		t.Fatalf("owner change did not persist: %s", raw)
+	}
+	doJSON(otherClient, http.MethodPatch, accessURL, `{"executor_id":"exec-a","operation":"shell","enabled":false,"expected":1}`, http.StatusOK)
+
+	direct := fmt.Sprintf(`{"action":"create","grant":{"request":{"User":{"Issuer":%q,"ID":"user-a"},"WorkspaceID":"ws1","AgentID":"agent","ExecutorID":"exec-a","Operation":"shell"},"user_allows":true,"agent_allows":true,"executor_allows":true}}`, idp.URL)
+	doJSON(ownerClient, http.MethodPost, policyURL+"/grant", direct, http.StatusOK)
+	doJSON(ownerClient, http.MethodPost, policyURL+"/delegation", strings.Replace(policy, `"action":"create"`, `"action":"delete","expected":1`, 1), http.StatusOK)
+	if raw := doJSON(otherClient, http.MethodGet, accessURL, "", http.StatusOK); string(bytes.TrimSpace(raw)) != "[]" {
+		t.Fatalf("deleted delegation still visible: %s", raw)
+	}
+	if raw := doJSON(ownerClient, http.MethodGet, policyURL, "", http.StatusOK); !bytes.Contains(raw, []byte(`"user_allows":true`)) {
+		t.Fatalf("removing a delegation changed a different user's grant: %s", raw)
+	}
 
 	chatURL := cfg.WebOrigin + "/v1/workspaces/ws1/agents/agent/messages"
 	raw := doJSON(ownerClient, http.MethodPost, chatURL, `{"id":"event-1","text":"hello"}`, http.StatusAccepted)

@@ -28,6 +28,18 @@ func mountChatAPI(m *http.ServeMux, web *centeroidc.Web, st *storeclient.Client)
 }
 
 func chatRequireUser(web *centeroidc.Web, out http.ResponseWriter, r *http.Request) (centerpolicy.Subject, bool) {
+	sub, ok := chatSessionUser(web, out, r)
+	if !ok {
+		return sub, false
+	}
+	if r.URL.RawQuery != "" || r.URL.ForceQuery {
+		http.Error(out, "query-free URL required", http.StatusBadRequest)
+		return centerpolicy.Subject{}, false
+	}
+	return sub, true
+}
+
+func chatSessionUser(web *centeroidc.Web, out http.ResponseWriter, r *http.Request) (centerpolicy.Subject, bool) {
 	out.Header().Set("Cache-Control", "no-store")
 	out.Header().Set("X-Content-Type-Options", "nosniff")
 	sub, err := web.User(r)
@@ -35,8 +47,8 @@ func chatRequireUser(web *centeroidc.Web, out http.ResponseWriter, r *http.Reque
 		http.Error(out, "login required", http.StatusUnauthorized)
 		return centerpolicy.Subject{}, false
 	}
-	if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
-		http.Error(out, "HTTPS and a query-free URL required", http.StatusBadRequest)
+	if r.TLS == nil {
+		http.Error(out, "HTTPS required", http.StatusBadRequest)
 		return centerpolicy.Subject{}, false
 	}
 	return sub, true

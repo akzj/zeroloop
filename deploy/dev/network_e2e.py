@@ -289,10 +289,10 @@ def run(state, dex):
         agent = agent_list + "/" + AGENT
         request(stack.center, "/v1/workspaces", {"id": WORKSPACE})
         request(stack.center, agent_list, {"id": AGENT, "name": "network-fixture"})
-        request(stack.center, "/v1/admin/policy", {"previous": 0, "grants": [{
+        request(stack.center, "/v1/admin/policy/grant", {"action": "create", "grant": {
             "request": {"User": owner, "WorkspaceID": WORKSPACE, "AgentID": AGENT,
                         "ExecutorID": EXECUTOR, "Operation": "shell"},
-            "user_allows": True, "agent_allows": True, "executor_allows": True}]})
+            "user_allows": True, "agent_allows": True, "executor_allows": True}})
 
         worker_trust = []
         for name, node in (("worker", WORKER), ("replacement", REPLACEMENT_WORKER)):
@@ -322,12 +322,12 @@ def run(state, dex):
 
         def job():
             marker = secrets.token_hex(5)
-            previous = {item["spec"]["id"] for item in json.loads(request(stack.center, "/v1/jobs"))}
+            previous = {item["spec"]["id"] for item in json.loads(request(stack.center, "/v1/jobs"))["jobs"]}
             request(stack.center, agent + "/messages", {"text": "ZL_EDGE_RUN_" + marker})
 
             def finished():
                 assert executor.poll() is None and worker.poll() is None, "node exited during execution"
-                return next((item for item in json.loads(request(stack.center, "/v1/jobs"))
+                return next((item for item in json.loads(request(stack.center, "/v1/jobs"))["jobs"]
                              if item["spec"]["id"] not in previous and item["state"] == "finished"), None)
 
             item = wait_for(finished, "finished job", timeout=45)
@@ -376,7 +376,7 @@ def run(state, dex):
             assert error.code == 401, error
         stack.login(browser, stack.center, True)
         assert request(stack.viewer, viewer_path) == output
-        assert any(item["spec"]["id"] == job_id for item in json.loads(request(stack.center, "/v1/jobs")))
+        assert any(item["spec"]["id"] == job_id for item in json.loads(request(stack.center, "/v1/jobs"))["jobs"])
         print("Remote Store restarted and durable records remained readable", flush=True)
         stop(enrollment)
         reject(403, "worker", "key-service", "/v1/read",

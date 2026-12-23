@@ -30,6 +30,7 @@ type toolClient struct {
 }
 
 type toolRequest struct {
+	Cursor string `json:"cursor,omitempty"`
 	centerprotocol.ChatRef
 	ExecutorID string `json:"executor_id"`
 	JobID      string `json:"job_id"`
@@ -161,6 +162,7 @@ var errToolInput = errors.New("invalid tool arguments")
 
 func (t taskTools) runTool(ctx context.Context, ref engine.AgentRef, d engine.Delivery) (any, error) {
 	var args struct {
+		Cursor     string `json:"cursor"`
 		ExecutorID string `json:"executor_id"`
 		JobID      string `json:"job_id"`
 		Recipient  string `json:"id"`
@@ -179,7 +181,7 @@ func (t taskTools) runTool(ctx context.Context, ref engine.AgentRef, d engine.De
 	}
 	action := d.Message.ToolName
 	source := d.SourceEventID
-	q := toolRequest{ChatRef: centerprotocol.ChatRef{WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID)}, ExecutorID: args.ExecutorID, JobID: args.JobID, Recipient: args.Recipient, Message: args.Message, DeliveryID: d.ID}
+	q := toolRequest{Cursor: args.Cursor, ChatRef: centerprotocol.ChatRef{WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID)}, ExecutorID: args.ExecutorID, JobID: args.JobID, Recipient: args.Recipient, Message: args.Message, DeliveryID: d.ID}
 	if action == centerprotocol.ToolRunRegisteredTask {
 		if t.jobs == nil || !idPattern.MatchString(q.ExecutorID) || !idPattern.MatchString(args.Task) {
 			return nil, errToolInput
@@ -206,13 +208,13 @@ func (t taskTools) runTool(ctx context.Context, ref engine.AgentRef, d engine.De
 		err := t.control.call(ctx, source, action, q, &executors)
 		return map[string]any{"executors": executors}, err
 	case centerprotocol.ToolJobs:
-		var jobs []centerprotocol.Job
-		err := t.control.call(ctx, source, action, q, &jobs)
-		result := make([]jobStatus, 0, min(len(jobs), 100))
-		for _, job := range jobs[:min(len(jobs), 100)] {
+		var page centerprotocol.JobPage
+		err := t.control.call(ctx, source, action, q, &page)
+		result := make([]jobStatus, 0, len(page.Jobs))
+		for _, job := range page.Jobs {
 			result = append(result, status(job))
 		}
-		return map[string]any{"jobs": result, "truncated": len(jobs) > 100}, err
+		return map[string]any{"jobs": result, "next_cursor": page.Next}, err
 	case centerprotocol.ToolCancelJob:
 		var job centerprotocol.Job
 		err := t.control.call(ctx, source, action, q, &job)
@@ -363,7 +365,7 @@ func agentToolDefinitions(c Config) []toolDefinition {
 				"intent": map[string]string{"type": "string", "description": fmt.Sprintf("One plain-language sentence, up to %d characters, explaining what this command will do. Use the user's language and omit credentials.", centerprotocol.MaxExecIntentChars)},
 			})},
 			toolDefinition{centerprotocol.ToolListExecutors, "Discover Executors and their allowed operations when no suitable executor_id is known, or refresh after a change in availability or authorization. Reuse a known executor_id for successive commands and job operations.", schema(map[string]any{})},
-			toolDefinition{centerprotocol.ToolJobs, "List this Agent's jobs on the given Executor.", schema(map[string]any{"executor_id": text})},
+			toolDefinition{centerprotocol.ToolJobs, "List this Agent's jobs on the given Executor. Use cursor=null for the first page and next_cursor for more. An empty next_cursor ends the list.", schema(map[string]any{"executor_id": text, "cursor": map[string]any{"type": []string{"string", "null"}}})},
 			toolDefinition{centerprotocol.ToolCancelJob, "Request cancellation of this Agent's job on the specified Executor.", schema(map[string]any{"executor_id": text, "job_id": text})},
 			toolDefinition{centerprotocol.ToolReadJob, "Read new output or check status while a job is pending or running. Stop calling once any tool response or job_finished event reports a terminal state. Use next_offset for subsequent reads while the job is active. timeout_sec=null defaults to 5; range 0–5 seconds, size 1–8192.", schema(map[string]any{"executor_id": text, "job_id": text, "offset": number, "size": number, "timeout_sec": map[string]any{"type": []string{"integer", "null"}}})},
 		)

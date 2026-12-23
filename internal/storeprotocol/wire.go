@@ -56,9 +56,24 @@ type CertPublishRequest struct {
 	KeyHash     [32]byte
 	Certificate []byte
 }
-type PolicyReplaceRequest struct {
-	Previous uint64
-	Grants   []Grant
+type PolicyAction string
+
+const (
+	PolicyCreate PolicyAction = "create"
+	PolicyUpdate PolicyAction = "update"
+	PolicyDelete PolicyAction = "delete"
+)
+
+type PolicyGrantChange struct {
+	Expected uint64       `json:"expected,omitempty"`
+	Action   PolicyAction `json:"action"`
+	Grant    Grant        `json:"grant"`
+}
+
+type PolicyDelegationChange struct {
+	Expected   uint64             `json:"expected,omitempty"`
+	Action     PolicyAction       `json:"action"`
+	Delegation ExecutorDelegation `json:"delegation"`
 }
 
 type ChatOwnerRequest struct {
@@ -122,5 +137,9 @@ type SealedPutRequest struct {
 }
 
 type JobsForUserRequest struct {
-	User centerpolicy.Subject
+	After       string
+	User        centerpolicy.Subject
+	WorkspaceID string
+	AgentID     string
+	ExecutorID  string
 }

@@ -57,7 +57,7 @@ def verify(stack):
                 {"id": marker, "text": f"ZL_EDGE_RUN_{marker}"})
 
     def jobs():
-        return json.loads(request(stack.center, "/v1/jobs"))
+        return json.loads(request(stack.center, "/v1/jobs"))["jobs"]
 
     def new_job(previous):
         return next((job for job in jobs() if job["spec"]["id"] not in previous), None)

@@ -62,12 +62,20 @@ func Handler(s Store) http.Handler {
 		})
 	}
 	if pol, ok := s.(interface {
-		ReplacePolicy(context.Context, uint64, []storeprotocol.Grant) (uint64, error)
+		ChangePolicyGrant(context.Context, storeprotocol.PolicyGrantChange) (uint64, error)
+		ChangePolicyDelegation(context.Context, storeprotocol.PolicyDelegationChange) (uint64, error)
+		ExecutionPolicy(context.Context, storeprotocol.ExecutionPolicyRequest) (storeprotocol.ExecutionPolicy, error)
 	}); ok {
-		// Management only: never mounted by NetworkHandler / dispatchRoutes.
-		bindLarge(m, "replace-policy", func(ctx context.Context, q storeprotocol.PolicyReplaceRequest) (uint64, error) {
-			return pol.ReplacePolicy(ctx, q.Previous, q.Grants)
-		})
+		bindLarge(m, "execution-policy", pol.ExecutionPolicy)
+		bind(m, "change-policy-grant", pol.ChangePolicyGrant)
+		bind(m, "change-policy-delegation", pol.ChangePolicyDelegation)
+	}
+	if access, ok := s.(interface {
+		AgentExecutorAccess(context.Context, storeprotocol.AgentExecutorAccessRequest) ([]storeprotocol.AgentExecutorPermission, error)
+		SetAgentExecutorAccess(context.Context, storeprotocol.AgentExecutorAccessUpdate) (storeprotocol.AgentExecutorPermission, error)
+	}); ok {
+		bindLarge(m, "agent-executor-access", access.AgentExecutorAccess)
+		bind(m, "set-agent-executor-access", access.SetAgentExecutorAccess)
 	}
 	if chat, ok := s.(storeprotocol.Chat); ok {
 		// Product chat: Unix / trusted Center only; never on NetworkHandler.
@@ -154,11 +162,9 @@ func Handler(s Store) http.Handler {
 		})
 	}
 	if list, ok := s.(interface {
-		ListJobsForUser(context.Context, centerpolicy.Subject) ([]storeprotocol.Job, error)
+		ListJobsForUser(context.Context, storeprotocol.JobsForUserRequest) (storeprotocol.JobPage, error)
 	}); ok {
-		bind(m, "list-jobs-for-user", func(ctx context.Context, q storeprotocol.JobsForUserRequest) ([]storeprotocol.Job, error) {
-			return list.ListJobsForUser(ctx, q.User)
-		})
+		bind(m, "list-jobs-for-user", list.ListJobsForUser)
 	}
 	if jobs, ok := s.(storeprotocol.JobTools); ok {
 		bind(m, "jobs-for-agent", jobs.JobsForAgent)
@@ -190,9 +196,9 @@ func Handler(s Store) http.Handler {
 		bind(m, "handoff-workspace", workspaces.HandoffWorkspace)
 	}
 	if routes, ok := s.(interface {
-		ApplyNodeRoutes(context.Context, centeridentity.RouteSnapshot) (struct{}, error)
+		ApplyNodeRoute(context.Context, centeridentity.RouteChange) (struct{}, error)
 	}); ok {
-		bindLarge(m, "apply-node-routes", routes.ApplyNodeRoutes)
+		bind(m, "apply-node-route", routes.ApplyNodeRoute)
 	}
 
 	return m

@@ -75,23 +75,11 @@ func validJobScope(s storeprotocol.JobScope) bool {
 		(s.ExecutorID == "" || validID.MatchString(s.ExecutorID))
 }
 
-func (j *JSON) JobsForAgent(ctx context.Context, scope storeprotocol.JobScope) ([]storeprotocol.Job, error) {
-	if !validJobScope(scope) || scope.ExecutorID == "" {
-		return nil, storeprotocol.ErrInvalid
+func (j *JSON) JobsForAgent(ctx context.Context, q storeprotocol.AgentJobsRequest) (storeprotocol.JobPage, error) {
+	if !validJobScope(q.Scope) || q.Scope.ExecutorID == "" {
+		return storeprotocol.JobPage{}, storeprotocol.ErrInvalid
 	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if err := j.check(ctx); err != nil {
-		return nil, err
-	}
-	out := []storeprotocol.Job{}
-	for _, job := range j.state.Jobs {
-		if scope.Owns(job) {
-			out = append(out, job)
-		}
-	}
-	slices.SortFunc(out, func(a, b storeprotocol.Job) int { return strings.Compare(a.Spec.ID, b.Spec.ID) })
-	return out, nil
+	return j.listJobs(ctx, q.After, q.Scope.Owns)
 }
 
 func (j *JSON) ExecutorsForAgent(ctx context.Context, scope storeprotocol.JobScope) ([]storeprotocol.AvailableExecutor, error) {
@@ -104,18 +92,16 @@ func (j *JSON) ExecutorsForAgent(ctx context.Context, scope storeprotocol.JobSco
 		return nil, err
 	}
 	allowed := map[string]storeprotocol.AvailableExecutor{}
-	for _, grant := range j.state.Policy.Grants {
-		r := grant.Request
-		node := j.state.Executors[r.ExecutorID]
-		if r.User != scope.User || r.WorkspaceID != scope.WorkspaceID || r.AgentID != scope.AgentID ||
-			!grant.UserAllows || !grant.AgentAllows || !grant.ExecutorAllows || node.State != storeprotocol.Active {
+	for k, grant := range j.state.agentGrants(scope.User, scope.WorkspaceID, scope.AgentID) {
+		node := j.state.Executors[k.executorID]
+		if !grant.allows() || node.State != storeprotocol.Active {
 			continue
 		}
 		connection := j.state.Sessions[node.ID]
 		executor := allowed[node.ID]
 		executor.ID, executor.Name = node.ID, node.Name
 		executor.Online = connection.Epoch != 0 && !connection.Closed
-		executor.Operations = append(executor.Operations, r.Operation)
+		executor.Operations = append(executor.Operations, k.operation)
 		allowed[node.ID] = executor
 	}
 	out := make([]storeprotocol.AvailableExecutor, 0, len(allowed))
@@ -150,20 +136,46 @@ func (j *JSON) CancelAgentJob(ctx context.Context, scope storeprotocol.JobScope,
 	return j.writeJob(job)
 }
 
-// ListJobsForUser returns a copy of jobs whose Spec.Authorization.User matches,
-// sorted by job ID.
-func (j *JSON) ListJobsForUser(ctx context.Context, user centerpolicy.Subject) ([]storeprotocol.Job, error) {
+func (j *JSON) ListJobsForUser(ctx context.Context, q storeprotocol.JobsForUserRequest) (storeprotocol.JobPage, error) {
+	if !validSubject(q.User) {
+		return storeprotocol.JobPage{}, storeprotocol.ErrInvalid
+	}
+	for _, id := range []string{q.WorkspaceID, q.AgentID, q.ExecutorID} {
+		if id != "" && !validID.MatchString(id) {
+			return storeprotocol.JobPage{}, storeprotocol.ErrInvalid
+		}
+	}
+	return j.listJobs(ctx, q.After, func(job storeprotocol.Job) bool {
+		r := job.Spec.Authorization
+		return r.User == q.User && (q.WorkspaceID == "" || r.WorkspaceID == q.WorkspaceID) &&
+			(q.AgentID == "" || r.AgentID == q.AgentID) && (q.ExecutorID == "" || r.ExecutorID == q.ExecutorID)
+	})
+}
+
+func (j *JSON) listJobs(ctx context.Context, after string, matches func(storeprotocol.Job) bool) (storeprotocol.JobPage, error) {
+	if after != "" && !validID.MatchString(after) {
+		return storeprotocol.JobPage{}, storeprotocol.ErrInvalid
+	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if err := j.check(ctx); err != nil {
-		return nil, err
+		return storeprotocol.JobPage{}, err
 	}
-	out := make([]storeprotocol.Job, 0)
-	for _, job := range j.state.Jobs {
-		if job.Spec.Authorization.User == user {
-			out = append(out, job)
+	const limit = 50
+	ids := make([]string, 0)
+	for id, job := range j.state.Jobs {
+		if id > after && matches(job) {
+			ids = append(ids, id)
 		}
 	}
-	slices.SortFunc(out, func(a, b storeprotocol.Job) int { return strings.Compare(a.Spec.ID, b.Spec.ID) })
-	return out, nil
+	slices.Sort(ids)
+	page := storeprotocol.JobPage{Jobs: make([]storeprotocol.Job, 0, min(len(ids), limit))}
+	if len(ids) > limit {
+		page.Next = ids[limit-1]
+		ids = ids[:limit]
+	}
+	for _, id := range ids {
+		page.Jobs = append(page.Jobs, j.state.Jobs[id])
+	}
+	return page, nil
 }

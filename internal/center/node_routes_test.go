@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centerenroll"
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/edgeauth"
+	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
 	storeimpl "github.com/akzj/zeroloop/internal/store"
 	"github.com/akzj/zeroloop/internal/store/rpc"
 	"github.com/akzj/zeroloop/internal/storeclient"
@@ -69,7 +71,8 @@ func TestCenterReconcilesEnrollmentRoutes(t *testing.T) {
 	storePath := filepath.Join(dir, "store.sock")
 	target := storeclient.NewClient(storePath)
 	defer target.CloseIdleConnections()
-	if err := syncNodeRoutes(ctx, source, target); err == nil {
+	var sync nodeRouteSync
+	if err := sync.run(ctx, source, target); err == nil {
 		t.Fatal("sync succeeded with Center Store offline")
 	}
 
@@ -85,7 +88,7 @@ func TestCenterReconcilesEnrollmentRoutes(t *testing.T) {
 	server := &http.Server{Handler: rpc.Handler(store)}
 	defer server.Close()
 	go server.Serve(l)
-	if err := syncNodeRoutes(ctx, source, target); err != nil {
+	if err := sync.run(ctx, source, target); err != nil {
 		t.Fatal(err)
 	}
 	if key, err := store.WorkerSignKey(ctx, "worker"); err != nil || !bytes.Equal(key, signKey) {
@@ -99,13 +102,24 @@ func TestCenterReconcilesEnrollmentRoutes(t *testing.T) {
 	if err := enrollment.Close(); err != nil {
 		t.Fatal(err)
 	}
+	// This projected node conflicts with a local fixture. Later revocations must still apply.
+	if _, err := store.RegisterExecutor(ctx, "operator", "local-collision", "collision"); err != nil {
+		t.Fatal(err)
+	}
+	blocked := storeprotocol.InvitationSpec{ID: "blocked-invite", ExecutorID: "blocked", Name: "collision", TokenHash: token, ExpiresAt: time.Now().Add(time.Minute)}
+	if err := authority.CreateExecutorInvite(ctx, "operator", blocked); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := authority.RedeemExecutorInvite(ctx, blocked.ID, token, pin); err != nil {
+		t.Fatal(err)
+	}
 	if err := authority.Revoke(ctx, centeridentity.Node{Role: centeridentity.Worker, ID: "worker"}, "operator"); err != nil {
 		t.Fatal(err)
 	}
 	if err := authority.Revoke(ctx, centeridentity.Node{Role: centeridentity.Executor, ID: "executor"}, "operator"); err != nil {
 		t.Fatal(err)
 	}
-	if err := syncNodeRoutes(ctx, source, target); err == nil {
+	if err := sync.run(ctx, source, target); err == nil {
 		t.Fatal("sync succeeded with Enrollment offline")
 	}
 	if worker, err := store.LookupWorker(ctx, "worker"); err != nil || worker.State != storeprotocol.WorkerActive {
@@ -117,8 +131,8 @@ func TestCenterReconcilesEnrollmentRoutes(t *testing.T) {
 	}
 	startEnrollment(authority)
 	for range 2 {
-		if err := syncNodeRoutes(ctx, source, target); err != nil {
-			t.Fatal(err)
+		if err := sync.run(ctx, source, target); err == nil {
+			t.Fatal("conflicting route was not reported")
 		}
 	}
 	if worker, err := store.LookupWorker(ctx, "worker"); err != nil || worker.State != storeprotocol.WorkerRevoked {
@@ -127,23 +141,67 @@ func TestCenterReconcilesEnrollmentRoutes(t *testing.T) {
 	if node, err := store.LookupExecutor(ctx, "executor"); err != nil || node.State != storeprotocol.Revoked {
 		t.Fatalf("projected Executor %+v: %v", node, err)
 	}
-	if err := target.ApplyNodeRoutes(ctx, centeridentity.RouteSnapshot{Revision: 0, Nodes: []centeridentity.NodeRoute{}}); !errors.Is(err, storeprotocol.ErrFenced) {
-		t.Fatalf("stale route snapshot should be fenced: %v", err)
+	if _, err := target.DeregisterExecutor(ctx, "operator", "local-collision"); err != nil {
+		t.Fatal(err)
 	}
-	snapshot, err := source.NodeRoutes(ctx)
+	if err := sync.run(ctx, source, target); err != nil {
+		t.Fatalf("retry conflicting route: %v", err)
+	}
+	if node, err := store.LookupExecutor(ctx, "blocked"); err != nil || node.State != storeprotocol.Active {
+		t.Fatalf("retried Executor %+v: %v", node, err)
+	}
+	var restarted nodeRouteSync
+	if err := restarted.run(ctx, source, target); err != nil {
+		t.Fatalf("rebuild cursor after Center restart: %v", err)
+	}
+	if err := target.ApplyNodeRoute(ctx, centeridentity.RouteChange{Sequence: 1, Node: centeridentity.NodeRoute{ID: "executor"}}); !errors.Is(err, storeprotocol.ErrFenced) {
+		t.Fatalf("stale route should be fenced: %v", err)
+	}
+	changes, err := source.NodeRouteChanges(ctx, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapshot.Nodes = snapshot.Nodes[:1]
-	if err := target.ApplyNodeRoutes(ctx, snapshot); !errors.Is(err, storeprotocol.ErrConflict) {
-		t.Fatalf("different contents at the same revision: %v", err)
-	}
-	snapshot.Revision++
-	if err := target.ApplyNodeRoutes(ctx, snapshot); !errors.Is(err, storeprotocol.ErrConflict) {
-		t.Fatalf("snapshot omitted a previously projected node: %v", err)
+	change := changes[len(changes)-1]
+	change.Node.ExecutorName = "different"
+	if err := target.ApplyNodeRoute(ctx, change); !errors.Is(err, storeprotocol.ErrConflict) {
+		t.Fatalf("different contents at the same sequence: %v", err)
 	}
 	if _, err := target.DeregisterExecutor(ctx, "operator", "executor"); !errors.Is(err, storeprotocol.ErrFenced) {
 		t.Fatalf("local call mutated an Enrollment route: %v", err)
 	}
 
+}
+
+func TestEnrollmentNodeChangesCanResumeAfterOnePage(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "registry.json")
+	nodes := make([]enrollmentprotocol.ImportedNode, 0, centeridentity.RouteChangePageSize+1)
+	for i := range centeridentity.RouteChangePageSize + 1 {
+		id := fmt.Sprintf("node-%02d", i)
+		nodes = append(nodes, enrollmentprotocol.ImportedNode{
+			Route:   centeridentity.NodeRoute{ID: id, Role: centeridentity.Executor, State: centeridentity.RouteActive, ExecutorName: id},
+			TLSHash: [32]byte{1},
+		})
+	}
+	if err := centerenroll.ImportRegistry(path, nodes); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := centerenroll.OpenRegistry(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := registry.NodeRouteChanges(ctx, 0)
+	if err != nil || len(first) != centeridentity.RouteChangePageSize {
+		t.Fatalf("first page count=%d: %v", len(first), err)
+	}
+	last := first[len(first)-1].Sequence
+	revoke := centeridentity.Node{Role: centeridentity.Executor, ID: first[0].Node.ID}
+	if err := registry.Revoke(ctx, revoke, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	rest, err := registry.NodeRouteChanges(ctx, last)
+	if err != nil || len(rest) != 2 || rest[0].Sequence != last+1 || rest[1].Sequence != last+2 ||
+		rest[1].Node.ID != revoke.ID || rest[1].Node.State != centeridentity.RouteRevoked {
+		t.Fatalf("rest = %+v: %v", rest, err)
+	}
 }

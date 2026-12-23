@@ -427,17 +427,25 @@ class Stack:
         workspace_api = f"/v1/workspaces/{WORKSPACE}/agents"
         if not any(item["id"] == WORKSPACE for item in call("/v1/workspaces")):
             call("/v1/workspaces", {"id": WORKSPACE})
-        if not any(item["agent_id"] == AGENT for item in call(workspace_api)):
+        new_agent = not any(item["agent_id"] == AGENT for item in call(workspace_api))
+        if new_agent:
             call(workspace_api, {"id": AGENT, "name": "development-agent"})
-        try:
-            call("/v1/admin/policy", {"previous": 0, "grants": [{
-                "request": {"User": owner, "WorkspaceID": WORKSPACE, "AgentID": AGENT,
-                            "ExecutorID": EXECUTOR, "Operation": operation},
-                "user_allows": True, "agent_allows": True, "executor_allows": True,
-            } for operation in (("task", "shell") if read(self.config / "deployment.json")["fixture_model"] else ("task",))]})
-        except urllib.error.HTTPError as exc:
-            if exc.code != 409:
-                raise
+        if new_agent or call("/v1/admin/policy")["revision"] == 0:
+            fixture_model = read(self.config / "deployment.json")["fixture_model"]
+            for operation in (("task", "shell") if fixture_model else ("task",)):
+                grant = {"action": "create", "grant": {
+                    "request": {"User": owner, "WorkspaceID": WORKSPACE, "AgentID": AGENT,
+                                "ExecutorID": EXECUTOR, "Operation": operation},
+                    "user_allows": True, "agent_allows": True, "executor_allows": True,
+                }}
+                for attempt in range(12):
+                    try:
+                        call("/v1/admin/policy/grant", grant)
+                        break
+                    except urllib.error.HTTPError as exc:
+                        if exc.code != 403 or attempt == 11:
+                            raise
+                        time.sleep(1)
         print("Center and Viewer OIDC verified. Development workspace and node credentials are ready.")
 
     def up(self, model_path):

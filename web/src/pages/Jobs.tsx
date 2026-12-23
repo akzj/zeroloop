@@ -6,25 +6,28 @@ import chatStyles from './Chat.module.css'
 
 export function Jobs() {
   const [jobs, setJobs] = useState<Job[]>([])
+  const [filters, setFilters] = useState<Record<string, string>>({})
+  const [cursors, setCursors] = useState<(string | undefined)[]>([undefined])
+  const [next, setNext] = useState<string>()
+  const [loading, setLoading] = useState(true)
   const [selected, setSelected] = useState<Job | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    let cancelled = false
-    void listJobs()
-      .then((next) => {
-        if (!cancelled) {
-          setJobs(next)
-          setError(null)
-        }
+    const controller = new AbortController()
+    void listJobs(filters, cursors.at(-1), controller.signal)
+      .then(page => {
+        if (controller.signal.aborted) return
+        setJobs(page.jobs)
+        setNext(page.next)
+        setError(null)
       })
       .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : 'load failed')
+        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Could not load jobs.')
       })
-    return () => {
-      cancelled = true
-    }
-  }, [])
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [filters, cursors])
 
   async function openJob(id: string) {
     setError(null)
@@ -40,6 +43,19 @@ export function Jobs() {
       <h1 className={styles.title}>Jobs</h1>
       <p className={styles.lead}>Read-only view of Executor jobs owned by your account.</p>
       {error ? <p className={chatStyles.error}>{error}</p> : null}
+
+      <form className={chatStyles.form} onSubmit={event => {
+        event.preventDefault()
+        const data = new FormData(event.currentTarget)
+        setFilters(Object.fromEntries([...data].map(([key, value]) => [key, String(value).trim()]).filter(([, value]) => value)))
+        setLoading(true)
+        setCursors([undefined])
+      }}>
+        <label className={chatStyles.label}>Workspace<input className={chatStyles.input} name="workspace_id" /></label>
+        <label className={chatStyles.label}>Agent<input className={chatStyles.input} name="agent_id" /></label>
+        <label className={chatStyles.label}>Executor<input className={chatStyles.input} name="executor_id" /></label>
+        <button className={chatStyles.button} type="submit" disabled={loading}>Filter jobs</button>
+      </form>
 
       {jobs.length === 0 ? (
         <p className={styles.lead}>No jobs yet.</p>
@@ -59,6 +75,17 @@ export function Jobs() {
           ))}
         </ul>
       )}
+
+      <div className={chatStyles.form}>
+        <button className={chatStyles.button} type="button" disabled={loading || cursors.length === 1} onClick={() => {
+          setLoading(true)
+          setCursors(current => current.slice(0, -1))
+        }}>Previous page</button>
+        <button className={chatStyles.button} type="button" disabled={loading || !next} onClick={() => {
+          setLoading(true)
+          setCursors(current => [...current, next])
+        }}>Next page</button>
+      </div>
 
       {selected ? (
         <div className={chatStyles.card}>

@@ -279,7 +279,7 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	_ = nodePub
 
 	request := centerpolicy.Request{User: centerpolicy.Subject{Issuer: idp.URL, ID: "test-user"}, WorkspaceID: "test", AgentID: "diagnose", ExecutorID: "node-a", Operation: "diagnose"}
-	if _, err := store.ReplacePolicy(ctx, 0, []storeprotocol.Grant{{Request: request, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
+	if _, err := store.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: storeprotocol.Grant{Request: request, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
 		t.Fatal(err)
 	}
 	nodeTr := tr.Clone()

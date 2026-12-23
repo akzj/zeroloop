@@ -18,7 +18,7 @@ func (j *JSON) BindWorkerSignKey(ctx context.Context, id string, signPub ed25519
 	if err := j.check(ctx); err != nil {
 		return err
 	}
-	if j.state.RouteIDs[id] {
+	if j.state.RouteVersions[id] != 0 {
 		return storeprotocol.ErrFenced
 	}
 	w, ok := j.state.Workers[id]

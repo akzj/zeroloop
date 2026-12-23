@@ -1,143 +1,122 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"slices"
-	"strings"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
-// ApplyNodeRoutes atomically installs an Enrollment snapshot. Older revisions
-// cannot replace accepted state and existing identities never change owners.
-func (j *JSON) ApplyNodeRoutes(ctx context.Context, q centeridentity.RouteSnapshot) (struct{}, error) {
+// ApplyNodeRoute advances a single Enrollment-owned route.
+func (j *JSON) ApplyNodeRoute(ctx context.Context, q centeridentity.RouteChange) (struct{}, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	result := struct{}{}
 	if err := j.check(ctx); err != nil {
-		return result, err
+		return struct{}{}, err
 	}
-	if q.Nodes == nil {
-		return result, storeprotocol.ErrInvalid
+	node := q.Node
+	if q.Sequence == 0 || !centeridentity.ValidNodeID(node.ID) {
+		return struct{}{}, storeprotocol.ErrInvalid
 	}
-	nodes := make([]centeridentity.NodeRoute, len(q.Nodes))
-	copy(nodes, q.Nodes)
-	slices.SortFunc(nodes, func(a, b centeridentity.NodeRoute) int { return strings.Compare(a.ID, b.ID) })
-	raw, err := json.Marshal(nodes)
-	if err != nil {
-		return result, storeprotocol.ErrInvalid
-	}
-	sum := sha256.Sum256(raw)
-	digest := hex.EncodeToString(sum[:])
-	if j.state.RouteRevision != nil {
-		if q.Revision < *j.state.RouteRevision {
-			return result, storeprotocol.ErrFenced
-		}
-		if q.Revision == *j.state.RouteRevision {
-			if digest != j.state.RouteDigest {
-				return result, storeprotocol.ErrConflict
-			}
-			return result, nil
-		}
+	prior := j.state.RouteVersions[node.ID]
+	if q.Sequence < prior {
+		return struct{}{}, storeprotocol.ErrFenced
 	}
 	next := j.state
-	next.Workers = cloneWorkers(next.Workers)
-	next.WorkerKeys = cloneWorkerKeys(next.WorkerKeys)
-	next.WorkerSignKeys = cloneByteMap(next.WorkerSignKeys)
-	seen := make(map[string]bool, len(nodes))
-	for _, node := range nodes {
-		if !centeridentity.ValidNodeID(node.ID) || seen[node.ID] {
-			return result, storeprotocol.ErrInvalid
+	equal, err := j.projectRoute(&next, node)
+	if err != nil {
+		return struct{}{}, err
+	}
+	if q.Sequence == prior {
+		if !equal {
+			return struct{}{}, storeprotocol.ErrConflict
 		}
-		seen[node.ID] = true
-		switch node.Role {
-		case centeridentity.Worker:
-			state := storeprotocol.WorkerActive
-			if node.State == centeridentity.RouteRevoked {
-				state = storeprotocol.WorkerRevoked
-			} else if node.State != centeridentity.RouteActive {
-				return result, storeprotocol.ErrInvalid
-			}
-			if len(node.WorkerTLSHash) != 32 || [32]byte(node.WorkerTLSHash) == ([32]byte{}) || (len(node.WorkerSignKey) != 0 && len(node.WorkerSignKey) != ed25519.PublicKeySize) {
-				return result, storeprotocol.ErrInvalid
-			}
-			pin := [32]byte(node.WorkerTLSHash)
-			if old := next.Workers[node.ID]; old.ID != "" &&
-				(next.WorkerKeys[node.ID] != pin || old.State == storeprotocol.WorkerRevoked && state != storeprotocol.WorkerRevoked) {
-				return result, storeprotocol.ErrConflict
-			}
-			if key := next.WorkerSignKeys[node.ID]; len(key) != 0 && !subtleEqualBytes(key, node.WorkerSignKey) {
-				return result, storeprotocol.ErrConflict
-			}
-			next.Workers[node.ID] = storeprotocol.Worker{ID: node.ID, State: state}
-			next.WorkerKeys[node.ID] = pin
-			if len(node.WorkerSignKey) != 0 {
-				next.WorkerSignKeys[node.ID] = append([]byte(nil), node.WorkerSignKey...)
-			}
-		case centeridentity.Executor:
-			if !validName.MatchString(node.ExecutorName) ||
-				(node.State != centeridentity.RouteActive && node.State != centeridentity.RouteRevoked && node.State != centeridentity.RouteDeregistered) {
-				return result, storeprotocol.ErrInvalid
-			}
+		return struct{}{}, nil
+	}
+	next.RouteVersions = cloneMap(next.RouteVersions)
+	next.RouteVersions[node.ID] = q.Sequence
+	return struct{}{}, j.publish(next)
+}
+
+func (j *JSON) projectRoute(s *snapshot, node centeridentity.NodeRoute) (bool, error) {
+	switch node.Role {
+	case centeridentity.Worker:
+		if s.Executors[node.ID].ID != "" {
+			return false, storeprotocol.ErrConflict
+		}
+		state := storeprotocol.WorkerActive
+		switch node.State {
+		case centeridentity.RouteActive:
+		case centeridentity.RouteRevoked:
+			state = storeprotocol.WorkerRevoked
 		default:
-			return result, storeprotocol.ErrInvalid
+			return false, storeprotocol.ErrInvalid
 		}
-	}
-	for id := range j.state.RouteIDs {
-		if !seen[id] {
-			return result, storeprotocol.ErrConflict
+		if len(node.WorkerTLSHash) != 32 || [32]byte(node.WorkerTLSHash) == ([32]byte{}) ||
+			(len(node.WorkerSignKey) != 0 && len(node.WorkerSignKey) != ed25519.PublicKeySize) || node.ExecutorName != "" {
+			return false, storeprotocol.ErrInvalid
 		}
-	}
-	// Free names held by existing routes first. When rebuilding an empty
-	// projection, record deregistered names before their current holders.
-	for stage := range 3 {
-		for _, node := range nodes {
-			if node.Role != centeridentity.Executor {
-				continue
-			}
-			prior, found := j.state.Executors[node.ID]
-			switch stage {
-			case 0:
-				if !found {
-					continue
-				}
-			case 1:
-				if found || node.State != centeridentity.RouteDeregistered {
-					continue
-				}
-			case 2:
-				if found || node.State == centeridentity.RouteDeregistered {
-					continue
-				}
-			}
-			state := storeprotocol.ExecutorState(node.State)
-			if found && (prior.Name != node.ExecutorName || prior.State == storeprotocol.Deregistered && state != storeprotocol.Deregistered ||
-				prior.State == storeprotocol.Revoked && state == storeprotocol.Active) {
-				return result, storeprotocol.ErrConflict
-			}
-			if !found {
-				prior = storeprotocol.Executor{ID: node.ID, Name: node.ExecutorName, State: storeprotocol.Active}
-				next = recordNode(next, prior, "enrollment", storeprotocol.Registered, j.now())
-			}
-			if prior.State == state {
-				continue
-			}
-			action := storeprotocol.AccessRevoked
-			if state == storeprotocol.Deregistered {
-				action = storeprotocol.RegistrationGone
-			}
-			prior.State = state
-			next = recordNode(next, prior, "enrollment", action, j.now())
+		pin := [32]byte(node.WorkerTLSHash)
+		worker := storeprotocol.Worker{ID: node.ID, State: state}
+		old := s.Workers[node.ID]
+		if old.ID != "" && (s.WorkerKeys[node.ID] != pin ||
+			(old.State == storeprotocol.WorkerRevoked && state == storeprotocol.WorkerActive)) {
+			return false, storeprotocol.ErrConflict
 		}
+		sign := s.WorkerSignKeys[node.ID]
+		if len(sign) != 0 && !bytes.Equal(sign, node.WorkerSignKey) {
+			return false, storeprotocol.ErrConflict
+		}
+		if old == worker && bytes.Equal(sign, node.WorkerSignKey) {
+			return true, nil
+		}
+		s.Workers = cloneWorkers(s.Workers)
+		s.WorkerKeys = cloneWorkerKeys(s.WorkerKeys)
+		s.Workers[node.ID], s.WorkerKeys[node.ID] = worker, pin
+		if len(node.WorkerSignKey) != 0 {
+			s.WorkerSignKeys = cloneByteMap(s.WorkerSignKeys)
+			s.WorkerSignKeys[node.ID] = bytes.Clone(node.WorkerSignKey)
+		}
+		return false, nil
+	case centeridentity.Executor:
+		return j.projectExecutorRoute(s, node)
+	default:
+		return false, storeprotocol.ErrInvalid
 	}
-	next.RouteRevision, next.RouteDigest, next.RouteIDs = &q.Revision, digest, seen
-	if !next.valid() {
-		return result, storeprotocol.ErrConflict
+}
+
+func (j *JSON) projectExecutorRoute(s *snapshot, node centeridentity.NodeRoute) (bool, error) {
+	if s.Workers[node.ID].ID != "" {
+		return false, storeprotocol.ErrConflict
 	}
-	return result, j.publish(next)
+	state := storeprotocol.ExecutorState(node.State)
+	if !validName.MatchString(node.ExecutorName) || len(node.WorkerTLSHash) != 0 || len(node.WorkerSignKey) != 0 ||
+		(state != storeprotocol.Active && state != storeprotocol.Revoked && state != storeprotocol.Deregistered) {
+		return false, storeprotocol.ErrInvalid
+	}
+	prior, found := s.Executors[node.ID]
+	if found && (prior.Name != node.ExecutorName ||
+		(prior.State == storeprotocol.Deregistered && state != storeprotocol.Deregistered) ||
+		(prior.State == storeprotocol.Revoked && state == storeprotocol.Active)) {
+		return false, storeprotocol.ErrConflict
+	}
+	if !found {
+		if other, exists := j.byName(node.ExecutorName); exists && other.ID != node.ID {
+			return false, storeprotocol.ErrConflict
+		}
+		prior = storeprotocol.Executor{ID: node.ID, Name: node.ExecutorName, State: storeprotocol.Active}
+		*s = recordNode(*s, prior, "enrollment", storeprotocol.Registered, j.now())
+	}
+	if prior.State == state {
+		return found, nil
+	}
+	action := storeprotocol.AccessRevoked
+	if state == storeprotocol.Deregistered {
+		action = storeprotocol.RegistrationGone
+	}
+	prior.State = state
+	*s = recordNode(*s, prior, "enrollment", action, j.now())
+	return false, nil
 }

@@ -113,7 +113,7 @@ func TestRestrictedNetworkServices(t *testing.T) {
 			t.Fatalf("%s = %d, want %d", path, resp.StatusCode, want)
 		}
 	}
-	for _, path := range []string{"register", "revoke", "deregister", "audit", "lookup", "resolve", "replace-policy", "create-invite", "redeem-invite", "publish-certificate", "create-workspace", "list-workspaces", "create-agent", "list-agents", "append-message", "list-messages", "register-worker", "revoke-worker", "lookup-worker", "put-envelope", "get-envelope", "put-sealed", "get-sealed", "list-jobs-for-user"} {
+	for _, path := range []string{"register", "revoke", "deregister", "audit", "lookup", "resolve", "replace-policy", "execution-policy", "change-policy-grant", "change-policy-delegation", "agent-executor-access", "set-agent-executor-access", "create-invite", "redeem-invite", "publish-certificate", "create-workspace", "list-workspaces", "create-agent", "list-agents", "append-message", "list-messages", "register-worker", "revoke-worker", "lookup-worker", "put-envelope", "get-envelope", "put-sealed", "get-sealed", "list-jobs-for-user"} {
 		post(aHTTP, ss.URL, "/v1/"+path, `{"ID":"node-a","Actor":"operator"}`, http.StatusNotFound)
 	}
 	post(aHTTP, ss.URL, "/v1/auth/session-replace", `{}`, http.StatusNotFound)

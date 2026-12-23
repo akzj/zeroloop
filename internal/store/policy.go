@@ -1,50 +1,166 @@
 package store
 
 import (
+	"cmp"
 	"context"
+	"slices"
+	"strings"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
-// Policy is a development snapshot of explicitly authorized combinations,
-// written only by a trusted administrative path. No wildcard grants.
+const (
+	maxPolicyEntries = 10000
+	policyPageSize   = 50
+)
+
 type Policy struct {
-	Revision uint64                `json:"revision"`
-	Grants   []storeprotocol.Grant `json:"grants"`
+	Revision    uint64                             `json:"revision"`
+	Grants      []storeprotocol.Grant              `json:"grants"`
+	Delegations []storeprotocol.ExecutorDelegation `json:"delegations"`
 }
 
 var _ centerpolicy.Authority = (*JSON)(nil)
 
-// ReplacePolicy uses a conditional change so stale admin edits cannot undo a
-// revocation.
-func (j *JSON) ReplacePolicy(ctx context.Context, previous uint64, grants []storeprotocol.Grant) (uint64, error) {
-	if previous == ^uint64(0) {
+func (j *JSON) ChangePolicyGrant(ctx context.Context, q storeprotocol.PolicyGrantChange) (uint64, error) {
+	if !q.Grant.Request.Valid() {
 		return 0, storeprotocol.ErrInvalid
 	}
-	p := Policy{Revision: previous + 1, Grants: append([]storeprotocol.Grant(nil), grants...)}
-	if !p.valid() {
+	return j.changePolicy(ctx, func(next *snapshot) error {
+		r := q.Grant.Request
+		index := slices.IndexFunc(next.Policy.Grants, func(g storeprotocol.Grant) bool { return g.Request == r })
+		current := uint64(0)
+		if index >= 0 {
+			current = next.Policy.Grants[index].Revision
+		}
+		if err := checkPolicyChange(q.Action, q.Expected, current); err != nil {
+			return err
+		}
+		if q.Action == storeprotocol.PolicyDelete {
+			next.Policy.Grants = slices.Delete(slices.Clone(next.Policy.Grants), index, index+1)
+			key := executorOperation{r.ExecutorID, r.Operation}.settingsKey(r.WorkspaceID, r.AgentID)
+			next.AgentAccess = cloneMap(next.AgentAccess)
+			delete(next.AgentAccess, key)
+			return nil
+		}
+		if next.Executors[r.ExecutorID].State != storeprotocol.Active {
+			return storeprotocol.ErrFenced
+		}
+		q.Grant.Revision = next.Policy.Revision
+		next.Policy.Grants = slices.Clone(next.Policy.Grants)
+		if q.Action == storeprotocol.PolicyCreate {
+			q.Grant.ID = q.Grant.Revision
+			next.Policy.Grants = append(next.Policy.Grants, q.Grant)
+		} else {
+			q.Grant.ID = next.Policy.Grants[index].ID
+			next.Policy.Grants[index] = q.Grant
+		}
+		return nil
+	})
+}
+
+func delegationKey(d storeprotocol.ExecutorDelegation) storeprotocol.ExecutorDelegation {
+	d.ID, d.Revision = 0, 0
+	return d
+}
+
+func (j *JSON) ChangePolicyDelegation(ctx context.Context, q storeprotocol.PolicyDelegationChange) (uint64, error) {
+	d := q.Delegation
+	if !validDelegation(d) || q.Action == storeprotocol.PolicyUpdate {
 		return 0, storeprotocol.ErrInvalid
 	}
+	return j.changePolicy(ctx, func(next *snapshot) error {
+		index := slices.IndexFunc(next.Policy.Delegations, func(v storeprotocol.ExecutorDelegation) bool {
+			return delegationKey(v) == delegationKey(d)
+		})
+		current := uint64(0)
+		if index >= 0 {
+			current = next.Policy.Delegations[index].Revision
+		}
+		if err := checkPolicyChange(q.Action, q.Expected, current); err != nil {
+			return err
+		}
+		if q.Action == storeprotocol.PolicyDelete {
+			next.Policy.Delegations = slices.Delete(slices.Clone(next.Policy.Delegations), index, index+1)
+			next.removeDelegatedAccess(d)
+			return nil
+		}
+		if next.Executors[d.ExecutorID].State != storeprotocol.Active {
+			return storeprotocol.ErrFenced
+		}
+		ws, err := j.readWorkspace(d.WorkspaceID)
+		if err != nil {
+			return err
+		}
+		if ws.Owner != d.User {
+			return storeprotocol.ErrFenced
+		}
+		d.ID, d.Revision = next.Policy.Revision, next.Policy.Revision
+		next.Policy.Delegations = append(slices.Clone(next.Policy.Delegations), d)
+		return nil
+	})
+}
+
+func (s *snapshot) removeDelegatedAccess(d storeprotocol.ExecutorDelegation) {
+	direct := make(map[string]bool)
+	for _, g := range s.Policy.Grants {
+		r := g.Request
+		if r.User == d.User && r.WorkspaceID == d.WorkspaceID && r.ExecutorID == d.ExecutorID && r.Operation == d.Operation {
+			direct[executorOperation{r.ExecutorID, r.Operation}.settingsKey(r.WorkspaceID, r.AgentID)] = true
+		}
+	}
+	s.AgentAccess = cloneMap(s.AgentAccess)
+	for key := range s.AgentAccess {
+		if strings.HasPrefix(key, d.WorkspaceID+"/") && strings.HasSuffix(key, "/"+d.ExecutorID+"/"+d.Operation) && !direct[key] {
+			delete(s.AgentAccess, key)
+		}
+	}
+}
+
+func checkPolicyChange(action storeprotocol.PolicyAction, expected, current uint64) error {
+	switch action {
+	case storeprotocol.PolicyCreate:
+		if expected != 0 {
+			return storeprotocol.ErrInvalid
+		}
+		if current != 0 {
+			return storeprotocol.ErrConflict
+		}
+	case storeprotocol.PolicyUpdate, storeprotocol.PolicyDelete:
+		if expected == 0 {
+			return storeprotocol.ErrInvalid
+		}
+		if current != expected {
+			return storeprotocol.ErrConflict
+		}
+	default:
+		return storeprotocol.ErrInvalid
+	}
+	return nil
+}
+
+func (j *JSON) changePolicy(ctx context.Context, edit func(*snapshot) error) (uint64, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if err := j.check(ctx); err != nil {
 		return 0, err
 	}
-	if j.state.Policy.Revision != previous {
-		return 0, storeprotocol.ErrConflict
-	}
-	for _, g := range p.Grants {
-		if j.state.Executors[g.Request.ExecutorID].State != storeprotocol.Active {
-			return 0, storeprotocol.ErrFenced
-		}
-	}
 	next := j.state
-	next.Policy = p
+	if next.Policy.Revision == ^uint64(0) {
+		return 0, storeprotocol.ErrInvalid
+	}
+	next.Policy.Revision++
+	if err := edit(&next); err != nil {
+		return 0, err
+	}
+	if len(next.Policy.Grants)+len(next.Policy.Delegations) > maxPolicyEntries {
+		return 0, storeprotocol.ErrInvalid
+	}
 	if err := j.publish(next); err != nil {
 		return 0, err
 	}
-	return p.Revision, nil
+	return next.Policy.Revision, nil
 }
 
 func (j *JSON) EvaluateExecution(ctx context.Context, r centerpolicy.Request) (centerpolicy.Evaluation, error) {
@@ -57,25 +173,95 @@ func (j *JSON) EvaluateExecution(ctx context.Context, r centerpolicy.Request) (c
 	if j.state.Executors[r.ExecutorID].State != storeprotocol.Active {
 		return e, nil
 	}
-	for _, g := range j.state.Policy.Grants {
-		if g.Request == r {
-			e.UserAllows, e.AgentAllows, e.ExecutorAllows = g.UserAllows, g.AgentAllows, g.ExecutorAllows
-			break
-		}
-	}
+	grant := j.state.agentGrants(r.User, r.WorkspaceID, r.AgentID)[executorOperation{r.ExecutorID, r.Operation}]
+	e.UserAllows, e.AgentAllows, e.ExecutorAllows = grant.UserAllows, grant.AgentAllows, grant.ExecutorAllows
 	return e, nil
 }
 
 func (p Policy) valid() bool {
-	if len(p.Grants) > 10000 || (p.Revision == 0 && len(p.Grants) != 0) {
+	if len(p.Grants)+len(p.Delegations) > maxPolicyEntries {
 		return false
+	}
+	ids, versions := make(map[uint64]bool), make(map[uint64]bool)
+	validRevision := func(id, rev uint64) bool {
+		if id == 0 || id > rev || rev > p.Revision || ids[id] || versions[rev] {
+			return false
+		}
+		ids[id], versions[rev] = true, true
+		return true
 	}
 	seen := make(map[centerpolicy.Request]bool, len(p.Grants))
 	for _, g := range p.Grants {
-		if !g.Request.Valid() || seen[g.Request] {
+		if !g.Request.Valid() || seen[g.Request] || !validRevision(g.ID, g.Revision) {
 			return false
 		}
 		seen[g.Request] = true
 	}
+	seenDelegations := make(map[storeprotocol.ExecutorDelegation]bool)
+	for _, d := range p.Delegations {
+		k := delegationKey(d)
+		if !validDelegation(d) || seenDelegations[k] || !validRevision(d.ID, d.Revision) {
+			return false
+		}
+		seenDelegations[k] = true
+	}
 	return true
+}
+
+func validDelegation(d storeprotocol.ExecutorDelegation) bool {
+	return validSubject(d.User) && validID.MatchString(d.WorkspaceID) && validID.MatchString(d.ExecutorID) &&
+		(d.Operation == centerpolicy.OperationShell || d.Operation == centerpolicy.OperationTask)
+}
+
+func (j *JSON) ExecutionPolicy(ctx context.Context, q storeprotocol.ExecutionPolicyRequest) (storeprotocol.ExecutionPolicy, error) {
+	for _, id := range []string{q.WorkspaceID, q.AgentID, q.ExecutorID} {
+		if id != "" && !validID.MatchString(id) {
+			return storeprotocol.ExecutionPolicy{}, storeprotocol.ErrInvalid
+		}
+	}
+	if q.User != nil && !validSubject(*q.User) {
+		return storeprotocol.ExecutionPolicy{}, storeprotocol.ErrInvalid
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.check(ctx); err != nil {
+		return storeprotocol.ExecutionPolicy{}, err
+	}
+	p := j.state.Policy
+	matches := func(id uint64, user centerpolicy.Subject, ws, agent, executor string) bool {
+		return id > q.After && (q.User == nil || *q.User == user) &&
+			(q.WorkspaceID == "" || q.WorkspaceID == ws) && (q.AgentID == "" || q.AgentID == agent) &&
+			(q.ExecutorID == "" || q.ExecutorID == executor)
+	}
+	type entry struct {
+		id         uint64
+		delegation bool
+		index      int
+	}
+	entries := make([]entry, 0)
+	for i, g := range p.Grants {
+		r := g.Request
+		if matches(g.ID, r.User, r.WorkspaceID, r.AgentID, r.ExecutorID) {
+			entries = append(entries, entry{id: g.ID, index: i})
+		}
+	}
+	for i, d := range p.Delegations {
+		if matches(d.ID, d.User, d.WorkspaceID, "", d.ExecutorID) {
+			entries = append(entries, entry{id: d.ID, delegation: true, index: i})
+		}
+	}
+	slices.SortFunc(entries, func(a, b entry) int { return cmp.Compare(a.id, b.id) })
+	page := storeprotocol.ExecutionPolicy{Revision: p.Revision, Grants: []storeprotocol.Grant{}, Delegations: []storeprotocol.ExecutorDelegation{}}
+	if len(entries) > policyPageSize {
+		entries = entries[:policyPageSize]
+		page.Next = entries[len(entries)-1].id
+	}
+	for _, e := range entries {
+		if e.delegation {
+			page.Delegations = append(page.Delegations, p.Delegations[e.index])
+		} else {
+			page.Grants = append(page.Grants, p.Grants[e.index])
+		}
+	}
+	return page, nil
 }

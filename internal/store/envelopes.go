@@ -29,20 +29,15 @@ func (j *JSON) SubmitSealedJob(ctx context.Context, q storeprotocol.SealedJobSub
 		if ws.Owner != auth.User || !j.workerOwnsWorkspace(ws, q.Spec.WorkerID) {
 			return storeprotocol.Job{}, storeprotocol.ErrFenced
 		}
-	} else if j.state.RouteRevision != nil {
+	} else if len(j.state.RouteVersions) != 0 {
 		return storeprotocol.Job{}, storeprotocol.ErrInvalid
 	}
 	if j.state.Executors[q.Spec.ExecutorID].State != storeprotocol.Active {
 		return storeprotocol.Job{}, storeprotocol.ErrFenced
 	}
-	authorized := false
-	for _, grant := range j.state.Policy.Grants {
-		if grant.Request == q.Spec.Authorization {
-			authorized = grant.UserAllows && grant.AgentAllows && grant.ExecutorAllows
-			break
-		}
-	}
-	if !authorized {
+	auth := q.Spec.Authorization
+	grant := j.state.agentGrants(auth.User, auth.WorkspaceID, auth.AgentID)[executorOperation{auth.ExecutorID, auth.Operation}]
+	if !grant.allows() {
 		return storeprotocol.Job{}, storeprotocol.ErrFenced
 	}
 	if existing, ok := j.state.Jobs[q.Spec.ID]; ok {

@@ -182,10 +182,10 @@ func TestJSONFailedRenameDoesNotPublishState(t *testing.T) {
 
 func TestJSONRejectsCorruptSnapshot(t *testing.T) {
 	for _, data := range []string{
-		`{"version":1,"executors":`,
-		`{"version":1,"executors":{},"audit":[]} false`,
-		`{"version":2,"executors":{},"audit":[]}`,
-		`{"version":1,"executors":{"a":{"id":"a","name":"db","state":"active"}},"audit":[]}`,
+		`{"version":2,"executors":`,
+		`{"version":2,"executors":{},"audit":[]} false`,
+		`{"version":1,"executors":{},"audit":[]}`,
+		`{"version":2,"executors":{"a":{"id":"a","name":"db","state":"active"}},"audit":[]}`,
 	} {
 		file := filepath.Join(t.TempDir(), "registry.json")
 		if err := os.WriteFile(file, []byte(data), 0600); err != nil {

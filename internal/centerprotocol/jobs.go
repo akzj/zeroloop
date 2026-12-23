@@ -52,6 +52,11 @@ type Job struct {
 	OutputBytes     int       `json:"output_bytes,omitempty"`
 }
 
+type JobPage struct {
+	Jobs []Job  `json:"jobs"`
+	Next string `json:"next,omitempty"`
+}
+
 type JobScope struct {
 	User        centerpolicy.Subject `json:"user"`
 	WorkspaceID string               `json:"workspace_id"`

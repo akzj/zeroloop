@@ -196,7 +196,7 @@ func TestRevokedUserGrantCannotWriteQueuedOffer(t *testing.T) {
 	store := testStore(t)
 	request := centerpolicy.Request{User: centerpolicy.Subject{Issuer: "https://idp.fixture", ID: "user-1"}, WorkspaceID: "test", AgentID: "agent-a", ExecutorID: "executor-a", Operation: "diagnose"}
 	grant := storeprotocol.Grant{Request: request, UserAllows: true, AgentAllows: true, ExecutorAllows: true}
-	policy, err := store.ReplacePolicy(ctx, 0, []storeprotocol.Grant{grant})
+	revision, err := store.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: grant})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,13 +207,8 @@ func TestRevokedUserGrantCannotWriteQueuedOffer(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcile(t, connection, true)
-	grant.UserAllows = false
-	if _, err := store.ReplacePolicy(ctx, policy, []storeprotocol.Grant{grant}); err != nil {
+	if _, err := store.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyDelete, Expected: revision, Grant: grant}); err != nil {
 		t.Fatal(err)
-	}
-	grant.UserAllows = true
-	if _, err := store.ReplacePolicy(ctx, policy, []storeprotocol.Grant{grant}); !errors.Is(err, storeprotocol.ErrConflict) {
-		t.Fatalf("stale policy write = %v", err)
 	}
 	if err := connection.WriteNext(ctx, func(Offer) error { t.Error("wrote after user revoke"); return nil }); !errors.Is(err, centerpolicy.ErrDenied) {
 		t.Fatalf("write error = %v", err)

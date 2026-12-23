@@ -45,7 +45,7 @@ func TestCrossHostSessionClientsShareStateOffDispatch(t *testing.T) {
 	}
 	// Credentials must not appear in MemorySessions disk form — MemorySessions
 	// never persists; assert the HTTP surface stays under /v1/auth/.
-	res, err := srv.Client().Post(srv.URL+"/v1/replace-policy", "application/json", strings.NewReader(`{}`))
+	res, err := srv.Client().Post(srv.URL+"/v1/change-policy-grant", "application/json", strings.NewReader(`{}`))
 	if err != nil {
 		t.Fatal(err)
 	}

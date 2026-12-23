@@ -1,0 +1,68 @@
+package center
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/akzj/zeroloop/internal/centeroidc"
+	"github.com/akzj/zeroloop/internal/servicehttp"
+	"github.com/akzj/zeroloop/internal/storeclient"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
+)
+
+func mountAgentExecutorAccess(m *http.ServeMux, web *centeroidc.Web, st *storeclient.Client, webOrigin string) {
+	const path = "/v1/workspaces/{id}/agents/{aid}/executor-access"
+	m.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+		user, ok := chatRequireUser(web, w, r)
+		if !ok {
+			return
+		}
+		ref := storeprotocol.ChatRef{WorkspaceID: r.PathValue("id"), AgentID: r.PathValue("aid")}
+		access, err := st.AgentExecutorAccess(r.Context(), storeprotocol.AgentExecutorAccessRequest{Owner: user, ChatRef: ref})
+		if err != nil {
+			chatWriteStoreErr(w, err)
+			return
+		}
+		chatWriteJSON(w, access)
+	})
+	m.HandleFunc("PATCH "+path, func(w http.ResponseWriter, r *http.Request) {
+		user, ok := chatRequireUser(web, w, r)
+		if !ok {
+			return
+		}
+		if webOrigin == "" || r.Header.Get("Origin") != webOrigin {
+			http.Error(w, "invalid origin", http.StatusForbidden)
+			return
+		}
+		var body struct {
+			Expected   uint64 `json:"expected"`
+			ExecutorID string `json:"executor_id"`
+			Operation  string `json:"operation"`
+			Enabled    *bool  `json:"enabled"`
+		}
+		if servicehttp.Decode(r.Body, 2048, &body) != nil || body.Enabled == nil || body.Expected == 0 ||
+			!chatID.MatchString(body.ExecutorID) || !chatID.MatchString(body.Operation) {
+			http.Error(w, "invalid executor permission", http.StatusBadRequest)
+			return
+		}
+		ref := storeprotocol.ChatRef{WorkspaceID: r.PathValue("id"), AgentID: r.PathValue("aid")}
+		access, err := st.SetAgentExecutorAccess(r.Context(), storeprotocol.AgentExecutorAccessUpdate{
+			AgentExecutorAccessRequest: storeprotocol.AgentExecutorAccessRequest{Owner: user, ChatRef: ref},
+			Expected:                   body.Expected, ExecutorID: body.ExecutorID, Operation: body.Operation, Enabled: *body.Enabled,
+		})
+		if errors.Is(err, storeprotocol.ErrFenced) {
+			http.Error(w, "executor permission is no longer available", http.StatusForbidden)
+			return
+		}
+		if errors.Is(err, storeprotocol.ErrConflict) {
+			http.Error(w, "executor authorization changed; refresh permissions", http.StatusConflict)
+			return
+		}
+
+		if err != nil {
+			chatWriteStoreErr(w, err)
+			return
+		}
+		chatWriteJSON(w, access)
+	})
+}

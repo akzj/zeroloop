@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { MessageMarkdown } from './MessageMarkdown'
 import { listMessages, postMessage, type ChatMessage } from '../api'
 import { useCatalog } from '../layout/catalog'
+import { AgentExecutorDialog } from '../layout/AgentExecutorDialog'
 import { AgentStateBadge } from '../layout/AgentStateBadge'
 import { agentStateKey, type AgentState } from '../layout/useAgentStates'
 import styles from './Chat.module.css'
@@ -15,6 +16,7 @@ export function Chat() {
 }
 
 function Conversation({ workspace, agent, name, state }: { workspace: string; agent: string; name: string; state?: AgentState }) {
+  const [showExecutorAccess, setShowExecutorAccess] = useState(false)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [text, setText] = useState('')
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -95,7 +97,11 @@ function Conversation({ workspace, agent, name, state }: { workspace: string; ag
         <span className={styles.separator} aria-hidden="true">/</span>
         <h1 title={agent}>{name}</h1>
         {state && <AgentStateBadge state={state} />}
+        <button type="button" className={styles.executorAccessButton} aria-haspopup="dialog"
+          onClick={() => setShowExecutorAccess(true)}>Executor access</button>
       </header>
+      {showExecutorAccess && <AgentExecutorDialog workspace={workspace} agent={agent} name={name}
+        onDismiss={() => setShowExecutorAccess(false)} />}
 
       <div
         ref={transcript}

@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -22,7 +23,7 @@ func TestAgentJobToolsKeepScopeAndPersistState(t *testing.T) {
 	}
 	user := centerpolicy.Subject{Issuer: "https://fixture.test", ID: "owner"}
 	auth := centerpolicy.Request{User: user, WorkspaceID: "ws", AgentID: "agent", ExecutorID: "node", Operation: "shell"}
-	if _, err := store.ReplacePolicy(ctx, 0, []storeprotocol.Grant{{Request: auth, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
+	if _, err := store.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: storeprotocol.Grant{Request: auth, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
 		t.Fatal(err)
 	}
 	scope := storeprotocol.JobScope{User: user, WorkspaceID: "ws", AgentID: "agent", ExecutorID: "node"}
@@ -39,7 +40,7 @@ func TestAgentJobToolsKeepScopeAndPersistState(t *testing.T) {
 	if err != nil || len(nodes) != 1 || nodes[0].Operations[0] != "shell" {
 		t.Fatalf("executor visibility: %+v %v", nodes, err)
 	}
-	if foreign, err := store.JobsForAgent(ctx, other); err != nil || len(foreign) != 0 {
+	if foreign, err := store.JobsForAgent(ctx, storeprotocol.AgentJobsRequest{Scope: other}); err != nil || len(foreign.Jobs) != 0 {
 		t.Fatalf("cross-Agent listing: %+v %v", foreign, err)
 	}
 	session, err := store.Attach(ctx, "node", "center")
@@ -166,5 +167,34 @@ func TestChatDeliveryIsDurableOrderedAndBoundToWorker(t *testing.T) {
 	messages, err := store.ListMessages(ctx, user, "ws", "b", 10)
 	if err != nil || len(messages) != 2 || messages[0].Delivery != "delivered" || messages[1].Delivery != "pending" {
 		t.Fatalf("transcript statuses: %+v %v", messages, err)
+	}
+}
+
+func TestJobsPagesKeepUserAndAgentScope(t *testing.T) {
+	ctx := t.Context()
+	s := openTestJSON(t, filepath.Join(t.TempDir(), "store.json"))
+	if _, err := s.RegisterExecutor(ctx, "operator", "node", "node"); err != nil {
+		t.Fatal(err)
+	}
+	owner := centerpolicy.Subject{Issuer: "https://idp.fixture", ID: "owner"}
+	auth := centerpolicy.Request{User: owner, WorkspaceID: "ws", AgentID: "agent", ExecutorID: "node", Operation: "shell"}
+	for i := range 52 {
+		request := auth
+		if i == 0 {
+			request.User.ID = "other"
+		}
+		if _, err := s.Submit(ctx, storeprotocol.JobSpec{ID: fmt.Sprintf("job-%02d", i), ExecutorID: "node", ContentRef: "fixture", Authorization: request}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := storeprotocol.JobsForUserRequest{User: owner, WorkspaceID: "ws"}
+	first, err := s.ListJobsForUser(ctx, q)
+	if err != nil || len(first.Jobs) != 50 || first.Jobs[0].Spec.ID != "job-01" || first.Next != "job-50" {
+		t.Fatalf("first page count=%d next=%q: %v", len(first.Jobs), first.Next, err)
+	}
+	agent := storeprotocol.JobScope{User: owner, WorkspaceID: "ws", AgentID: "agent", ExecutorID: "node"}
+	second, err := s.JobsForAgent(ctx, storeprotocol.AgentJobsRequest{Scope: agent, After: first.Next})
+	if err != nil || second.Next != "" || len(second.Jobs) != 1 || second.Jobs[0].Spec.ID != "job-51" {
+		t.Fatalf("second page: %+v, %v", second, err)
 	}
 }

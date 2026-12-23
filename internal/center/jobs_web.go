@@ -25,20 +25,20 @@ func mountJobsWebAPI(m *http.ServeMux, web *centeroidc.Web, st *storeclient.Clie
 
 func jobsListHandler(web *centeroidc.Web, st *storeclient.Client) http.HandlerFunc {
 	return func(out http.ResponseWriter, r *http.Request) {
-		sub, ok := chatRequireUser(web, out, r)
+		sub, ok := chatSessionUser(web, out, r)
 		if !ok {
 			return
 		}
-		jobs, err := st.ListJobsForUser(r.Context(), sub)
+		values := r.URL.Query()
+		page, err := st.ListJobsForUser(r.Context(), storeprotocol.JobsForUserRequest{
+			User: sub, After: values.Get("after"),
+			WorkspaceID: values.Get("workspace_id"), AgentID: values.Get("agent_id"), ExecutorID: values.Get("executor_id"),
+		})
 		if err != nil {
-			http.Error(out, "store unavailable", http.StatusServiceUnavailable)
+			chatWriteStoreErr(out, err)
 			return
 		}
-		if jobs == nil {
-			jobs = []storeprotocol.Job{}
-		}
-		out.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(out).Encode(jobs)
+		chatWriteJSON(out, page)
 	}
 }
 

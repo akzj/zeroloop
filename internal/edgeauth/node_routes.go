@@ -25,7 +25,7 @@ func NodeRoutesHandler(source centeridentity.NodeRouteSource) http.Handler {
 }
 
 func (c *InternalClient) NodeRoutes(ctx context.Context) ([]centeridentity.NodeRoute, error) {
-	r, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://enrollment"+NodeRoutesPath, nil)
+	r, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Origin+NodeRoutesPath, nil)
 	if err != nil {
 		return nil, err
 	}

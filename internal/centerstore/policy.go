@@ -23,7 +23,7 @@ type Grant struct {
 var _ centerpolicy.Authority = (*JSON)(nil)
 
 // ReplacePolicy uses a conditional change so stale admin edits cannot undo a
-// revocation. No network route invokes it in this development slice.
+// revocation.
 func (j *JSON) ReplacePolicy(ctx context.Context, previous uint64, grants []Grant) (uint64, error) {
 	if previous == ^uint64(0) {
 		return 0, ErrInvalid

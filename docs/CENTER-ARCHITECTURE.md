@@ -47,7 +47,7 @@ Agent 是 `(workspace_id, agent_id)` 标识的逻辑实体。一个 Worker 承�
 
 ### 可选私网服务适配器
 
-Store 和 Notify 默认只开 Unix socket。显式提供 `-network-config` 才另外开 TLS 1.3 监听，配置字段为 `address`（明确的环回或私有 IP 和端口）、`certificate`、`key`、`client_ca`、`peers`（证书 URI SAN → 唯一 Center ID）。两种服务分别配置准入和私有信任根；不信代理身份头。Store 网络监听只提供调度操作，注册、撤销、节点目录和审计管理留在本机；带 `Session` 的操作绑定 TLS 对端对应的 Center ID。已登记 Center 仍可为本机持有的 Executor 连接发起 `Attach`，所以该边界不替代 Executor 证书验证或 Worker 签名。Notify 的本机和网络入口共用消息总线，网络入口只收发提示，不授予调度或密钥权限。
+Store 和 Notify 默认只开 Unix socket。显式提供 `-network-config` 才另外开 TLS 1.3 监听，配置字段为 `address`（明确的环回或私有 IP 和端口）、`certificate`、`key`、`client_ca`、`peers`（证书 URI SAN → 唯一 Center ID）。两种服务分别配置准入和私有信任根；不信代理身份头。Store 的默认网络权限仅覆盖调度，带 `Session` 的操作绑定 TLS 对端对应的 Center ID。其他业务操作由下文的服务角色启用。已登记 Center 仍可为本机持有的 Executor 连接发起 `Attach`，所以该边界不替代 Executor 证书验证或 Worker 签名。Notify 的本机和网络入口共用消息总线，网络入口只收发提示，不授予调度或密钥权限。
 
 ## 登录、注册与授权
 
@@ -70,3 +70,41 @@ Store 和 Notify 默认只开 Unix socket。显式提供 `-network-config` 才�
 - 本机查看为例外：Executor 提交指定任务日志的受限申请，绑定临时公钥；用户在独立审批页确认接收方和范围。Key Service 独立验证节点状态、日志归属和用户权限，原子记录发放，将日志密钥封装给原申请公钥。重试只返回同一封装，不能换接收方。只读和向边缘放权是不同操作，疑似失陷节点不发密钥。批准范围不得小于密钥能解的范围；过期不能收回已交出的密钥或明文。
 - 审计记录注册、登录、来源变化、授权变化、派发拒绝、审批和发钥：操作者、对象、结果、原因、策略版本；不记录凭据、脚本或输出。关键状态变更与审计记录一起持久化，审计只能追加，攻击面需要时独立留存。Notify 提醒但不是审计存储。
 - 来源 IP 取实际对端或受信代理；默认记录变化，生产可配置允许出口。动作分「仅告警」「拒绝本次连接」「暂停派发」；确认泄露再撤销身份。无效外部认证不能触发自动撤销，防止恶意误封。暂停与撤销都以权威状态为准，不依赖通知到达。
+
+## 内部服务跨主机部署
+
+同机部署使用私有 Unix socket。跨主机部署使用显式配置的私网 HTTPS 双向 TLS。两种传输共享版本化的业务请求和响应。服务用自己的证书标识调用者，接收端用接口权限表约束该身份。Worker、Executor 的节点凭据和浏览器的 OIDC 会话各自独立。节点运行入口可通过现有 TCP 层转发给 Center，TLS 会话由 Center 终止。
+
+| 接收服务 | 网络调用者 | 授权接口 | 所有的状态 |
+| --- | --- | --- | --- |
+| Enrollment | `center` | 读取节点绑定、路由快照和 HPKE 公开绑定，以及转发节点的签名请求 | 节点注册、撤销、签发和公开绑定材料 |
+| Enrollment | `key-service` | 仅读取单节点绑定 | 同上 |
+| Store | `center` | 调度、路由投影、策略、聊天、任务密文和 OIDC 短时状态 | 调度、工作区和任务 JSON，短时登录会话驻留内存 |
+| Store | `key-service` | `/v1/job`、`/v1/get-sealed` | 同上 |
+| Key Service | `worker:<worker-id>` | 对该 Worker 登记的任务进行登记及输出访问，继续校验节点和任务归属 | 任务数据授权、审批和本地解密密钥 |
+| Key Service | `viewer` | 代表已登录的工作区用户查看任务输入输出及处理审批 | 同上 |
+| Key Service | `authority` | Enrollment 验证节点签名后的审批申请和领取 | 同上 |
+| Notify | 已配置的 Center | 发送及接收易失调度提示 | 内存中的通知队列 |
+
+Store 的网络配置中没有角色映射的已登记对端仍使用调度接口。角色 `center` 额外开放产品流程所需的接口，邀请签发等 Enrollment 管理接口留在其自身的 OIDC 入口。同一进程的 Unix socket 是本机运维或受信进程接口，权限由目录、账号和本机凭据管理。
+
+服务器使用现有 `-network-config` 文件（Store、Notify），或配置中的 `NetworkConfig` 文件路径（Enrollment、Key Service）。文件字段为 `address`、`certificate`、`key`、`client_ca`、`peers` 和可选的 `roles`。`peers` 和 `roles` 的键是客户端证书 URI SAN。`peers` 的值是唯一服务 ID，Center 连接 Store 时须与 `center_id` 一致。`roles` 的值使用上表角色。
+
+每个调用方使用自己的出站配置文件。配置字段为 `origin`、`server_name`、`server_ca`、`certificate` 和 `key`。服务端名称必须匹配证书 SAN，实际拨号目标由 `origin` 指定。每条链路选择一个 socket 或一个网络配置：
+
+| 调用方 | 私网网络配置路径 |
+| --- | --- |
+| Center | `store_network_config`、`enrollment_network_config`，可选 `notify_network_config`。使用远程 Store 时提供自己的绝对 `state_directory`。 |
+| Enrollment | `KeyServiceNetworkConfig` |
+| Key Service | `StoreNetworkConfig`、边缘模式下的 `EnrollmentNetworkConfig` |
+| Worker、Viewer | `-key-service-network-config FILE` |
+
+每个服务进程可独立重启。Enrollment 不可用时，依赖当前节点状态的授权拒绝请求。Center 重新获取快照后恢复路由同步。Notify 中断时调度继续周期补查。Store 重启后从本地 JSON 恢复任务和消息，Center 用户重新建立 OIDC 会话。每份 JSON 由一个服务实例写入。
+
+运行宿主机端到端测试：
+
+```sh
+python3 deploy/dev/network_e2e.py --dex /path/to/dex
+```
+
+测试需要 Go、Python 3、OpenSSL 和支持本地密码登录的 Dex v2.46，使用临时目录、独立进程及多个回环地址上的真实 mTLS。测试使用确定性模型和新生成的节点、服务证书，覆盖越权接口拒绝、节点注册、任务派发、Viewer 解密、审批领取、Notify 中断、Store 重启和节点撤销。测试不连接真实模型或 Vault。可用 `--keep-state` 保存测试日志和状态。验收实际网络路由、防火墙及跨机器时钟需在目标主机环境运行。

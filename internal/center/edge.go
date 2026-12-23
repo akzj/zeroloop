@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/url"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
@@ -14,10 +15,11 @@ import (
 )
 
 func mountEdge(mux *http.ServeMux, identity *centeridentity.Authenticator, issuer *edgeauth.InternalClient, executor bool) {
+	target, _ := url.Parse(issuer.Origin)
 	proxy := &httputil.ReverseProxy{
 		Transport: issuer.HTTP.Transport,
 		Rewrite: func(p *httputil.ProxyRequest) {
-			p.Out.URL.Scheme, p.Out.URL.Host, p.Out.Host = "http", "enrollment", "enrollment"
+			p.SetURL(target)
 			p.Out.Header.Del("Authorization")
 			p.Out.Header.Del("Cookie")
 		},

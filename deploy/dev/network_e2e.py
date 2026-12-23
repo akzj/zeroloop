@@ -1,0 +1,421 @@
+#!/usr/bin/env python3
+"""Exercise the private HTTPS contracts using real host processes, with no shared client sockets."""
+
+import argparse
+import base64
+import json
+import os
+import secrets
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from contextlib import ExitStack
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+from dev import AGENT, EXECUTOR, ROOT, WORKER, WORKSPACE, Stack, write_json
+from e2e import wait_for
+from fixture_model import start_fixture
+
+PASSWORD = "zeroloop-e2e-password"
+PASSWORD_HASH = '$2a$10$qgCh93qe0kj3eBcObf2hJepfLJuC/PGUWaeJS4mcYBcXFB5ElNsue'
+
+
+def local_address(host):
+    with socket.socket() as s:
+        s.bind((host, 0))
+        return f"{host}:{s.getsockname()[1]}"
+
+
+def openssl(*args):
+    proc = subprocess.run(["openssl", *map(str, args)], capture_output=True, text=True, timeout=15)
+    if proc.returncode:
+        raise RuntimeError(proc.stderr)
+
+
+class PKI:
+    def __init__(self, path, name):
+        self.path = path
+        self.cert = path / f"{name}-ca.pem"
+        self.key = path / f"{name}-ca-key.pem"
+        openssl("req", "-x509", "-newkey", "ed25519", "-nodes", "-keyout", self.key, "-out", self.cert,
+                "-subj", f"/CN={name}", "-days", 1, "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+
+    def leaf(self, name, san, usage):
+        cert, key = self.path / f"{name}.pem", self.path / f"{name}-key.pem"
+        csr, ext = self.path / f"{name}.csr", self.path / f"{name}.ext"
+        openssl("req", "-new", "-newkey", "ed25519", "-nodes", "-keyout", key, "-out", csr, "-subj", f"/CN={name}")
+        ext.write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+                       f"extendedKeyUsage={usage}\nsubjectAltName={san}\n")
+        openssl("x509", "-req", "-in", csr, "-CA", self.cert, "-CAkey", self.key,
+                "-set_serial", str(secrets.randbits(120)), "-out", cert, "-days", 1, "-extfile", ext)
+        return str(cert), str(key)
+
+
+def stop(proc):
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+
+
+def run(state, dex):
+    cfg, bins, logs = (state / name for name in ("config", "bin", "logs"))
+    for directory in (cfg, bins, logs):
+        directory.mkdir(mode=0o700)
+    names = ("store", "notify", "enrollment", "key-service", "center", "viewer", "worker", "executor")
+    subprocess.run(["go", "build", "-o", str(bins) + "/", *("./cmd/zeroloop-" + name for name in names)],
+                   cwd=ROOT, check=True, timeout=180)
+    dirs = {name: state / name for name in names}
+    for directory in dirs.values():
+        directory.mkdir(mode=0o700)
+
+    with ExitStack() as resources:
+        def start(name, command, env=None):
+            log = resources.enter_context((logs / f"{name}.log").open("ab", buffering=0))
+            process = subprocess.Popen(list(map(str, command)), env=env, stdout=log, stderr=log)
+            resources.callback(stop, process)
+            return process
+
+        def binary(name):
+            return bins / f"zeroloop-{name}"
+
+        def cli(name, *args, stdin=None, check=True):
+            return subprocess.run([str(binary(name)), *map(str, args)], input=stdin, text=True,
+                                  capture_output=True, check=check, timeout=25)
+
+        public_pki = PKI(cfg, "web")
+        services_pki = PKI(cfg, "services")
+        enrollment_pki = PKI(cfg, "nodes")
+        public_hosts = {name: f"127.0.0.{i}" for i, name in enumerate(("center", "viewer", "admin", "dex", "model"), 1)}
+        public = {name: local_address(host) for name, host in public_hosts.items() if name != "model"}
+        cert, key = public_pki.leaf("web-server", ",".join("IP:" + host for host in public_hosts.values()), "serverAuth")
+        model = start_fixture((public_hosts["model"], 0), cert, key, state / "model-observations")
+        resources.callback(model.server_close)
+        resources.callback(model.shutdown)
+        public["model"] = f"{public_hosts['model']}:{model.server_port}"
+        osenv = {**os.environ, "SSL_CERT_FILE": str(public_pki.cert), "DEX_SESSIONS_ENABLED": "true"}
+        ports = {name: local_address(public_hosts["center"]) for name in ("worker", "executor", "redeem")}
+        redemption = local_address(public_hosts["admin"])
+        stack = Stack(state, "host-network-e2e", 0)
+        stack.ca = public_pki.cert
+        stack.center = "https://" + public["center"]
+        stack.viewer = "https://" + public["viewer"]
+        stack.enrollment = "https://" + public["admin"]
+        stack.issuer = "https://" + public["dex"] + "/dex"
+
+        ids = ("center", "key-service", "enrollment", "worker", "viewer")
+        uris = {name: f"spiffe://zeroloop.test/service/{name}" for name in ids}
+        creds = {name: services_pki.leaf(name + "-client", "URI:" + uris[name], "clientAuth") for name in ids}
+        endpoints = {name: local_address(f"127.0.0.{i}") for i, name in enumerate(
+            ("store", "notify", "enrollment", "key-service"), 10)}
+        roles = {
+            "store": {"center": "center", "key-service": "key-service"},
+            "notify": {"center": ""},
+            "enrollment": {"center": "center", "key-service": "key-service"},
+            "key-service": {"enrollment": "authority", "worker": f"worker:{WORKER}", "viewer": "viewer"},
+        }
+
+        def server_config(name):
+            host = endpoints[name].split(":")[0]
+            service_cert, service_key = services_pki.leaf(name + "-server", f"IP:{host}", "serverAuth")
+            path = cfg / f"{name}-listen.json"
+            write_json(path, {"address": endpoints[name], "certificate": service_cert, "key": service_key,
+                              "client_ca": str(services_pki.cert),
+                              "peers": {uris[peer]: peer for peer in roles[name]},
+                              "roles": {uris[peer]: role for peer, role in roles[name].items() if role}})
+            return str(path)
+
+        def dial(peer, destination):
+            path = cfg / f"{peer}-to-{destination}.json"
+            client_cert, client_key = creds[peer]
+            write_json(path, {"origin": "https://" + endpoints[destination], "server_name": endpoints[destination].split(":")[0],
+                              "server_ca": str(services_pki.cert), "certificate": client_cert, "key": client_key})
+            return str(path)
+
+        def configure(name, data):
+            path = cfg / (name + ".json")
+            write_json(path, data)
+            return str(path)
+
+        def listener(address, upper=False):
+            row = {"address": address, "certificate": cert, "key": key}
+            return {k.title(): v for k, v in row.items()} if upper else row
+
+        secrets_by_role = {role: secrets.token_urlsafe(24) for role in ("center", "viewer", "enrollment")}
+        user = "zeroloop-e2e"
+        subject = base64.urlsafe_b64encode(bytes((10, len(user))) + user.encode() + b"\x12\x05local").decode().rstrip("=")
+        owner = {"Issuer": stack.issuer, "ID": subject}
+        email = "dev@zeroloop.test"
+        configure("login", {"email": email, "password": PASSWORD})
+        dex_cfg = configure("dex", {"issuer": stack.issuer, "storage": {"type": "memory"},
+            "web": {"https": public["dex"], "tlsCert": cert, "tlsKey": key},
+            "oauth2": {"skipApprovalScreen": True}, "enablePasswordDB": True,
+            "staticPasswords": [{"email": email, "username": user, "userID": user, "hash": PASSWORD_HASH}],
+            "staticClients": [{"id": role, "name": role, "secret": secrets_by_role[role], "redirectURIs": [url + "/auth/callback"]}
+                              for role, url in (("center", stack.center), ("viewer", stack.viewer), ("enrollment", stack.enrollment))]})
+        start("dex", [dex, "serve", dex_cfg], osenv)
+
+        def probe(address):
+            try:
+                with socket.create_connection(tuple(address.rsplit(":", 1)), timeout=0.3):
+                    return True
+            except OSError:
+                return False
+
+        wait_for(lambda: probe(public["dex"]), "Dex listener")
+        store_args = [binary("store"), "-dir", dirs["store"], "-network-config", server_config("store")]
+        store = start("store", store_args, osenv)
+        notify = start("notify", [binary("notify"), "-dir", dirs["notify"], "-network-config", server_config("notify")], osenv)
+        wait_for(lambda: probe(endpoints["store"]), "Store private listener")
+        binding_key, binding_pub = cfg / "binding-key.pem", cfg / "binding-public.pem"
+        openssl("genpkey", "-algorithm", "ed25519", "-out", binding_key)
+        openssl("pkey", "-in", binding_key, "-pubout", "-out", binding_pub)
+        hpke = dirs["key-service"] / "hpke"
+        hpke.mkdir(mode=0o700)
+        out_key = cli("executor", "hpke-keygen", hpke / "output.key").stdout.strip()
+
+        enroll_cfg = configure("enrollment", {"Directory": str(dirs["enrollment"]), "Socket": str(dirs["enrollment"] / "api.sock"),
+            "NetworkConfig": server_config("enrollment"), "KeyServiceNetworkConfig": dial("enrollment", "key-service"),
+            "CA": str(enrollment_pki.cert), "CAKey": str(enrollment_pki.key), "TrustDomain": "zeroloop.test", "BindingKey": str(binding_key),
+            "AdminOrigin": stack.enrollment, "OIDCIssuer": stack.issuer, "OIDCClientID": "enrollment", "OIDCSecretEnv": "TEST_ENROLL_OIDC",
+            "Admins": [owner], "Admin": listener(public["admin"], True), "Redemption": listener(redemption, True)})
+        enrollment_args = [binary("enrollment"), "-config", enroll_cfg]
+        enrollment_env = {**osenv, "TEST_ENROLL_OIDC": secrets_by_role["enrollment"]}
+        enrollment = start("enrollment", enrollment_args, enrollment_env)
+        key_cfg = configure("key-service", {"Socket": str(dirs["key-service"] / "api.sock"), "State": str(dirs["key-service"] / "state.json"),
+            "NetworkConfig": server_config("key-service"), "StoreNetworkConfig": dial("key-service", "store"),
+            "EnrollmentNetworkConfig": dial("key-service", "enrollment"), "Workspaces": {WORKSPACE: {"Owner": owner, "Worker": WORKER}},
+            "EdgeKeyDir": str(hpke), "VaultAddress": "http://127.0.0.1:1", "VaultKey": "unused"})
+        start("key-service", [binary("key-service"), "-config", key_cfg], {**osenv, "ZEROLOOP_VAULT_TOKEN": "unused-fixture"})
+        center_cfg = configure("center", {"web": listener(public["center"]), "executor": listener(ports["executor"]),
+            "worker": listener(ports["worker"]), "enrollment": listener(ports["redeem"]), "center_id": "center",
+            "store_network_config": dial("center", "store"), "notify_network_config": dial("center", "notify"),
+            "enrollment_network_config": dial("center", "enrollment"), "state_directory": str(dirs["center"]),
+            "web_origin": stack.center, "viewer_origin": stack.viewer, "enrollment_admin_origin": stack.enrollment,
+            "enrollment_upstream": redemption, "executor_ca": str(enrollment_pki.cert), "executor_domain": "zeroloop.test",
+            "oidc_issuer": stack.issuer, "oidc_client_id": "center", "oidc_client_secret_env": "TEST_CENTER_OIDC", "admins": [owner]})
+        start("center", [binary("center"), "-config", center_cfg], {**osenv, "TEST_CENTER_OIDC": secrets_by_role["center"]})
+        start("viewer", [binary("viewer"), "-listen", public["viewer"], "-origin", stack.viewer, "-tls-cert", cert,
+              "-tls-key", key, "-oidc-issuer", stack.issuer, "-oidc-client-id", "viewer",
+              "-key-service-network-config", dial("viewer", "key-service")],
+              {**osenv, "ZEROLOOP_VIEWER_OIDC_SECRET": secrets_by_role["viewer"]})
+        for address in (public["center"], public["viewer"], public["admin"], endpoints["key-service"]):
+            wait_for(lambda: probe(address), address)
+
+        browser = stack.browser()
+        for origin in (stack.center, stack.viewer, stack.enrollment):
+            stack.login(browser, origin, True)
+
+        def request(origin, path, data=None, form=False):
+            body = None
+            kind = "application/json"
+            if data is not None:
+                if form:
+                    body = urllib.parse.urlencode(data).encode()
+                    kind = "application/x-www-form-urlencoded"
+                else:
+                    body = json.dumps(data).encode()
+            req = urllib.request.Request(origin + path, body, {"Origin": origin, "Content-Type": kind, "Accept": "application/json"})
+            with browser.open(req, timeout=12) as response:
+                return response.read()
+
+        def admin(path, **fields):
+            return json.loads(request(stack.enrollment, path, fields, form=True))
+
+        def peer_request(peer, destination, path, data=None):
+            tls = ssl.create_default_context(cafile=services_pki.cert)
+            if peer:
+                tls.load_cert_chain(*creds[peer])
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=tls))
+            req = urllib.request.Request("https://" + endpoints[destination] + path,
+                                         None if data is None else json.dumps(data).encode())
+            return opener.open(req, timeout=5)
+
+        def reject(status, peer, destination, path, data=None):
+            try:
+                with peer_request(peer, destination, path, data):
+                    raise AssertionError(f"{peer} could call {destination}{path}")
+            except urllib.error.HTTPError as error:
+                assert error.code == status, (error.code, status, path)
+
+        reject(404, "key-service", "store", "/v1/append-message", {})
+        reject(404, "key-service", "enrollment", "/internal/v1/node-routes")
+        reject(404, "center", "store", "/v1/create-invite", {})
+        reject(403, "viewer", "key-service", "/v1/register", {})
+        try:
+            with peer_request(None, "enrollment", "/internal/v1/node-routes"):
+                raise AssertionError("Enrollment accepted an unauthenticated TLS peer")
+        except (urllib.error.URLError, ssl.SSLError, ConnectionError) as error:
+            assert not isinstance(error, urllib.error.HTTPError), error
+        print("mTLS identities and service route boundaries verified", flush=True)
+
+        admin("/output-key", public_key=out_key)
+        for name, node in (("worker", WORKER), ("executor", EXECUTOR)):
+            invite = admin("/invite", role=name, node=node, name=node)["Invite"]
+            result = cli(name, "redeem", "-enroll-url", "https://" + ports["redeem"], "-ca", public_pki.cert,
+                         "-invite-id", invite["ID"], "-out-dir", dirs[name], stdin=invite["Token"], check=False)
+            assert result.returncode == 0, result.stderr
+
+        def has_projection():
+            try:
+                with peer_request("center", "store", "/v1/lookup", {"Key": EXECUTOR}) as res:
+                    assert json.load(res)["state"] == "active"
+                with peer_request("center", "store", "/v1/worker-sign-key", {"Key": WORKER}) as res:
+                    return bool(json.load(res))
+            except urllib.error.HTTPError as error:
+                if error.code != 404:
+                    raise
+                return False
+
+        wait_for(has_projection, "Center routing projection")
+        agent_list = f"/v1/workspaces/{WORKSPACE}/agents"
+        agent = agent_list + "/" + AGENT
+        request(stack.center, "/v1/workspaces", {"id": WORKSPACE})
+        request(stack.center, agent_list, {"id": AGENT, "name": "network-fixture"})
+        request(stack.center, "/v1/admin/policy", {"previous": 0, "grants": [{
+            "request": {"User": owner, "WorkspaceID": WORKSPACE, "AgentID": AGENT,
+                        "ExecutorID": EXECUTOR, "Operation": "shell"},
+            "user_allows": True, "agent_allows": True, "executor_allows": True}]})
+
+        pub = cfg / "worker-public.pem"
+        openssl("pkey", "-in", dirs["worker"] / "sign-key.pem", "-pubout", "-out", pub)
+        trust = configure("trust", {"workers": [{"worker_id": WORKER, "sign_public_key": str(pub)}]})
+        tasks = configure("tasks", {"tasks": {"hello": {
+            "argv": ["/bin/echo", "network fixture"], "dir": str(dirs["executor"]), "timeout_seconds": 5}}})
+        model_cfg = cfg / "model.toml"
+        model_cfg.write_text('model = "fixture"\nmodel_provider = "fixture"\n[model_providers.fixture]\n'
+                             f'base_url = "https://{public["model"]}/v1"\nwire_api = "responses"\n')
+
+        def node_args(name):
+            return ["-url", "https://" + ports[name], "-cert", dirs[name] / "certificate.pem",
+                    "-key", dirs[name] / "key.pem", "-ca", public_pki.cert]
+
+        executor = start("executor", [binary("executor"), *node_args("executor"), "-worker-trust", trust,
+              "-binding-root", binding_pub, "-hpke-key", dirs["executor"] / "current.key",
+              "-outbox", dirs["executor"] / "outbox", "-config", tasks, "-shell-dir", dirs["executor"]], osenv)
+        worker_args = [binary("worker"), *node_args("worker"), "-config", model_cfg, "-sign-key", dirs["worker"] / "sign-key.pem",
+                       "-key-service-network-config", dial("worker", "key-service"), "-binding-root", binding_pub,
+                       "-state-dir", dirs["worker"] / "state"]
+        worker = start("worker", worker_args, osenv)
+
+        def job():
+            marker = secrets.token_hex(5)
+            previous = {item["spec"]["id"] for item in json.loads(request(stack.center, "/v1/jobs"))}
+            request(stack.center, agent + "/messages", {"text": "ZL_EDGE_RUN_" + marker})
+
+            def finished():
+                assert executor.poll() is None and worker.poll() is None, "node exited during execution"
+                return next((item for item in json.loads(request(stack.center, "/v1/jobs"))
+                             if item["spec"]["id"] not in previous and item["state"] == "finished"), None)
+
+            item = wait_for(finished, "finished job", timeout=45)
+            assert item["result"]["exit_code"] == 0, item
+            job_id = item["spec"]["id"]
+            viewer_path = f"/jobs/{WORKSPACE}/{AGENT}/{job_id}"
+            output = f"snapshot-{marker}\nfinal-{marker}\n".encode()
+            assert request(stack.viewer, viewer_path) == output
+            assert f"echo snapshot-{marker}".encode() in request(stack.viewer, viewer_path + "/input")
+            assert (dirs["executor"] / (marker + ".count")).read_text() == "run\n"
+            observations = state / "model-observations"
+            wait_for(lambda: observations.exists() and f"final-{marker}" in observations.read_text(),
+                     "Worker received decrypted result")
+            return job_id, viewer_path, output
+
+        job_id, viewer_path, output = job()
+        ticket = "network-test"
+        release_key = dirs["executor"] / "release.key"
+
+        def approval(action):
+            args = ["log-access", action, "-url", "https://" + ports["executor"], "-ca", public_pki.cert,
+                    "-cert", dirs["executor"] / "certificate.pem", "-tls-key", dirs["executor"] / "key.pem",
+                    "-ticket", ticket, "-key", release_key]
+            if action == "submit":
+                args += ["-job", job_id, "-purpose", "network e2e"]
+            return cli("executor", *args, check=False)
+
+        result = approval("submit")
+        assert result.returncode == 0, result.stderr
+        assert approval("collect").returncode != 0
+        request(stack.viewer, "/approvals", {"ticket": ticket, "decision": "approve"}, form=True)
+        result = approval("collect")
+        assert result.returncode == 0 and result.stdout.encode() == output, result.stderr
+        print("OIDC, chat, execution, Viewer and approval verified over private HTTPS", flush=True)
+
+        stop(notify)
+        job()
+        print("Task finished through reconciliation while Notify was stopped", flush=True)
+        stop(store)
+        start("store-restart", store_args, osenv)
+        wait_for(lambda: probe(endpoints["store"]), "restarted Store")
+        try:
+            request(stack.center, "/v1/session")
+            raise AssertionError("ephemeral Store session survived restart")
+        except urllib.error.HTTPError as error:
+            assert error.code == 401, error
+        stack.login(browser, stack.center, True)
+        assert request(stack.viewer, viewer_path) == output
+        assert any(item["spec"]["id"] == job_id for item in json.loads(request(stack.center, "/v1/jobs")))
+        print("Remote Store restarted and durable records remained readable", flush=True)
+        stop(enrollment)
+        reject(403, "worker", "key-service", "/v1/read",
+               {"Job": {"ID": job_id, "Workspace": WORKSPACE, "Agent": AGENT, "Executor": EXECUTOR}})
+        assert request(stack.viewer, viewer_path) == output
+        stop(worker)
+        start("enrollment-restart", enrollment_args, enrollment_env)
+        wait_for(lambda: probe(public["admin"]), "restarted Enrollment")
+        stack.login(browser, stack.enrollment, True)
+        worker = start("worker-restart", worker_args, osenv)
+        wait_for(lambda: json.loads(request(stack.center, f"/v1/workspaces/{WORKSPACE}/context-usage")),
+                 "Worker connected before revocation")
+        admin("/revoke", role="worker", node=WORKER)
+        admin("/revoke", role="executor", node=EXECUTOR)
+        wait_for(lambda: worker.poll() is not None, "revoked Worker disconnected")
+
+        def executor_revoked():
+            with peer_request("center", "store", "/v1/lookup", {"Key": EXECUTOR}) as response:
+                return json.load(response)["state"] == "revoked"
+
+        wait_for(executor_revoked, "Center applied revocation snapshot")
+        assert approval("collect").returncode != 0
+        reject(403, "worker", "key-service", "/v1/read",
+               {"Job": {"ID": job_id, "Workspace": WORKSPACE, "Agent": AGENT, "Executor": EXECUTOR}})
+        assert request(stack.viewer, viewer_path) == output
+        print("Enrollment restart, fail-closed access, revocation and owner history verified", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--dex", default=shutil.which("dex"), help="path to a Dex v2.46 binary")
+    parser.add_argument("--keep-state", type=Path, help="new directory for logs and fixture state")
+    args = parser.parse_args()
+    if not args.dex:
+        parser.error("install Dex v2.46 or supply --dex")
+    os.umask(0o077)
+    with ExitStack() as resources:
+        if args.keep_state:
+            state = args.keep_state.resolve()
+            state.mkdir(mode=0o700)
+        else:
+            state = Path(resources.enter_context(tempfile.TemporaryDirectory(prefix="zl-network-")))
+        try:
+            run(state, args.dex)
+        except Exception:
+            for log in sorted((state / "logs").glob("*.log")):
+                print(f"\n{log.name}:\n" + "\n".join(log.read_text(errors="replace").splitlines()[-12:]), flush=True)
+            raise
+
+
+if __name__ == "__main__":
+    main()

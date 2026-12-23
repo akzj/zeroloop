@@ -13,6 +13,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
+	"github.com/akzj/zeroloop/internal/centerservicetls"
 )
 
 type Identity struct{ Role, Node string }
@@ -63,9 +64,7 @@ func (s *Service) Routes(callers []Caller) (http.Handler, error) {
 		}
 		credentials[hash] = c.Identity
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/{operation}", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
+	return s.routes(func(r *http.Request) Identity {
 		hash := sha256.Sum256([]byte(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")))
 		var principal Identity
 		for configured, p := range credentials {
@@ -73,6 +72,33 @@ func (s *Service) Routes(callers []Caller) (http.Handler, error) {
 				principal = p
 			}
 		}
+		return principal
+	}), nil
+}
+
+// NetworkRoutes authenticates caller roles from verified service certificates.
+// Worker certificates are bound to one node ID in the receiving service config.
+func (s *Service) NetworkRoutes(peers map[string]string) (http.Handler, error) {
+	identities := make(map[string]Identity, len(peers))
+	for uri, role := range peers {
+		kind, node, _ := strings.Cut(role, ":")
+		if (kind == Worker && !identifier.MatchString(node)) ||
+			((kind == Viewer || kind == Authority) && role != kind) ||
+			(kind != Worker && kind != Viewer && kind != Authority) {
+			return nil, errors.New("invalid Key Service network role")
+		}
+		identities[uri] = Identity{Role: kind, Node: node}
+	}
+	return s.routes(func(r *http.Request) Identity {
+		return identities[centerservicetls.PeerID(r)]
+	}), nil
+}
+
+func (s *Service) routes(authenticate func(*http.Request) Identity) http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/{operation}", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		principal := authenticate(r)
 		if principal.Role == "" {
 			http.Error(w, "authentication required", http.StatusUnauthorized)
 			return
@@ -114,7 +140,7 @@ func (s *Service) Routes(callers []Caller) (http.Handler, error) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(result)
 	})
-	return mux, nil
+	return mux
 }
 
 func (s *Service) handle(ctx context.Context, principal Identity, operation string, q apiRequest) (apiResponse, error) {

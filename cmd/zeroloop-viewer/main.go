@@ -26,6 +26,7 @@ func main() {
 	issuer := flag.String("oidc-issuer", "", "OIDC issuer URL")
 	clientID := flag.String("oidc-client-id", "", "Viewer OIDC client ID")
 	keySocket := flag.String("key-service-socket", "", "Key Service Unix socket")
+	keyNetwork := flag.String("key-service-network-config", "", "Key Service mTLS client configuration")
 	var ancestors []string
 	flag.Func("embed-origin", "HTTPS Center origin allowed to frame read-only job previews (repeatable)", func(raw string) error {
 		u, err := url.Parse(raw)
@@ -59,8 +60,8 @@ func main() {
 		log.Fatal(err)
 	}
 	var keyClient *keyservice.Client
-	if *keySocket != "" {
-		keyClient, err = keyservice.NewClient(*keySocket, os.Getenv("ZEROLOOP_KEY_SERVICE_TOKEN"))
+	if *keySocket != "" || *keyNetwork != "" {
+		keyClient, err = keyservice.Connect(*keySocket, *keyNetwork, os.Getenv("ZEROLOOP_KEY_SERVICE_TOKEN"))
 		if err != nil {
 			log.Fatal(err)
 		}

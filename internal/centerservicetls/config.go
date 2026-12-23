@@ -28,7 +28,8 @@ type Config struct {
 	Certificate string            `json:"certificate"`
 	Key         string            `json:"key"`
 	ClientCA    string            `json:"client_ca"`
-	Peers       map[string]string `json:"peers"` // certificate URI SAN -> internal Center ID
+	Peers       map[string]string `json:"peers"`           // certificate URI SAN -> unique service ID
+	Roles       map[string]string `json:"roles,omitempty"` // certificate URI SAN -> application role
 }
 
 var centerID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_:.\-]{0,127}$`)
@@ -58,10 +59,15 @@ func Load(file string) (Config, *tls.Config, error) {
 	for raw, id := range c.Peers {
 		u, err := url.Parse(raw)
 		if err != nil || u.Scheme != "spiffe" || u.Hostname() == "" || u.Port() != "" || u.User != nil || u.Path == "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || !centerID.MatchString(id) || ids[id] {
-			return c, nil, errors.New("service peers must bind distinct Center IDs to enrolled SPIFFE URI SANs")
+			return c, nil, errors.New("service peers must bind distinct service IDs to enrolled SPIFFE URI SANs")
 		}
 		ids[id] = true
 		uris = append(uris, raw)
+	}
+	for uri, role := range c.Roles {
+		if c.Peers[uri] == "" || !centerID.MatchString(role) {
+			return c, nil, errors.New("service roles require an enrolled peer and a valid role")
+		}
 	}
 	leaf, err := tls.LoadX509KeyPair(c.Certificate, c.Key)
 	if err != nil {

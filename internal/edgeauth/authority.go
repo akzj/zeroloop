@@ -18,6 +18,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centersecret"
+	"github.com/akzj/zeroloop/internal/centerservicetls"
 	"github.com/akzj/zeroloop/internal/jsonfile"
 	jose "github.com/go-jose/go-jose/v4"
 )
@@ -240,18 +241,33 @@ func respond(w http.ResponseWriter, value any, err error) {
 }
 
 type InternalClient struct {
-	HTTP *http.Client
+	Origin string
+	HTTP   *http.Client
 }
 
 func NewInternalClient(socket string) *InternalClient {
 	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}}
-	return &InternalClient{HTTP: &http.Client{Transport: tr, Timeout: 12 * time.Second}}
+	return &InternalClient{Origin: "http://enrollment", HTTP: &http.Client{Transport: tr, Timeout: 12 * time.Second}}
 }
 
 func (c *InternalClient) Binding(ctx context.Context, n centeridentity.Node) (centeridentity.Binding, error) {
 	var b centeridentity.Binding
-	err := Call(ctx, c.HTTP, "http://enrollment/internal/node-binding", n, &b)
+	err := Call(ctx, c.HTTP, c.Origin+"/internal/node-binding", n, &b)
 	return b, err
+}
+
+func Connect(socket, network string) (*InternalClient, error) {
+	if (socket == "") == (network == "") {
+		return nil, errors.New("configure exactly one Enrollment socket or network config")
+	}
+	if network == "" {
+		return NewInternalClient(socket), nil
+	}
+	origin, client, err := centerservicetls.Dial(network, 12*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return &InternalClient{Origin: origin, HTTP: client}, nil
 }

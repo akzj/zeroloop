@@ -25,6 +25,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centeroidc/statewire"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerschedule"
+	"github.com/akzj/zeroloop/internal/centerservicetls"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centerstoreunix"
 	"github.com/akzj/zeroloop/internal/centerworker"
@@ -37,24 +38,28 @@ type listenerConfig struct {
 	Key         string `json:"key"`
 }
 type config struct {
-	CenterID           string         `json:"center_id"`
-	StoreSocket        string         `json:"store_socket"`
-	NotifySocket       string         `json:"notify_socket"`
-	Web                listenerConfig `json:"web"`
-	Executor           listenerConfig `json:"executor"`
-	Enrollment         listenerConfig `json:"enrollment"`
-	Worker             listenerConfig `json:"worker"`
-	ExecutorCA         string         `json:"executor_ca"`
-	ExecutorDomain     string         `json:"executor_domain"`
-	EnrollmentSocket   string         `json:"enrollment_socket"`
-	EnrollmentUpstream string         `json:"enrollment_upstream"`
-	EnrollmentAdmin    string         `json:"enrollment_admin_origin"`
-	ViewerOrigin       string         `json:"viewer_origin,omitempty"`
-	WebOrigin          string         `json:"web_origin"`
-	OIDCIssuer         string         `json:"oidc_issuer"`
-	OIDCClientID       string         `json:"oidc_client_id"`
-	OIDCSecretEnv      string         `json:"oidc_client_secret_env"`
-	Admins             []struct {
+	StoreNetworkConfig      string         `json:"store_network_config"`
+	EnrollmentNetworkConfig string         `json:"enrollment_network_config"`
+	NotifyNetworkConfig     string         `json:"notify_network_config"`
+	StateDirectory          string         `json:"state_directory"`
+	CenterID                string         `json:"center_id"`
+	StoreSocket             string         `json:"store_socket"`
+	NotifySocket            string         `json:"notify_socket"`
+	Web                     listenerConfig `json:"web"`
+	Executor                listenerConfig `json:"executor"`
+	Enrollment              listenerConfig `json:"enrollment"`
+	Worker                  listenerConfig `json:"worker"`
+	ExecutorCA              string         `json:"executor_ca"`
+	ExecutorDomain          string         `json:"executor_domain"`
+	EnrollmentSocket        string         `json:"enrollment_socket"`
+	EnrollmentUpstream      string         `json:"enrollment_upstream"`
+	EnrollmentAdmin         string         `json:"enrollment_admin_origin"`
+	ViewerOrigin            string         `json:"viewer_origin,omitempty"`
+	WebOrigin               string         `json:"web_origin"`
+	OIDCIssuer              string         `json:"oidc_issuer"`
+	OIDCClientID            string         `json:"oidc_client_id"`
+	OIDCSecretEnv           string         `json:"oidc_client_secret_env"`
+	Admins                  []struct {
 		Issuer string `json:"issuer"`
 		ID     string `json:"id"`
 	} `json:"admins"`
@@ -133,9 +138,15 @@ func validate(c config) error {
 		}
 	}
 	u, err := url.Parse(c.WebOrigin)
-	if err != nil || u.Host != c.Web.Address || c.StoreSocket == "" || c.CenterID == "" ||
-		c.ExecutorCA == "" || !filepath.IsAbs(c.EnrollmentSocket) || c.OIDCSecretEnv == "" || c.ExecutorDomain == "" {
+	if err != nil || u.Host != c.Web.Address || (c.StoreSocket == "") == (c.StoreNetworkConfig == "") || c.CenterID == "" ||
+		c.ExecutorCA == "" || (c.EnrollmentSocket == "") == (c.EnrollmentNetworkConfig == "") ||
+		(c.EnrollmentSocket != "" && !filepath.IsAbs(c.EnrollmentSocket)) || c.OIDCSecretEnv == "" || c.ExecutorDomain == "" {
 		return errors.New("incomplete or overlapping Center configuration")
+	}
+	if (c.StateDirectory != "" && !filepath.IsAbs(c.StateDirectory)) ||
+		(c.StoreNetworkConfig != "" && c.StateDirectory == "") ||
+		(c.NotifySocket != "" && c.NotifyNetworkConfig != "") {
+		return errors.New("invalid Center state directory or Notify transport")
 	}
 	admin, err := url.Parse(c.EnrollmentAdmin)
 	if err != nil || admin.Scheme != "https" || admin.Hostname() == "" || admin.User != nil || admin.Path != "" ||
@@ -183,14 +194,32 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	if !roots.AppendCertsFromPEM(pem) {
 		return errors.New("no Executor CA certificates")
 	}
-	issuer := edgeauth.NewInternalClient(c.EnrollmentSocket)
+	issuer, err := edgeauth.Connect(c.EnrollmentSocket, c.EnrollmentNetworkConfig)
+	if err != nil {
+		return err
+	}
 	defer issuer.HTTP.CloseIdleConnections()
-	st := centerstoreunix.NewClient(c.StoreSocket)
+	st, err := centerstoreunix.Connect(c.StoreSocket, c.StoreNetworkConfig)
+	if err != nil {
+		return err
+	}
 	defer st.CloseIdleConnections()
 	if _, err := st.Expire(ctx); err != nil {
 		return err
 	}
-	states := statewire.NewClient(c.StoreSocket)
+	var states *statewire.Client
+	if c.StoreNetworkConfig != "" {
+		origin, transport, err := centerservicetls.Dial(c.StoreNetworkConfig, 3*time.Second)
+		if err != nil {
+			return err
+		}
+		states, err = statewire.NetworkClient(origin, transport)
+		if err != nil {
+			return err
+		}
+	} else {
+		states = statewire.NewClient(c.StoreSocket)
+	}
 	defer states.CloseIdleConnections()
 	login, err := centeroidc.New(ctx, centeroidc.Config{Issuer: c.OIDCIssuer, ClientID: c.OIDCClientID, ClientSecret: secret, RedirectURL: c.WebOrigin + "/auth/callback"}, states, idpClient)
 	if err != nil {
@@ -208,13 +237,27 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	if err != nil {
 		return err
 	}
-	scheduler := centerschedule.Scheduler{CenterID: c.CenterID, Store: st, Authority: st}
-	executor := centerexecutor.Handler{Identity: identity, Scheduler: scheduler, ReconcileInterval: time.Second}
-	if c.NotifySocket != "" {
-		n := centernotifyunix.NewClient(c.NotifySocket)
-		defer n.CloseIdleConnections()
-		executor.WatchHints = n.Watch
+	var notifications *centernotifyunix.Client
+	if c.NotifyNetworkConfig != "" {
+		origin, transport, err := centerservicetls.Dial(c.NotifyNetworkConfig, 3*time.Second)
+		if err != nil {
+			return err
+		}
+		notifications, err = centernotifyunix.NetworkClient(origin, transport)
+		if err != nil {
+			return err
+		}
+	} else if c.NotifySocket != "" {
+		notifications = centernotifyunix.NewClient(c.NotifySocket)
 	}
+	scheduler := centerschedule.Scheduler{CenterID: c.CenterID, Store: st, Authority: st}
+	executor := centerexecutor.Handler{Identity: identity, ReconcileInterval: time.Second}
+	if notifications != nil {
+		defer notifications.CloseIdleConnections()
+		executor.WatchHints = notifications.Watch
+		scheduler.Notify = notifications
+	}
+	executor.Scheduler = scheduler
 	workers := &centerworker.Hub{Identity: workerIdentity}
 	workers.Relay = func(connCtx context.Context, worker string) {
 		relayCtx, cancel := context.WithCancel(connCtx)
@@ -238,7 +281,13 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	executorRoutes.Handle("/", executor)
 	mountEdge(workerRoutes, workerIdentity, issuer, false)
 	mountEdge(executorRoutes, identity, issuer, true)
-	stateDir := filepath.Dir(c.StoreSocket)
+	stateDir := c.StateDirectory
+	if stateDir == "" {
+		stateDir = filepath.Dir(c.StoreSocket)
+	}
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		return err
+	}
 	alerts, err := centeralert.Open(filepath.Join(stateDir, "alerts.json"))
 	if err != nil {
 		return err

@@ -18,6 +18,7 @@ def tool(response_id, name, args):
 
 
 class Fixture(BaseHTTPRequestHandler):
+    observations = Path("/runtime/fixture-observations")
     def do_POST(self):
         if self.path != "/v1/responses":
             self.send_error(404)
@@ -26,7 +27,7 @@ class Fixture(BaseHTTPRequestHandler):
         inputs = json.dumps(request.get("input", []))
         for item in request.get("input", []):
             if isinstance(item, dict) and item.get("type") == "function_call_output":
-                with Path("/runtime/fixture-observations").open("a") as output:
+                with self.observations.open("a") as output:
                     output.write(json.dumps(item) + "\n")
 
         number = next(COUNTER)
@@ -45,7 +46,10 @@ class Fixture(BaseHTTPRequestHandler):
                                                        "offset": 0, "size": 4096, "timeout_sec": 0}))
             break
         output.append(tool(number, "wait", {}))
-        raw = json.dumps({"id": f"fixture-{number}", "status": "completed", "output": output}).encode()
+        raw = json.dumps({
+            "id": f"fixture-{number}", "status": "completed", "output": output,
+            "usage": {"input_tokens": 32, "output_tokens": 8, "total_tokens": 40},
+        }).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(raw)))
@@ -56,9 +60,15 @@ class Fixture(BaseHTTPRequestHandler):
         pass
 
 
-def start_fixture():
-    server = HTTPServer(("127.0.0.1", 28900), Fixture)
+def start_fixture(address=("127.0.0.1", 28900), cert="/stack/web.pem", key="/stack/web-key.pem", observations=None):
+    class Handler(Fixture):
+        pass
+
+    if observations is not None:
+        Handler.observations = observations
+    server = HTTPServer(address, Handler)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    tls.load_cert_chain("/stack/web.pem", "/stack/web-key.pem")
+    tls.load_cert_chain(cert, key)
     server.socket = tls.wrap_socket(server.socket, server_side=True)
     Thread(target=server.serve_forever, daemon=True).start()
+    return server

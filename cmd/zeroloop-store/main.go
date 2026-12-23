@@ -52,5 +52,5 @@ func run(ctx context.Context, dir, remote string) error {
 	if err != nil {
 		return err
 	}
-	return centerservicetls.Serve(ctx, l, local, cfg.Address, tlsConfig, centerstoreunix.NetworkHandler(store, cfg.Peers))
+	return centerservicetls.Serve(ctx, l, local, cfg.Address, tlsConfig, centerstoreunix.ServiceHandler(local, store, cfg))
 }

@@ -19,7 +19,7 @@
 
 Enrollment 的 JSON 节点注册表是撤销依据。Center 在接入和使用节点连接时校验节点，空闲连接也定期复查。边缘模式下 Key Service 在登记任务、Worker 读取和 Executor 审批操作中核验相关节点状态。目录不可用时拒绝这些节点操作。Workspace 所有者仍可读取任务历史。
 
-Enrollment 在自己的存储中提交注册与撤销。Center 通过 Enrollment 的 Unix socket 查询 `GET /internal/v1/node-routes`，在启动时和运行期间同步到自己的 Store。Enrollment 配置无需 Center Store socket。
+Enrollment 在自己的存储中提交注册与撤销。Center 通过 Enrollment 的 Unix socket 或私网 mTLS 查询 `GET /internal/v1/node-routes`，在启动时和运行期间同步到自己的 Store。Enrollment 配置无需 Center Store socket。
 
 路由接口返回单次读取的完整节点快照 `{"nodes":[...]}`，字段为节点角色、ID、路由状态，以及路由所需的 Executor 名称或 Worker 公开绑定。状态包括 `active`、`revoked` 和 Executor 专用的 `deregistered`。禁用记录保留在快照中，注册视图与禁用状态均可重复同步。Center 每五秒发起对账，读取失败时等待重试，局部写入失败时可用下一份快照继续。路由同步可以晚于权威状态生效，实时身份校验继续使用节点绑定接口。已经交付的明文和密钥仍由接收端控制。
 

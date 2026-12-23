@@ -192,6 +192,20 @@ func NetworkClient(base string, h *http.Client) (centerstore.Dispatch, error) {
 	return &Client{base: u, http: h}, nil
 }
 
+func Connect(socket, network string) (*Client, error) {
+	if (socket == "") == (network == "") {
+		return nil, fmt.Errorf("configure exactly one Store socket or network config")
+	}
+	if network == "" {
+		return NewClient(socket), nil
+	}
+	base, client, err := centerservicetls.Dial(network, 10*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{base: base, http: client}, nil
+}
+
 func (c *Client) Binding(ctx context.Context, node centeridentity.Node) (centeridentity.Binding, error) {
 	return call[centeridentity.Binding](ctx, c, "node-binding", node)
 }

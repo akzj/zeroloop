@@ -24,6 +24,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerservicetls"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/keyservice"
@@ -37,6 +38,7 @@ type listener struct {
 
 type config struct {
 	Directory, Socket, KeyServiceSocket                                    string
+	NetworkConfig, KeyServiceNetworkConfig                                 string
 	CA, CAKey, TrustDomain, BindingKey                                     string
 	AdminOrigin, OIDCIssuer, OIDCClientID, OIDCSecretEnv, ApprovalTokenEnv string
 	Admin, Redemption                                                      listener
@@ -107,7 +109,7 @@ func run(ctx context.Context, c config) error {
 	if err != nil {
 		return err
 	}
-	approval, err := keyservice.NewClient(c.KeyServiceSocket, os.Getenv(c.ApprovalTokenEnv))
+	approval, err := keyservice.Connect(c.KeyServiceSocket, c.KeyServiceNetworkConfig, os.Getenv(c.ApprovalTokenEnv))
 	if err != nil {
 		return err
 	}
@@ -172,16 +174,29 @@ func run(ctx context.Context, c config) error {
 	internalRoutes := http.NewServeMux()
 	internalRoutes.Handle("GET "+edgeauth.NodeRoutesPath, edgeauth.NodeRoutesHandler(local))
 	internalRoutes.Handle("/", authority.Routes())
-	internalServer := httpServer(internalRoutes)
+	var networkAddress string
+	var networkServer *http.Server
+	if c.NetworkConfig != "" {
+		network, config, err := centerservicetls.Load(c.NetworkConfig)
+		if err != nil {
+			return err
+		}
+		networkAddress = network.Address
+		networkServer = httpServer(edgeauth.ServiceHandler(internalRoutes, network.Roles))
+		networkServer.TLSConfig = config
+	}
+	internalCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	defer adminServer.Close()
 	defer redemptionServer.Close()
-	defer internalServer.Close()
 	done := make(chan error, 3)
 	go func() { done <- adminServer.ServeTLS(adminListener, c.Admin.Certificate, c.Admin.Key) }()
 	go func() {
 		done <- redemptionServer.ServeTLS(redemptionListener, c.Redemption.Certificate, c.Redemption.Key)
 	}()
-	go func() { done <- internalServer.Serve(socket) }()
+	go func() {
+		done <- centerservicetls.ServeServers(internalCtx, socket, httpServer(internalRoutes), networkAddress, networkServer)
+	}()
 	select {
 	case <-ctx.Done():
 		return nil

@@ -1,5 +1,5 @@
-// Package statewire exposes short-lived OIDC state only on the private local
-// Store listener. Never mount it on the network dispatch handler.
+// Package statewire exposes short-lived OIDC state to trusted Center callers.
+// The Store authorizes these routes separately from network dispatch.
 package statewire
 
 import (
@@ -100,8 +100,8 @@ func NewClient(socket string) *Client {
 	}}}}
 }
 
-// NetworkClient shares ephemeral auth state over a dedicated session mTLS
-// origin. Never point this at the Store dispatch listener.
+// NetworkClient shares ephemeral auth state over a private mTLS origin
+// authorized for Center session operations.
 func NetworkClient(base string, h *http.Client) (*Client, error) {
 	if base == "" || h == nil {
 		return nil, centeroidc.ErrDenied

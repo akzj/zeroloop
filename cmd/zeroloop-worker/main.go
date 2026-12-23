@@ -41,7 +41,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	flags := flag.NewFlagSet("zeroloop-worker", flag.ContinueOnError)
 	flags.SetOutput(log)
 	flags.Usage = func() {
-		fmt.Fprintln(log, "usage: zeroloop-worker -url URL -cert FILE -key FILE -ca FILE -config FILE [-sign-key FILE -key-service-socket FILE] -state-dir DIR [-max-active N]")
+		fmt.Fprintln(log, "usage: zeroloop-worker -url URL -cert FILE -key FILE -ca FILE -config FILE [-sign-key FILE -key-service-socket FILE | -key-service-network-config FILE] -state-dir DIR [-max-active N]")
 		fmt.Fprintln(log, "       zeroloop-worker redeem -enroll-url URL -ca FILE -invite-id ID -token TOKEN -out-dir DIR")
 	}
 	base := flags.String("url", "", "Center Worker HTTPS origin")
@@ -52,6 +52,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	signKeyFile := flags.String("sign-key", "", "optional Ed25519 private key PEM for run_registered_task")
 	bindingRoot := flags.String("binding-root", "", "trusted HPKE binding signer public key PEM")
 	keySocket := flags.String("key-service-socket", "", "Key Service Unix socket for tasks and outputs")
+	keyNetwork := flags.String("key-service-network-config", "", "Key Service mTLS client configuration")
 	stateDir := flags.String("state-dir", "", "required durable Agent directory")
 	maxActive := flags.Int("max-active", 32, "maximum Agent runs in flight")
 	if err := flags.Parse(args); err != nil {
@@ -60,7 +61,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		}
 		return 2
 	}
-	if *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || *config == "" || *stateDir == "" || *maxActive < 1 || ((*keySocket == "") != (*signKeyFile == "")) || flags.NArg() != 0 {
+	if *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || *config == "" || *stateDir == "" || *maxActive < 1 || ((*keySocket == "" && *keyNetwork == "") != (*signKeyFile == "")) || (*keySocket != "" && *keyNetwork != "") || flags.NArg() != 0 {
 		flags.Usage()
 		return 2
 	}
@@ -114,7 +115,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 			fmt.Fprintln(log, err)
 			return 1
 		}
-		keyClient, err := keyservice.NewClient(*keySocket, os.Getenv("ZEROLOOP_KEY_SERVICE_TOKEN"))
+		keyClient, err := keyservice.Connect(*keySocket, *keyNetwork, os.Getenv("ZEROLOOP_KEY_SERVICE_TOKEN"))
 		if err != nil {
 			fmt.Fprintln(log, err)
 			return 2

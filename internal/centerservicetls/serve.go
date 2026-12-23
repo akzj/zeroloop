@@ -16,22 +16,31 @@ func Serve(ctx context.Context, local net.Listener, localHandler http.Handler, a
 		return &http.Server{Handler: handler, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second,
 			WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 4096}
 	}
-	localServer := server(localHandler)
+	if (config == nil) != (remoteHandler == nil) {
+		return errors.New("incomplete separate TLS listener configuration")
+	}
+	var networkServer *http.Server
+	if config != nil {
+		networkServer = server(remoteHandler)
+		networkServer.TLSConfig = config
+	}
+	return ServeServers(ctx, local, server(localHandler), address, networkServer)
+}
+
+// ServeServers lets each service keep its own request deadlines and handlers.
+func ServeServers(ctx context.Context, local net.Listener, localServer *http.Server, address string, networkServer *http.Server) error {
 	defer localServer.Close()
-	if (config == nil) != (address == "") || (config == nil) != (remoteHandler == nil) {
+	if (networkServer == nil) != (address == "") || (networkServer != nil && networkServer.TLSConfig == nil) {
 		return errors.New("incomplete separate TLS listener configuration")
 	}
 	var network net.Listener
-	var networkServer *http.Server
-	if config != nil {
+	if networkServer != nil {
 		var err error
 		network, err = (&net.ListenConfig{}).Listen(ctx, "tcp", address)
 		if err != nil {
 			return err
 		}
 		defer network.Close()
-		networkServer = server(remoteHandler)
-		networkServer.TLSConfig = config
 		defer networkServer.Close()
 	}
 	done := make(chan error, 2)

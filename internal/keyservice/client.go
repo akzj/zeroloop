@@ -15,9 +15,11 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
+	"github.com/akzj/zeroloop/internal/centerservicetls"
 )
 
 type Client struct {
+	base  string
 	token string
 	http  *http.Client
 }
@@ -29,9 +31,23 @@ func NewClient(socket, token string) (*Client, error) {
 	transport := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 	}}
-	return &Client{token: token, http: &http.Client{Transport: transport, Timeout: 12 * time.Second,
+	return &Client{base: "http://key-service", token: token, http: &http.Client{Transport: transport, Timeout: 12 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
+}
+
+func Connect(socket, network, token string) (*Client, error) {
+	if (socket == "") == (network == "") {
+		return nil, errors.New("configure exactly one Key Service socket or network config")
+	}
+	if network == "" {
+		return NewClient(socket, token)
+	}
+	base, client, err := centerservicetls.Dial(network, 12*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{base: base, http: client}, nil
 }
 
 func (c *Client) Close() { c.http.CloseIdleConnections() }
@@ -42,11 +58,13 @@ func (c *Client) call(ctx context.Context, operation string, q apiRequest) (apiR
 	if err != nil {
 		return out, err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://key-service/v1/"+operation, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/v1/"+operation, bytes.NewReader(body))
 	if err != nil {
 		return out, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	res, err := c.http.Do(req)
 	if err != nil {

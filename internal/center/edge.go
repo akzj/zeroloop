@@ -14,7 +14,7 @@ import (
 	"github.com/akzj/zeroloop/internal/edgeauth"
 )
 
-func mountEdge(mux *http.ServeMux, identity *centeridentity.Authenticator, issuer *edgeauth.InternalClient, executor bool) {
+func edgeHandler(identity *centeridentity.Authenticator, issuer *edgeauth.InternalClient) http.HandlerFunc {
 	target, _ := url.Parse(issuer.Origin)
 	proxy := &httputil.ReverseProxy{
 		Transport: issuer.HTTP.Transport,
@@ -24,7 +24,7 @@ func mountEdge(mux *http.ServeMux, identity *centeridentity.Authenticator, issue
 			p.Out.Header.Del("Cookie")
 		},
 	}
-	handler := func(w http.ResponseWriter, r *http.Request) {
+	return func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
 			http.Error(w, "node TLS is required", http.StatusBadRequest)
 			return
@@ -37,12 +37,6 @@ func mountEdge(mux *http.ServeMux, identity *centeridentity.Authenticator, issue
 		defer cancel()
 		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 		proxy.ServeHTTP(w, r.WithContext(ctx))
-	}
-	mux.HandleFunc("GET "+edgeauth.StatusPath+"{subject}/{purpose}", handler)
-	if executor {
-		for _, path := range []string{edgeauth.ChallengePath, edgeauth.BindPath, edgeauth.SubmitPath, edgeauth.CollectPath} {
-			mux.HandleFunc("POST "+path, handler)
-		}
 	}
 }
 

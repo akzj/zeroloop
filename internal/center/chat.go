@@ -17,16 +17,6 @@ import (
 var chatID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_:.\-]{0,127}$`)
 var chatName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
 
-func mountChatAPI(m *http.ServeMux, web *centeroidc.Web, st *storeclient.Client) {
-	m.HandleFunc("GET /v1/workspaces", chatListWorkspaces(web, st))
-	m.HandleFunc("POST /v1/workspaces", chatCreateWorkspace(web, st))
-	m.HandleFunc("GET /v1/workspaces/{id}/agents", chatListAgents(web, st))
-	m.HandleFunc("POST /v1/workspaces/{id}/agents", chatCreateAgent(web, st))
-	m.HandleFunc("GET /v1/workspaces/{id}/agents/{aid}/tool-calls", chatListToolCalls(web, st))
-	m.HandleFunc("GET /v1/workspaces/{id}/agents/{aid}/messages", chatListMessages(web, st))
-	m.HandleFunc("POST /v1/workspaces/{id}/agents/{aid}/messages", chatPostMessage(web, st))
-}
-
 func chatRequireUser(web *centeroidc.Web, out http.ResponseWriter, r *http.Request) (centerpolicy.Subject, bool) {
 	sub, ok := chatSessionUser(web, out, r)
 	if !ok {
@@ -118,7 +108,7 @@ func chatCreateAgent(web *centeroidc.Web, st *storeclient.Client) http.HandlerFu
 		if !ok {
 			return
 		}
-		wsID := r.PathValue("id")
+		wsID := r.PathValue("ws")
 		var body struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
@@ -144,7 +134,7 @@ func chatListAgents(web *centeroidc.Web, st *storeclient.Client) http.HandlerFun
 		if !ok {
 			return
 		}
-		wsID := r.PathValue("id")
+		wsID := r.PathValue("ws")
 		if !chatID.MatchString(wsID) {
 			http.Error(out, "invalid workspace", http.StatusBadRequest)
 			return
@@ -167,7 +157,7 @@ func chatListMessages(web *centeroidc.Web, st *storeclient.Client) http.HandlerF
 		if !ok {
 			return
 		}
-		wsID, aid := r.PathValue("id"), r.PathValue("aid")
+		wsID, aid := r.PathValue("ws"), r.PathValue("agent")
 		if !chatID.MatchString(wsID) || !chatID.MatchString(aid) {
 			http.Error(out, "invalid path", http.StatusBadRequest)
 			return
@@ -190,7 +180,7 @@ func chatListToolCalls(web *centeroidc.Web, st *storeclient.Client) http.Handler
 		if !ok {
 			return
 		}
-		ref := storeprotocol.ChatRef{WorkspaceID: r.PathValue("id"), AgentID: r.PathValue("aid")}
+		ref := storeprotocol.ChatRef{WorkspaceID: r.PathValue("ws"), AgentID: r.PathValue("agent")}
 		calls, err := st.ListToolCalls(r.Context(), sub, ref)
 		if err != nil {
 			chatWriteStoreErr(out, err)
@@ -206,7 +196,7 @@ func chatPostMessage(web *centeroidc.Web, st *storeclient.Client) http.HandlerFu
 		if !ok {
 			return
 		}
-		wsID, aid := r.PathValue("id"), r.PathValue("aid")
+		wsID, aid := r.PathValue("ws"), r.PathValue("agent")
 		var body struct {
 			ID   string `json:"id"`
 			Text string `json:"text"`

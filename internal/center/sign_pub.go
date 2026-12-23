@@ -16,10 +16,6 @@ type workerSignPubStore interface {
 	WorkerSignKey(ctx context.Context, id string) (ed25519.PublicKey, error)
 }
 
-func mountExecutorSignPub(m *http.ServeMux, identity *centeridentity.Authenticator, st workerSignPubStore) {
-	m.Handle("GET /v1/workers/{id}/sign-pub", executorSignPubHandler(identity, st))
-}
-
 func executorSignPubHandler(identity *centeridentity.Authenticator, st workerSignPubStore) http.Handler {
 	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 		out.Header().Set("Cache-Control", "no-store")

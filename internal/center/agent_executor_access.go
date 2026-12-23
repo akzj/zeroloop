@@ -10,22 +10,24 @@ import (
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
-func mountAgentExecutorAccess(m *http.ServeMux, web *centeroidc.Web, st *storeclient.Client, webOrigin string) {
-	const path = "/v1/workspaces/{id}/agents/{aid}/executor-access"
-	m.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+func agentExecutorAccessHandler(web *centeroidc.Web, st *storeclient.Client) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		user, ok := chatRequireUser(web, w, r)
 		if !ok {
 			return
 		}
-		ref := storeprotocol.ChatRef{WorkspaceID: r.PathValue("id"), AgentID: r.PathValue("aid")}
+		ref := storeprotocol.ChatRef{WorkspaceID: r.PathValue("ws"), AgentID: r.PathValue("agent")}
 		access, err := st.AgentExecutorAccess(r.Context(), storeprotocol.AgentExecutorAccessRequest{Owner: user, ChatRef: ref})
 		if err != nil {
 			chatWriteStoreErr(w, err)
 			return
 		}
 		chatWriteJSON(w, access)
-	})
-	m.HandleFunc("PATCH "+path, func(w http.ResponseWriter, r *http.Request) {
+	}
+}
+
+func changeAgentExecutorAccessHandler(web *centeroidc.Web, st *storeclient.Client, webOrigin string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
 		user, ok := chatRequireUser(web, w, r)
 		if !ok {
 			return
@@ -45,7 +47,7 @@ func mountAgentExecutorAccess(m *http.ServeMux, web *centeroidc.Web, st *storecl
 			http.Error(w, "invalid executor permission", http.StatusBadRequest)
 			return
 		}
-		ref := storeprotocol.ChatRef{WorkspaceID: r.PathValue("id"), AgentID: r.PathValue("aid")}
+		ref := storeprotocol.ChatRef{WorkspaceID: r.PathValue("ws"), AgentID: r.PathValue("agent")}
 		access, err := st.SetAgentExecutorAccess(r.Context(), storeprotocol.AgentExecutorAccessUpdate{
 			AgentExecutorAccessRequest: storeprotocol.AgentExecutorAccessRequest{Owner: user, ChatRef: ref},
 			Expected:                   body.Expected, ExecutorID: body.ExecutorID, Operation: body.Operation, Enabled: *body.Enabled,
@@ -64,5 +66,5 @@ func mountAgentExecutorAccess(m *http.ServeMux, web *centeroidc.Web, st *storecl
 			return
 		}
 		chatWriteJSON(w, access)
-	})
+	}
 }

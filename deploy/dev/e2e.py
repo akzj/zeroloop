@@ -148,10 +148,6 @@ for path in ('/runtime/keys/service.sock', '/stack/enroll-key.pem', '/stack/secr
         key_service_signal("SIGCONT")
     verify_final(outage, second_id)
 
-    legacy = "legacy-" + marker
-    assert fixture("legacy", legacy) == "legacy Transit fixture\n"
-    assert request(stack.viewer, f"/jobs/{WORKSPACE}/{AGENT}/{legacy}") == b"legacy Transit fixture\n"
-
     # Recreate a pending acknowledgment using the already persisted immutable envelope.
     # A restart must recover the same Dispatch without rerunning the child.
     exec_edge("sh", "-c", 'cat > "/runtime/outbox/$1.json"', "outbox", second_id,

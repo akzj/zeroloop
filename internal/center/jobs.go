@@ -270,9 +270,3 @@ func jobLogsHandler(identity *centeridentity.Authenticator, st storeprotocol.Dis
 		_ = json.NewEncoder(out).Encode(map[string]string{"logs_ref": logsRef})
 	})
 }
-
-func mountExecutorJobs(m *http.ServeMux, identity *centeridentity.Authenticator, st storeprotocol.Dispatch, envelopes envelopeStore, sealed sealedStore) {
-	m.Handle("GET /v1/jobs/{id}/signed", jobSignedHandler(identity, st, envelopes))
-	m.Handle("GET /v1/jobs/{id}/sealed", jobSealedHandler(identity, st, sealed))
-	m.Handle("PUT /v1/jobs/{id}/logs", jobLogsHandler(identity, st, sealed))
-}

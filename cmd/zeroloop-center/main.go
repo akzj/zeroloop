@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/akzj/zeroloop/internal/center"
+	"github.com/gin-gonic/gin"
 )
 
 func main() {
@@ -18,6 +19,9 @@ func main() {
 	flag.Parse()
 	if *path == "" || flag.NArg() != 0 {
 		log.Fatal("-config is required; no positional arguments")
+	}
+	if os.Getenv("GIN_MODE") == "" {
+		gin.SetMode(gin.ReleaseMode)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

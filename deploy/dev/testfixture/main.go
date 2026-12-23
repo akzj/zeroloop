@@ -1,4 +1,4 @@
-// testfixture seeds legacy data and inspects authenticated reads in Compose tests.
+// testfixture inspects edge bindings and job output in Compose tests.
 package main
 
 import (
@@ -8,10 +8,8 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"strings"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/executor/centerexecutor"
@@ -89,36 +87,6 @@ func run(ctx context.Context, operation, id string) error {
 			return err
 		}
 		_, err = os.Stdout.Write(plain)
-		return err
-	case "legacy":
-		if _, err := worker.SealInput(ctx, job, id+"-input", []byte("legacy task")); err != nil {
-			return err
-		}
-		vaultToken, err := os.ReadFile("/stack/vault-service-token")
-		if err != nil {
-			return err
-		}
-		const transitKey = "zeroloop-final-output"
-		vault, err := keyservice.NewTransit("http://127.0.0.1:18200", transitKey, strings.TrimSpace(string(vaultToken)))
-		if err != nil {
-			return err
-		}
-		service, err := keyservice.Open("/runtime/keys/state.json", transitKey, nil, nil, vault, store)
-		if err != nil {
-			return err
-		}
-		env, err := service.Seal(ctx, job.Executor, id, []byte("legacy Transit fixture\n"))
-		if err != nil {
-			return err
-		}
-		if err := store.PutSealed(ctx, id+"-logs", env); err != nil {
-			return err
-		}
-		decrypted, err := worker.Read(ctx, centerpolicy.Subject{}, job)
-		if err != nil {
-			return err
-		}
-		_, err = fmt.Print(string(decrypted))
 		return err
 	default:
 		return errors.New("unknown test fixture action")

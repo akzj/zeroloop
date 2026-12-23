@@ -14,13 +14,11 @@ import (
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
-func mountJobsWebAPI(m *http.ServeMux, web *centeroidc.Web, st *storeclient.Client, viewerOrigin string) {
-	m.HandleFunc("GET /v1/jobs", jobsListHandler(web, st))
-	m.HandleFunc("GET /v1/jobs/{id}", jobsGetHandler(web, st))
-	m.HandleFunc("GET /v1/workspaces/{ws}/agents/{agent}/jobs/{id}", ownerJobDetailsHandler(web, st.Job, viewerOrigin, func(ctx context.Context, ref string) bool {
+func webJobDetailsHandler(web *centeroidc.Web, st *storeclient.Client, viewerOrigin string) http.Handler {
+	return ownerJobDetailsHandler(web, st.Job, viewerOrigin, func(ctx context.Context, ref string) bool {
 		envelope, err := st.GetSealed(ctx, ref)
 		return err == nil && (envelope.Version == centersecret.EdgeVersion || centersecret.IsTransitWrap(envelope.WrappedKey))
-	}))
+	})
 }
 
 func jobsListHandler(web *centeroidc.Web, st *storeclient.Client) http.HandlerFunc {

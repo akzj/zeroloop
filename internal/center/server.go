@@ -13,7 +13,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -27,12 +26,9 @@ import (
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centeroidc/statewire"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
-	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centerservicetls"
 	"github.com/akzj/zeroloop/internal/edgeauth"
-	"github.com/akzj/zeroloop/internal/servicehttp"
 	"github.com/akzj/zeroloop/internal/storeclient"
-	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
 type listenerConfig struct {
@@ -270,20 +266,8 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 		relayChat(relayCtx, st, workers, worker)
 	}
 	stateBroker := &agentStateBroker{}
-	workerRoutes := http.NewServeMux()
-	workerRoutes.HandleFunc("POST /v1/agent-state", receiveAgentState(workerIdentity, st, stateBroker))
-	workerRoutes.Handle("POST /v1/jobs", jobSubmitHandler(workerIdentity, scheduler, st, st, st.ResolveAgentScope))
-	workerRoutes.Handle("POST /v1/agent-tools/{action}", agentToolsHandler(workerIdentity, st))
-	workerRoutes.Handle("POST /v1/agent-tools/history", recordToolCallHandler(workerIdentity, st))
-	workerRoutes.Handle("/", workers)
-	executorRoutes := http.NewServeMux()
-	mountExecutorJobs(executorRoutes, identity, st, st, st)
-	executorTools := executorJobToolHandler(identity, st)
-	executorRoutes.Handle("POST /v1/jobs/{id}/{action}", executorTools)
-	mountExecutorSignPub(executorRoutes, identity, st)
-	executorRoutes.Handle("/", executor)
-	mountEdge(workerRoutes, workerIdentity, issuer, false)
-	mountEdge(executorRoutes, identity, issuer, true)
+	workerRoutes := newWorkerRouter(workerIdentity, issuer, st, scheduler, workers, stateBroker)
+	executorRoutes := newExecutorRouter(identity, issuer, st, executor)
 	stateDir := c.StateDirectory
 	if stateDir == "" {
 		stateDir = filepath.Dir(c.StoreSocket)
@@ -295,74 +279,6 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	if err != nil {
 		return err
 	}
-	webRoutes := http.NewServeMux()
-	webRoutes.Handle("/auth/", web.Routes())
-	webRoutes.HandleFunc("GET /v1/session", func(out http.ResponseWriter, r *http.Request) {
-		out.Header().Set("Cache-Control", "no-store")
-		sub, err := web.User(r)
-		if err != nil {
-			http.Error(out, "login required", http.StatusUnauthorized)
-			return
-		}
-		out.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(out).Encode(sub)
-	})
-	admin := func(h http.Handler) http.Handler { return requireAdmin(web, c.isAdmin, h) }
-	webRoutes.Handle("GET /v1/admin/enrollment", admin(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, c.EnrollmentAdmin, http.StatusSeeOther)
-	})))
-	webRoutes.Handle("GET /v1/admin/policy", admin(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
-		if _, ok := chatSessionUser(web, out, r); !ok {
-			return
-		}
-		values := r.URL.Query()
-		q := storeprotocol.ExecutionPolicyRequest{WorkspaceID: values.Get("workspace_id"), AgentID: values.Get("agent_id"), ExecutorID: values.Get("executor_id")}
-		if issuer, id := values.Get("issuer"), values.Get("subject"); issuer != "" || id != "" {
-			q.User = &centerpolicy.Subject{Issuer: issuer, ID: id}
-		}
-		if after := values.Get("after"); after != "" {
-			var err error
-			q.After, err = strconv.ParseUint(after, 10, 64)
-			if err != nil {
-				http.Error(out, "invalid policy cursor", http.StatusBadRequest)
-				return
-			}
-		}
-		p, err := st.ExecutionPolicy(r.Context(), q)
-		if err != nil {
-			chatWriteStoreErr(out, err)
-			return
-		}
-		chatWriteJSON(out, p)
-	})))
-	webRoutes.Handle("POST /v1/admin/policy/grant", admin(adminPolicyChange(web, c.WebOrigin, st.ChangePolicyGrant)))
-	webRoutes.Handle("POST /v1/admin/policy/delegation", admin(adminPolicyChange(web, c.WebOrigin, st.ChangePolicyDelegation)))
-	webRoutes.Handle("POST /v1/admin/workspace-handoff", admin(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Origin") != c.WebOrigin {
-			http.Error(out, "invalid origin", http.StatusForbidden)
-			return
-		}
-		var q centerprotocol.WorkspaceHandoff
-		if err := servicehttp.Decode(r.Body, 4096, &q); err != nil {
-			http.Error(out, "invalid workspace handoff", http.StatusBadRequest)
-			return
-		}
-		if err := st.HandoffWorkspace(r.Context(), q); err != nil {
-			if errors.Is(err, storeprotocol.ErrFenced) {
-				http.Error(out, "workspace handoff denied", http.StatusConflict)
-				return
-			}
-			chatWriteStoreErr(out, err)
-			return
-		}
-		out.WriteHeader(http.StatusNoContent)
-	})))
-	webRoutes.Handle("GET /v1/admin/alerts", admin(adminAlertsHandler(web, alerts)))
-	mountJobsWebAPI(webRoutes, web, st, c.ViewerOrigin)
-	mountChatAPI(webRoutes, web, st)
-	mountAgentExecutorAccess(webRoutes, web, st, c.WebOrigin)
-	webRoutes.HandleFunc("GET /v1/agent-state", streamAgentState(web, stateBroker))
-	webRoutes.HandleFunc("GET /v1/workspaces/{ws}/context-usage", workspaceContextHandler(web, st, workers))
 	spa, err := newSPA(ui.Dist, webDir, func(r *http.Request) bool {
 		_, err := web.User(r)
 		return err == nil
@@ -370,7 +286,7 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	if err != nil {
 		return err
 	}
-	webRoutes.Handle("/", spa)
+	webRoutes := newWebRouter(c, web, st, workers, stateBroker, alerts, spa)
 	webTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{webCert}}
 	nodeTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{nodeCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, SessionTicketsDisabled: true}
 	workerTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{workerCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, SessionTicketsDisabled: true}
@@ -442,81 +358,4 @@ func serve(parent context.Context, ends []endpoint, s centerschedule.Scheduler, 
 		}
 		return err
 	}
-}
-
-func requireAdmin(web *centeroidc.Web, isAdmin func(centerpolicy.Subject) bool, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
-		out.Header().Set("Cache-Control", "no-store")
-		out.Header().Set("X-Content-Type-Options", "nosniff")
-		sub, err := web.User(r)
-		if err != nil {
-			http.Error(out, "login required", http.StatusUnauthorized)
-			return
-		}
-		if !isAdmin(sub) {
-			http.Error(out, "forbidden", http.StatusForbidden)
-			return
-		}
-		next.ServeHTTP(out, r)
-	})
-}
-
-func ipPolicyMiddleware(policy centerpolicy.IPPolicy, alerts *centeralert.Log) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
-			host, _, err := net.SplitHostPort(r.RemoteAddr)
-			if err != nil {
-				host = r.RemoteAddr
-			}
-			addr, err := netip.ParseAddr(host)
-			action := centerpolicy.IPAlert
-			if err == nil {
-				action = policy.Evaluate(addr)
-			}
-			// Record reject/suspend always; alert only when a policy is configured
-			// so unknown peers are noteworthy. Never revoke identity from IP alone.
-			if alerts != nil && (action == centerpolicy.IPReject || action == centerpolicy.IPSuspend ||
-				(action == centerpolicy.IPAlert && len(policy.Rules) > 0)) {
-				_ = alerts.Append(r.Context(), host, action, r.URL.Path, "")
-			}
-			if action == centerpolicy.IPReject {
-				http.Error(out, "forbidden", http.StatusForbidden)
-				return
-			}
-			// suspend is recorded only; dispatch fencing stays on explicit revoke paths.
-			next.ServeHTTP(out, r)
-		})
-	}
-}
-
-func adminPolicyChange[Q any](web *centeroidc.Web, webOrigin string, change func(context.Context, Q) (uint64, error)) http.Handler {
-	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
-		if _, ok := chatRequireUser(web, out, r); !ok {
-			return
-		}
-		if origin := r.Header.Get("Origin"); origin != webOrigin {
-			http.Error(out, "invalid origin", http.StatusForbidden)
-			return
-		}
-		var body Q
-		if servicehttp.Decode(r.Body, 8192, &body) != nil {
-			http.Error(out, "invalid policy change", http.StatusBadRequest)
-			return
-		}
-		rev, err := change(r.Context(), body)
-		if errors.Is(err, storeprotocol.ErrFenced) {
-			http.Error(out, "policy denied", http.StatusForbidden)
-			return
-		}
-		if errors.Is(err, storeprotocol.ErrConflict) {
-			http.Error(out, "rule already exists or has changed; refresh rules", http.StatusConflict)
-			return
-		}
-
-		if err != nil {
-			chatWriteStoreErr(out, err)
-			return
-		}
-		chatWriteJSON(out, map[string]uint64{"revision": rev})
-	})
 }

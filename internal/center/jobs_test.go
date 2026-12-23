@@ -25,6 +25,7 @@ import (
 	"github.com/akzj/zeroloop/internal/center/centerschedule"
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centertask"
 	executorclient "github.com/akzj/zeroloop/internal/executor/centerexecutor"
@@ -88,9 +89,9 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 	workerSrv.StartTLS()
 	defer workerSrv.Close()
 
-	execMux := http.NewServeMux()
-	mountExecutorJobs(execMux, execAuth, s, s, s)
-	execMux.Handle("/", centerexecutor.Handler{Identity: execAuth, Scheduler: sched, ReconcileInterval: 10 * time.Millisecond})
+	execMux := newRouter()
+	mountExecutorJobs(execMux.Group("/v1/jobs/:id"), execAuth, s, s, s)
+	execMux.GET(centerprotocol.ExecutorPath, serveHTTP(centerexecutor.Handler{Identity: execAuth, Scheduler: sched, ReconcileInterval: 10 * time.Millisecond}))
 	execSrv := httptest.NewUnstartedServer(execMux)
 	execSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	execSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: execRoots}
@@ -270,8 +271,8 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 	workerSrv.StartTLS()
 	defer workerSrv.Close()
 
-	execMux := http.NewServeMux()
-	mountExecutorJobs(execMux, execAuth, s, s, s)
+	execMux := newRouter()
+	mountExecutorJobs(execMux.Group("/v1/jobs/:id"), execAuth, s, s, s)
 	execSrv := httptest.NewUnstartedServer(execMux)
 	execSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	execSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: execRoots}

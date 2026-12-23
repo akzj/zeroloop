@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/centerenroll"
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centerstoreunix"
@@ -22,20 +23,21 @@ func TestCenterReconcilesEnrollmentRoutes(t *testing.T) {
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	authorityPath := filepath.Join(dir, "nodes.json")
-	authority, err := centerstore.OpenJSON(authorityPath)
+	authorityPath := filepath.Join(dir, "registry.json")
+	authority, err := centerenroll.OpenRegistry(authorityPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	pin := [32]byte{1}
-	if _, err := authority.RegisterWorker(ctx, "worker", pin); err != nil {
-		t.Fatal(err)
-	}
 	signKey := ed25519.PublicKey(bytes.Repeat([]byte{2}, ed25519.PublicKeySize))
-	if err := authority.BindWorkerSignKey(ctx, "worker", signKey); err != nil {
+	token := [32]byte{3}
+	workerInvite := centerstore.WorkerInvitationSpec{ID: "worker-invite", WorkerID: "worker", TokenHash: token, ExpiresAt: time.Now().Add(time.Minute)}
+	if err := authority.CreateWorkerInvite(ctx, "operator", workerInvite); err != nil {
 		t.Fatal(err)
 	}
-	token := [32]byte{3}
+	if _, err := authority.RedeemWorkerInvite(ctx, workerInvite.ID, token, pin, signKey); err != nil {
+		t.Fatal(err)
+	}
 	invite := centerstore.InvitationSpec{ID: "invite", ExecutorID: "executor", Name: "executor", TokenHash: token, ExpiresAt: time.Now().Add(time.Minute)}
 	if err := authority.CreateExecutorInvite(ctx, "operator", invite); err != nil {
 		t.Fatal(err)
@@ -46,7 +48,7 @@ func TestCenterReconcilesEnrollmentRoutes(t *testing.T) {
 
 	// Exercise the HTTP contract with a separate Enrollment endpoint.
 	enrollPath := filepath.Join(dir, "enroll.sock")
-	startEnrollment := func(store *centerstore.JSON) *http.Server {
+	startEnrollment := func(store centeridentity.NodeRouteSource) *http.Server {
 		t.Helper()
 		l, err := centerstoreunix.Listen(enrollPath)
 		if err != nil {
@@ -95,10 +97,10 @@ func TestCenterReconcilesEnrollmentRoutes(t *testing.T) {
 	if err := enrollment.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := authority.RevokeWorker(ctx, "worker"); err != nil {
+	if err := authority.Revoke(ctx, centeridentity.Node{Role: centeridentity.Worker, ID: "worker"}, "operator"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := authority.RevokeExecutor(ctx, "operator", "executor"); err != nil {
+	if err := authority.Revoke(ctx, centeridentity.Node{Role: centeridentity.Executor, ID: "executor"}, "operator"); err != nil {
 		t.Fatal(err)
 	}
 	if err := syncNodeRoutes(ctx, source, target); err == nil {
@@ -107,7 +109,7 @@ func TestCenterReconcilesEnrollmentRoutes(t *testing.T) {
 	if worker, err := store.LookupWorker(ctx, "worker"); err != nil || worker.State != centerstore.WorkerActive {
 		t.Fatalf("failed read changed projected Worker: %+v: %v", worker, err)
 	}
-	authority, err = centerstore.OpenJSON(authorityPath)
+	authority, err = centerenroll.OpenRegistry(authorityPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,9 +125,23 @@ func TestCenterReconcilesEnrollmentRoutes(t *testing.T) {
 	if node, err := store.LookupExecutor(ctx, "executor"); err != nil || node.State != centerstore.Revoked {
 		t.Fatalf("projected Executor %+v: %v", node, err)
 	}
-	if err := syncNodeRoute(ctx, target, centeridentity.NodeRoute{
-		Role: centeridentity.Executor, ID: "executor", State: centeridentity.RouteActive, ExecutorName: "executor",
-	}); !errors.Is(err, centerstore.ErrConflict) {
-		t.Fatalf("stale active state should not reopen revoked route: %v", err)
+	if err := target.ApplyNodeRoutes(ctx, centeridentity.RouteSnapshot{Revision: 0, Nodes: []centeridentity.NodeRoute{}}); !errors.Is(err, centerstore.ErrFenced) {
+		t.Fatalf("stale route snapshot should be fenced: %v", err)
 	}
+	snapshot, err := source.NodeRoutes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Nodes = snapshot.Nodes[:1]
+	if err := target.ApplyNodeRoutes(ctx, snapshot); !errors.Is(err, centerstore.ErrConflict) {
+		t.Fatalf("different contents at the same revision: %v", err)
+	}
+	snapshot.Revision++
+	if err := target.ApplyNodeRoutes(ctx, snapshot); !errors.Is(err, centerstore.ErrConflict) {
+		t.Fatalf("snapshot omitted a previously projected node: %v", err)
+	}
+	if _, err := target.DeregisterExecutor(ctx, "operator", "executor"); !errors.Is(err, centerstore.ErrFenced) {
+		t.Fatalf("local call mutated an Enrollment route: %v", err)
+	}
+
 }

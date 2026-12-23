@@ -20,7 +20,7 @@ func ServiceHandler(local http.Handler, store centerstore.Dispatch, config cente
 			return
 		}
 		switch config.Roles[peer] {
-		case "":
+		case "dispatch":
 			dispatch.ServeHTTP(w, r)
 		case "center":
 			if centerOperation(r.URL.Path) {
@@ -29,7 +29,7 @@ func ServiceHandler(local http.Handler, store centerstore.Dispatch, config cente
 			}
 			dispatch.ServeHTTP(w, r)
 		case "key-service":
-			if r.URL.Path == "/v1/job" || r.URL.Path == "/v1/get-sealed" {
+			if r.URL.Path == "/v1/job" || r.URL.Path == "/v1/get-sealed" || r.URL.Path == "/v1/workspace-access" {
 				local.ServeHTTP(w, r)
 				return
 			}
@@ -50,8 +50,7 @@ func centerOperation(path string) bool {
 		return false
 	}
 	switch strings.TrimPrefix(path, "/v1/") {
-	case "register", "revoke", "deregister", "lookup", "node-binding", "evaluate-execution", "replace-policy",
-		"register-worker", "revoke-worker", "bind-worker-sign-key", "worker-sign-key",
+	case "handoff-workspace", "apply-node-routes", "lookup", "evaluate-execution", "replace-policy", "worker-sign-key",
 		"create-workspace", "list-workspaces", "create-agent", "list-agents", "append-message", "list-messages",
 		"record-tool-call", "list-tool-calls", "get-envelope", "submit-sealed-job", "put-sealed", "get-sealed",
 		"list-jobs-for-user", "jobs-for-agent", "executors-for-agent", "publish-job-output", "read-agent-job",

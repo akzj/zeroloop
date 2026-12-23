@@ -167,11 +167,8 @@ func (c *JobClient) prepareInput(ctx context.Context, job keyservice.Job, input 
 		env, err := c.KeyService.SealInput(ctx, job, ref, input)
 		return pendingInput{job, ref, env}, err
 	}
-	registry, ok := c.KeyService.(interface {
-		Register(context.Context, keyservice.Job) error
-	})
-	if !ok || c.PendingDir == "" {
-		return pendingInput{}, errors.New("job registry and pending input directory required")
+	if c.PendingDir == "" {
+		return pendingInput{}, errors.New("pending input directory required")
 	}
 	path := filepath.Join(c.PendingDir, job.ID+".json")
 	if err := os.MkdirAll(c.PendingDir, 0700); err != nil {
@@ -203,12 +200,6 @@ func (c *JobClient) prepareInput(ctx context.Context, job keyservice.Job, input 
 	} else if pending.Envelope.Recipients[0].KeyID != centersecret.KeyID(target.Bytes()) ||
 		pending.Envelope.Recipients[1].KeyID != centersecret.KeyID(service.Bytes()) {
 		return pendingInput{}, errors.New("pending input uses superseded recipient keys; resubmit as a new job")
-	}
-	digest := centertask.HashContent(pending.Envelope.SignedBytes())
-	job.ContentRef = pending.Ref
-	job.ContentHash = hex.EncodeToString(digest[:])
-	if err := registry.Register(ctx, job); err != nil {
-		return pendingInput{}, err
 	}
 	return pending, nil
 }

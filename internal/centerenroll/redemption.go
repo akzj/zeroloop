@@ -8,7 +8,7 @@ import (
 	"net/http"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
-	"github.com/akzj/zeroloop/internal/centerstore"
+	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
 )
 
 // RedemptionPath belongs to a dedicated enrollment listener, not the browser
@@ -28,10 +28,10 @@ type redemptionRequest struct {
 }
 
 type workerRedemptionRequest struct {
-	InvitationID   string `json:"invitation_id"`
-	Token          string `json:"token"`
-	CSR            []byte `json:"csr_der"`
-	SignPublicKey  []byte `json:"sign_public_key"` // raw ed25519 public key (32 bytes)
+	InvitationID  string `json:"invitation_id"`
+	Token         string `json:"token"`
+	CSR           []byte `json:"csr_der"`
+	SignPublicKey []byte `json:"sign_public_key"` // raw ed25519 public key (32 bytes)
 }
 
 type redemptionResponse struct {
@@ -98,8 +98,8 @@ func (i Issuer) RedemptionHandler() http.Handler {
 		}
 		if err != nil {
 			switch {
-			case errors.Is(err, centerstore.ErrInvalid), errors.Is(err, centerstore.ErrNotFound),
-				errors.Is(err, centerstore.ErrFenced), errors.Is(err, centerstore.ErrConflict),
+			case errors.Is(err, enrollmentprotocol.ErrInvalid), errors.Is(err, enrollmentprotocol.ErrNotFound),
+				errors.Is(err, enrollmentprotocol.ErrFenced), errors.Is(err, enrollmentprotocol.ErrConflict),
 				errors.Is(err, centeridentity.ErrDenied):
 				http.Error(w, "enrollment denied", http.StatusForbidden)
 			default:

@@ -25,6 +25,7 @@ from dev import AGENT, EXECUTOR, ROOT, WORKER, WORKSPACE, Stack, write_json
 from e2e import wait_for
 from fixture_model import start_fixture
 
+REPLACEMENT_WORKER = "replacement-worker"
 PASSWORD = "zeroloop-e2e-password"
 PASSWORD_HASH = '$2a$10$qgCh93qe0kj3eBcObf2hJepfLJuC/PGUWaeJS4mcYBcXFB5ElNsue'
 
@@ -77,7 +78,7 @@ def run(state, dex):
     names = ("store", "notify", "enrollment", "key-service", "center", "viewer", "worker", "executor")
     subprocess.run(["go", "build", "-o", str(bins) + "/", *("./cmd/zeroloop-" + name for name in names)],
                    cwd=ROOT, check=True, timeout=180)
-    dirs = {name: state / name for name in names}
+    dirs = {name: state / name for name in (*names, "replacement")}
     for directory in dirs.values():
         directory.mkdir(mode=0o700)
 
@@ -115,7 +116,7 @@ def run(state, dex):
         stack.enrollment = "https://" + public["admin"]
         stack.issuer = "https://" + public["dex"] + "/dex"
 
-        ids = ("center", "key-service", "enrollment", "worker", "viewer")
+        ids = ("center", "key-service", "enrollment", "worker", "replacement", "viewer")
         uris = {name: f"spiffe://zeroloop.test/service/{name}" for name in ids}
         creds = {name: services_pki.leaf(name + "-client", "URI:" + uris[name], "clientAuth") for name in ids}
         endpoints = {name: local_address(f"127.0.0.{i}") for i, name in enumerate(
@@ -124,7 +125,8 @@ def run(state, dex):
             "store": {"center": "center", "key-service": "key-service"},
             "notify": {"center": ""},
             "enrollment": {"center": "center", "key-service": "key-service"},
-            "key-service": {"enrollment": "authority", "worker": f"worker:{WORKER}", "viewer": "viewer"},
+            "key-service": {"enrollment": "authority", "worker": f"worker:{WORKER}",
+                            "replacement": f"worker:{REPLACEMENT_WORKER}", "viewer": "viewer"},
         }
 
         def server_config(name):
@@ -196,7 +198,7 @@ def run(state, dex):
         enrollment = start("enrollment", enrollment_args, enrollment_env)
         key_cfg = configure("key-service", {"Socket": str(dirs["key-service"] / "api.sock"), "State": str(dirs["key-service"] / "state.json"),
             "NetworkConfig": server_config("key-service"), "StoreNetworkConfig": dial("key-service", "store"),
-            "EnrollmentNetworkConfig": dial("key-service", "enrollment"), "Workspaces": {WORKSPACE: {"Owner": owner, "Worker": WORKER}},
+            "EnrollmentNetworkConfig": dial("key-service", "enrollment"),
             "EdgeKeyDir": str(hpke), "VaultAddress": "http://127.0.0.1:1", "VaultKey": "unused"})
         start("key-service", [binary("key-service"), "-config", key_cfg], {**osenv, "ZEROLOOP_VAULT_TOKEN": "unused-fixture"})
         center_cfg = configure("center", {"web": listener(public["center"]), "executor": listener(ports["executor"]),
@@ -253,6 +255,7 @@ def run(state, dex):
         reject(404, "key-service", "store", "/v1/append-message", {})
         reject(404, "key-service", "enrollment", "/internal/v1/node-routes")
         reject(404, "center", "store", "/v1/create-invite", {})
+        reject(404, "center", "store", "/v1/register-worker", {})
         reject(403, "viewer", "key-service", "/v1/register", {})
         try:
             with peer_request(None, "enrollment", "/internal/v1/node-routes"):
@@ -262,11 +265,13 @@ def run(state, dex):
         print("mTLS identities and service route boundaries verified", flush=True)
 
         admin("/output-key", public_key=out_key)
-        for name, node in (("worker", WORKER), ("executor", EXECUTOR)):
-            invite = admin("/invite", role=name, node=node, name=node)["Invite"]
-            result = cli(name, "redeem", "-enroll-url", "https://" + ports["redeem"], "-ca", public_pki.cert,
+        for role, name, node in (("worker", "worker", WORKER), ("worker", "replacement", REPLACEMENT_WORKER),
+                                 ("executor", "executor", EXECUTOR)):
+            invite = admin("/invite", role=role, node=node, name=node)["Invite"]
+            result = cli(role, "redeem", "-enroll-url", "https://" + ports["redeem"], "-ca", public_pki.cert,
                          "-invite-id", invite["ID"], "-out-dir", dirs[name], stdin=invite["Token"], check=False)
             assert result.returncode == 0, result.stderr
+
 
         def has_projection():
             try:
@@ -289,9 +294,12 @@ def run(state, dex):
                         "ExecutorID": EXECUTOR, "Operation": "shell"},
             "user_allows": True, "agent_allows": True, "executor_allows": True}]})
 
-        pub = cfg / "worker-public.pem"
-        openssl("pkey", "-in", dirs["worker"] / "sign-key.pem", "-pubout", "-out", pub)
-        trust = configure("trust", {"workers": [{"worker_id": WORKER, "sign_public_key": str(pub)}]})
+        worker_trust = []
+        for name, node in (("worker", WORKER), ("replacement", REPLACEMENT_WORKER)):
+            pub = cfg / f"{name}-public.pem"
+            openssl("pkey", "-in", dirs[name] / "sign-key.pem", "-pubout", "-out", pub)
+            worker_trust.append({"worker_id": node, "sign_public_key": str(pub)})
+        trust = configure("trust", {"workers": worker_trust})
         tasks = configure("tasks", {"tasks": {"hello": {
             "argv": ["/bin/echo", "network fixture"], "dir": str(dirs["executor"]), "timeout_seconds": 5}}})
         model_cfg = cfg / "model.toml"
@@ -299,16 +307,18 @@ def run(state, dex):
                              f'base_url = "https://{public["model"]}/v1"\nwire_api = "responses"\n')
 
         def node_args(name):
-            return ["-url", "https://" + ports[name], "-cert", dirs[name] / "certificate.pem",
+            return ["-url", "https://" + ports["worker" if name == "replacement" else name], "-cert", dirs[name] / "certificate.pem",
                     "-key", dirs[name] / "key.pem", "-ca", public_pki.cert]
 
         executor = start("executor", [binary("executor"), *node_args("executor"), "-worker-trust", trust,
               "-binding-root", binding_pub, "-hpke-key", dirs["executor"] / "current.key",
               "-outbox", dirs["executor"] / "outbox", "-config", tasks, "-shell-dir", dirs["executor"]], osenv)
-        worker_args = [binary("worker"), *node_args("worker"), "-config", model_cfg, "-sign-key", dirs["worker"] / "sign-key.pem",
-                       "-key-service-network-config", dial("worker", "key-service"), "-binding-root", binding_pub,
-                       "-state-dir", dirs["worker"] / "state"]
-        worker = start("worker", worker_args, osenv)
+        def worker_args(name):
+            return [binary("worker"), *node_args(name), "-config", model_cfg, "-sign-key", dirs[name] / "sign-key.pem",
+                    "-key-service-network-config", dial(name, "key-service"), "-binding-root", binding_pub,
+                    "-state-dir", dirs[name] / "state"]
+
+        worker = start("worker", worker_args("worker"), osenv)
 
         def job():
             marker = secrets.token_hex(5)
@@ -376,12 +386,38 @@ def run(state, dex):
         start("enrollment-restart", enrollment_args, enrollment_env)
         wait_for(lambda: probe(public["admin"]), "restarted Enrollment")
         stack.login(browser, stack.enrollment, True)
-        worker = start("worker-restart", worker_args, osenv)
+        worker = start("worker-restart", worker_args("worker"), osenv)
         wait_for(lambda: json.loads(request(stack.center, f"/v1/workspaces/{WORKSPACE}/context-usage")),
                  "Worker connected before revocation")
+        qp = {"Job": {"ID": job_id, "Workspace": WORKSPACE, "Agent": AGENT, "Executor": EXECUTOR}}
+        reject(403, "replacement", "key-service", "/v1/read", qp)
         admin("/revoke", role="worker", node=WORKER)
-        admin("/revoke", role="executor", node=EXECUTOR)
         wait_for(lambda: worker.poll() is not None, "revoked Worker disconnected")
+        reject(403, "worker", "key-service", "/v1/read", qp)
+        old_state, new_state = dirs["worker"] / "state", dirs["replacement"] / "state"
+        shutil.copytree(old_state, new_state)
+        cursor = json.loads((new_state / "runtime" / "inbox" / f"{WORKSPACE}.json").read_text())["through_seq"]
+        handoff = {"workspace_id": WORKSPACE, "previous_worker": WORKER, "worker": REPLACEMENT_WORKER, "through_seq": cursor}
+
+        def handoff_route():
+            try:
+                request(stack.center, "/v1/admin/workspace-handoff", handoff)
+                return True
+            except urllib.error.HTTPError as error:
+                if error.code != 409:
+                    raise
+                return False
+
+        wait_for(handoff_route, "Workspace handoff after revoked route was projected")
+        with peer_request("replacement", "key-service", "/v1/read", qp) as response:
+            assert base64.b64decode(json.load(response)["Output"]) == output
+        worker = start("replacement", worker_args("replacement"), osenv)
+        job()
+        reject(403, "worker", "key-service", "/v1/read", qp)
+        persisted = json.loads((dirs["key-service"] / "state.json").read_text())
+        assert not persisted.get("Jobs"), "edge jobs were registered outside the Store commit"
+        print("Workspace checkpoint and output access moved to the replacement Worker", flush=True)
+        admin("/revoke", role="executor", node=EXECUTOR)
 
         def executor_revoked():
             with peer_request("center", "store", "/v1/lookup", {"Key": EXECUTOR}) as response:

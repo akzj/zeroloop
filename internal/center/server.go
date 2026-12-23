@@ -24,12 +24,14 @@ import (
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centeroidc/statewire"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centerschedule"
 	"github.com/akzj/zeroloop/internal/centerservicetls"
 	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/centerstoreunix"
 	"github.com/akzj/zeroloop/internal/centerworker"
 	"github.com/akzj/zeroloop/internal/edgeauth"
+	"github.com/akzj/zeroloop/internal/servicehttp"
 )
 
 type listenerConfig struct {
@@ -309,6 +311,26 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 		http.Redirect(w, r, c.EnrollmentAdmin, http.StatusSeeOther)
 	})))
 	webRoutes.Handle("POST /v1/admin/policy", admin(adminPolicyHandler(web, st)))
+	webRoutes.Handle("POST /v1/admin/workspace-handoff", admin(http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Origin") != c.WebOrigin {
+			http.Error(out, "invalid origin", http.StatusForbidden)
+			return
+		}
+		var q centerprotocol.WorkspaceHandoff
+		if err := servicehttp.Decode(r.Body, 4096, &q); err != nil {
+			http.Error(out, "invalid workspace handoff", http.StatusBadRequest)
+			return
+		}
+		if err := st.HandoffWorkspace(r.Context(), q); err != nil {
+			if errors.Is(err, centerstore.ErrFenced) {
+				http.Error(out, "workspace handoff denied", http.StatusConflict)
+				return
+			}
+			chatWriteStoreErr(out, err)
+			return
+		}
+		out.WriteHeader(http.StatusNoContent)
+	})))
 	webRoutes.Handle("GET /v1/admin/alerts", admin(adminAlertsHandler(web, alerts)))
 	mountJobsWebAPI(webRoutes, web, st, c.ViewerOrigin)
 	mountChatAPI(webRoutes, web, st)

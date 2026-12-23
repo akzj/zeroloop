@@ -13,6 +13,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerservicetls"
 	"github.com/akzj/zeroloop/internal/centerstore"
@@ -310,4 +311,18 @@ func (c *Client) GetSealed(ctx context.Context, id string) (centersecret.Envelop
 
 func (c *Client) ListJobsForUser(ctx context.Context, user centerpolicy.Subject) ([]centerstore.Job, error) {
 	return call[[]centerstore.Job](ctx, c, "list-jobs-for-user", jobsForUser{User: user})
+}
+
+func (c *Client) WorkspaceAccess(ctx context.Context, id string) (centerprotocol.WorkspaceAccess, error) {
+	return call[centerprotocol.WorkspaceAccess](ctx, c, "workspace-access", lookup{Key: id})
+}
+
+func (c *Client) HandoffWorkspace(ctx context.Context, q centerprotocol.WorkspaceHandoff) error {
+	_, err := call[struct{}](ctx, c, "handoff-workspace", q)
+	return err
+}
+
+func (c *Client) ApplyNodeRoutes(ctx context.Context, q centeridentity.RouteSnapshot) error {
+	_, err := call[struct{}](ctx, c, "apply-node-routes", q)
+	return err
 }

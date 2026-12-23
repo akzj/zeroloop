@@ -8,17 +8,19 @@ import (
 )
 
 // NodeRoutes exports the Enrollment registry's routing fields from one snapshot.
-func (j *JSON) NodeRoutes(ctx context.Context) ([]centeridentity.NodeRoute, error) {
+func (j *JSON) NodeRoutes(ctx context.Context) (centeridentity.RouteSnapshot, error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if err := j.check(ctx); err != nil {
-		return nil, err
+		return centeridentity.RouteSnapshot{}, err
 	}
+	revision := uint64(len(j.state.Audit) + len(j.state.Workers) + len(j.state.WorkerSignKeys))
 	nodes := make([]centeridentity.NodeRoute, 0, len(j.state.Workers)+len(j.state.Executors))
 	for id, worker := range j.state.Workers {
 		state := centeridentity.RouteActive
 		if worker.State == WorkerRevoked {
 			state = centeridentity.RouteRevoked
+			revision++
 		}
 		pin := j.state.WorkerKeys[id]
 		nodes = append(nodes, centeridentity.NodeRoute{
@@ -43,5 +45,5 @@ func (j *JSON) NodeRoutes(ctx context.Context) ([]centeridentity.NodeRoute, erro
 			Role: centeridentity.Executor, ID: id, State: state, ExecutorName: executor.Name,
 		})
 	}
-	return nodes, nil
+	return centeridentity.RouteSnapshot{Revision: revision, Nodes: nodes}, nil
 }

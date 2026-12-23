@@ -12,7 +12,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerstore"
+	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
 )
 
 // LocalCA is a development-only issuance adapter loaded from PEM files. It is
@@ -57,7 +57,7 @@ func LoadLocalCA(certPath, keyPath, trustDomain string) (*LocalCA, *x509.CertPoo
 	return &LocalCA{ca: ca, key: key, td: trustDomain}, roots, nil
 }
 
-func (c *LocalCA) IssueExecutor(_ context.Context, n centerstore.Executor, pub ed25519.PublicKey) ([]byte, error) {
+func (c *LocalCA) IssueExecutor(_ context.Context, n enrollmentprotocol.Executor, pub ed25519.PublicKey) ([]byte, error) {
 	return c.issue(n.ID, "executor", pub)
 }
 
@@ -69,7 +69,7 @@ func (c *LocalCA) IssueWorker(_ context.Context, id string, pub ed25519.PublicKe
 
 func (c *LocalCA) issue(id, role string, pub ed25519.PublicKey) ([]byte, error) {
 	if c == nil || c.ca == nil || len(c.key) == 0 || id == "" || len(pub) == 0 {
-		return nil, centerstore.ErrUnavailable
+		return nil, enrollmentprotocol.ErrUnavailable
 	}
 	u := &url.URL{Scheme: "spiffe", Host: c.td, Path: "/" + role + "/" + id}
 	now := time.Now()

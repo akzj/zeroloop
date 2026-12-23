@@ -7,6 +7,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/centeridentity"
+	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
 	"github.com/akzj/zeroloop/internal/jsonfile"
 )
 
@@ -41,4 +43,33 @@ func ImportEnrollment(source, destination string) error {
 		return ErrInvalid
 	}
 	return jsonfile.Write(destination, nodes)
+}
+
+// ReadEnrollmentBindings is an offline export from the former combined Store.
+// It exports bindings only, without transferring active invitations.
+func ReadEnrollmentBindings(source string) ([]enrollmentprotocol.ImportedNode, error) {
+	raw, err := os.ReadFile(source)
+	if err != nil {
+		return nil, err
+	}
+	var old snapshot
+	if err := json.Unmarshal(raw, &old); err != nil || !old.valid() {
+		return nil, ErrInvalid
+	}
+	nodes := make([]enrollmentprotocol.ImportedNode, 0, len(old.Executors)+len(old.Workers))
+	for id, record := range old.Executors {
+		key, ok := old.NodeKeys[id]
+		if !ok {
+			continue
+		}
+		nodes = append(nodes, enrollmentprotocol.ImportedNode{TLSHash: key,
+			Route: centeridentity.NodeRoute{ID: id, Role: centeridentity.Executor, State: centeridentity.NodeRouteState(record.State), ExecutorName: record.Name}})
+	}
+	for id, record := range old.Workers {
+		key := old.WorkerKeys[id]
+		nodes = append(nodes, enrollmentprotocol.ImportedNode{TLSHash: key,
+			Route: centeridentity.NodeRoute{ID: id, Role: centeridentity.Worker, State: centeridentity.NodeRouteState(record.State),
+				WorkerTLSHash: key[:], WorkerSignKey: old.WorkerSignKeys[id]}})
+	}
+	return nodes, nil
 }

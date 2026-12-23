@@ -3,30 +3,26 @@ package centerstore
 
 import (
 	"context"
-	"errors"
 	"time"
+
+	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
 )
 
 var (
-	ErrInvalid     = errors.New("invalid center store request")
-	ErrConflict    = errors.New("center store conflict")
-	ErrNotFound    = errors.New("center store record not found")
-	ErrUnavailable = errors.New("center store unavailable")
+	ErrInvalid     = enrollmentprotocol.ErrInvalid
+	ErrConflict    = enrollmentprotocol.ErrConflict
+	ErrNotFound    = enrollmentprotocol.ErrNotFound
+	ErrUnavailable = enrollmentprotocol.ErrUnavailable
 )
 
-type ExecutorState string
+type ExecutorState = enrollmentprotocol.ExecutorState
+type Executor = enrollmentprotocol.Executor
 
 const (
-	Active       ExecutorState = "active"
-	Revoked      ExecutorState = "revoked"
-	Deregistered ExecutorState = "deregistered"
+	Active       = enrollmentprotocol.Active
+	Revoked      = enrollmentprotocol.Revoked
+	Deregistered = enrollmentprotocol.Deregistered
 )
-
-type Executor struct {
-	ID    string        `json:"id"`
-	Name  string        `json:"name"`
-	State ExecutorState `json:"state"`
-}
 
 type AuditAction string
 

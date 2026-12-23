@@ -21,6 +21,16 @@ import (
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
+type testWorkspaces map[string]centerprotocol.WorkspaceAccess
+
+func (w testWorkspaces) WorkspaceAccess(_ context.Context, id string) (centerprotocol.WorkspaceAccess, error) {
+	scope, ok := w[id]
+	if !ok {
+		return scope, centerstore.ErrNotFound
+	}
+	return scope, nil
+}
+
 type memoryStore struct {
 	sealed map[string]centersecret.Envelope
 	jobs   map[string]centerprotocol.Job
@@ -64,7 +74,7 @@ func TestFinalOutputAndDurableRecipientRelease(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "approvals.json")
 	owner := centerpolicy.Subject{Issuer: "https://idp.example", ID: "owner"}
 	other := centerpolicy.Subject{Issuer: owner.Issuer, ID: "other"}
-	workspaces := map[string]Workspace{"ws": {Worker: "worker", Owner: owner}}
+	workspaces := testWorkspaces{"ws": {WorkerID: "worker", Owner: owner}}
 	executors := map[string]bool{"exec": true, "exec-other": true}
 	s, err := Open(path, "logs", workspaces, executors, vault, store)
 	if err != nil {
@@ -117,7 +127,9 @@ func TestFinalOutputAndDurableRecipientRelease(t *testing.T) {
 	if err := s.Submit(ctx, "exec", req); err != nil {
 		t.Fatal(err)
 	}
-	if len(s.Pending(owner)) != 1 || len(s.Pending(other)) != 0 {
+	own, ownErr := s.Pending(ctx, owner)
+	foreign, foreignErr := s.Pending(ctx, other)
+	if ownErr != nil || foreignErr != nil || len(own) != 1 || len(foreign) != 0 {
 		t.Fatal("incorrect pending scope")
 	}
 	if _, _, err := s.Collect(ctx, "exec", "ticket"); !errors.Is(err, ErrDenied) {
@@ -211,8 +223,8 @@ func TestRevokedWorkerCannotReadOrRegisterJobs(t *testing.T) {
 	ctx := t.Context()
 	owner := centerpolicy.Subject{Issuer: "https://issuer.example", ID: "owner"}
 	store := memoryStore{sealed: map[string]centersecret.Envelope{}}
-	s, err := Open(filepath.Join(t.TempDir(), "state.json"), "logs", map[string]Workspace{
-		"ws": {Owner: owner, Worker: "worker"},
+	s, err := Open(filepath.Join(t.TempDir(), "state.json"), "logs", testWorkspaces{
+		"ws": {Owner: owner, WorkerID: "worker"},
 	}, nil, testTransit{}, store)
 	if err != nil {
 		t.Fatal(err)

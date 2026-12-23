@@ -36,6 +36,18 @@ func (j *JSON) SubmitSealedJob(ctx context.Context, q SealedJobSubmission) (Job,
 	if err := j.check(ctx); err != nil {
 		return Job{}, err
 	}
+	if q.Spec.WorkerID != "" {
+		auth := q.Spec.Authorization
+		ws, err := j.readWorkspace(auth.WorkspaceID)
+		if err != nil {
+			return Job{}, err
+		}
+		if ws.Owner != auth.User || !j.workerOwnsWorkspace(ws, q.Spec.WorkerID) {
+			return Job{}, ErrFenced
+		}
+	} else if j.state.RouteRevision != nil {
+		return Job{}, ErrInvalid
+	}
 	if j.state.Executors[q.Spec.ExecutorID].State != Active {
 		return Job{}, ErrFenced
 	}

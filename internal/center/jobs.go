@@ -2,6 +2,7 @@ package center
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -71,6 +72,7 @@ func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedu
 		}
 		spec.Authorization.User = scope.User
 		spec.SourceEventID = r.Header.Get("X-Zeroloop-Source-Event")
+		spec.WorkerID = principal.Node().ID
 		if spec.ID == "" || spec.ExecutorID == "" || spec.ContentRef == "" ||
 			!sealedEnv.Valid() ||
 			env.JobID != spec.ID || env.TargetID != spec.ExecutorID || env.WorkerID != principal.Node().ID ||
@@ -96,6 +98,7 @@ func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedu
 			http.Error(out, "job denied", http.StatusConflict)
 			return
 		}
+		spec.ContentHash = hex.EncodeToString(env.ContentHash[:])
 		raw, err := centertask.MarshalEnvelope(env)
 		if err != nil {
 			http.Error(out, "invalid job", http.StatusBadRequest)

@@ -4,21 +4,16 @@ import (
 	"context"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
+	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
 )
 
-type WorkerState string
+type WorkerState = enrollmentprotocol.WorkerState
+type Worker = enrollmentprotocol.Worker
 
 const (
-	WorkerActive  WorkerState = "active"
-	WorkerRevoked WorkerState = "revoked"
+	WorkerActive  = enrollmentprotocol.WorkerActive
+	WorkerRevoked = enrollmentprotocol.WorkerRevoked
 )
-
-// Worker is a fixture/admin-provisioned inference node. It is independent of
-// Executor enrollment and Job dispatch.
-type Worker struct {
-	ID    string      `json:"id"`
-	State WorkerState `json:"state"`
-}
 
 // Workers is the Store contract for Worker mTLS admission. Creation is trusted
 // Unix/admin only (no invite redeem in this slice).
@@ -65,6 +60,9 @@ func (j *JSON) RevokeWorker(ctx context.Context, id string) (Worker, error) {
 	defer j.mu.Unlock()
 	if err := j.check(ctx); err != nil {
 		return Worker{}, err
+	}
+	if j.state.RouteIDs[id] {
+		return Worker{}, ErrFenced
 	}
 	w, ok := j.state.Workers[id]
 	if !ok {

@@ -2,10 +2,10 @@ package centerstore
 
 import (
 	"context"
-	"errors"
+	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
 )
 
-var ErrFenced = errors.New("executor connection fenced")
+var ErrFenced = enrollmentprotocol.ErrFenced
 
 // Dispatch is the storage contract beneath authenticated, authorized routes.
 // An attached connection replaces any older connection for its executor.

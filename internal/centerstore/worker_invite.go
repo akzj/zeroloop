@@ -5,15 +5,12 @@ import (
 	"crypto/ed25519"
 	"crypto/subtle"
 	"crypto/x509"
-	"time"
+
+	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
 )
 
 // WorkerInvitationSpec is admin-created; TokenHash is a digest only.
-type WorkerInvitationSpec struct {
-	ID, WorkerID string
-	TokenHash    [32]byte
-	ExpiresAt    time.Time
-}
+type WorkerInvitationSpec = enrollmentprotocol.WorkerInvitationSpec
 
 type WorkerInvitation struct {
 	Spec          WorkerInvitationSpec `json:"spec"`
@@ -23,13 +20,13 @@ type WorkerInvitation struct {
 	SignPublicKey []byte               `json:"sign_public_key,omitempty"`
 }
 
-func (s WorkerInvitationSpec) valid() bool {
+func validWorkerInvite(s WorkerInvitationSpec) bool {
 	return validID.MatchString(s.ID) && validID.MatchString(s.WorkerID) && s.TokenHash != ([32]byte{}) && !s.ExpiresAt.IsZero()
 }
 
 func (s snapshot) validWorkerInvites() bool {
 	for id, inv := range s.WorkerInvites {
-		if id != inv.Spec.ID || !inv.Spec.valid() || !validID.MatchString(inv.ActorID) {
+		if id != inv.Spec.ID || !validWorkerInvite(inv.Spec) || !validID.MatchString(inv.ActorID) {
 			return false
 		}
 		if len(inv.SignPublicKey) != 0 && len(inv.SignPublicKey) != ed25519.PublicKeySize {
@@ -40,7 +37,7 @@ func (s snapshot) validWorkerInvites() bool {
 }
 
 func (j *JSON) CreateWorkerInvite(ctx context.Context, actor string, spec WorkerInvitationSpec) error {
-	if !validID.MatchString(actor) || !spec.valid() {
+	if !validID.MatchString(actor) || !validWorkerInvite(spec) {
 		return ErrInvalid
 	}
 	j.mu.Lock()

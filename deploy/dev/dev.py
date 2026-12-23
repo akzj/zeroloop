@@ -250,7 +250,7 @@ class Stack:
             "Socket": "/runtime/keys/service.sock", "State": "/runtime/keys/state.json",
             "StoreSocket": "/runtime/store/store.sock", "VaultAddress": "http://127.0.0.1:18200",
             "VaultKey": "zeroloop-final-output", "EdgeKeyDir": "/stack/hpke",
-            "EnrollmentSocket": "/runtime/enrollment-gateway/service.sock", "Workspaces": {WORKSPACE: {"Owner": owner, "Worker": WORKER}},
+            "EnrollmentSocket": "/runtime/enrollment-gateway/service.sock",
             "Callers": [
                 {"Role": role, "TokenEnv": f"KEY_SERVICE_{role.upper()}", **({"Node": node} if node else {})}
                 for role, node in (("worker", WORKER), ("authority", ""), ("viewer", ""))

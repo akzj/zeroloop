@@ -14,26 +14,27 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerstore"
+	"github.com/akzj/zeroloop/internal/centeridentity"
+	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
 )
 
-type signFunc func(context.Context, centerstore.Executor, ed25519.PublicKey) ([]byte, error)
+type signFunc func(context.Context, enrollmentprotocol.Executor, ed25519.PublicKey) ([]byte, error)
 
-func (s signFunc) IssueExecutor(ctx context.Context, n centerstore.Executor, p ed25519.PublicKey) ([]byte, error) {
+func (s signFunc) IssueExecutor(ctx context.Context, n enrollmentprotocol.Executor, p ed25519.PublicKey) ([]byte, error) {
 	return s(ctx, n, p)
 }
 
 func TestConcurrentIssueRecoversOneCertificateAfterReopen(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	path := filepath.Join(t.TempDir(), "store.json")
-	store, err := centerstore.OpenJSON(path)
+	path := filepath.Join(t.TempDir(), "registry.json")
+	store, err := OpenRegistry(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	service := Service{Store: store}
 	now := time.Now()
-	creds, err := service.Create(ctx, "operator", centerstore.InvitationSpec{ExecutorID: "node-a", Name: "db", ExpiresAt: now.Add(time.Minute)})
+	creds, err := service.Create(ctx, "operator", enrollmentprotocol.InvitationSpec{ExecutorID: "node-a", Name: "db", ExpiresAt: now.Add(time.Minute)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +64,7 @@ func TestConcurrentIssueRecoversOneCertificateAfterReopen(t *testing.T) {
 	entered := make(chan struct{}, 2)
 	release := make(chan struct{})
 	var calls atomic.Int64
-	signer := signFunc(func(ctx context.Context, n centerstore.Executor, pub ed25519.PublicKey) ([]byte, error) {
+	signer := signFunc(func(ctx context.Context, n enrollmentprotocol.Executor, pub ed25519.PublicKey) ([]byte, error) {
 		serial := calls.Add(1) + 1
 		entered <- struct{}{}
 		select {
@@ -98,7 +99,7 @@ func TestConcurrentIssueRecoversOneCertificateAfterReopen(t *testing.T) {
 	if a.err != nil || b.err != nil || len(a.der) == 0 || !bytes.Equal(a.der, b.der) {
 		t.Fatalf("concurrent issuance: %d %v; %d %v", len(a.der), a.err, len(b.der), b.err)
 	}
-	store, err = centerstore.OpenJSON(path)
+	store, err = OpenRegistry(path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,10 +108,10 @@ func TestConcurrentIssueRecoversOneCertificateAfterReopen(t *testing.T) {
 	if err != nil || calls.Load() != 2 || !bytes.Equal(got, a.der) {
 		t.Fatalf("retry reissued: calls %d, error %v", calls.Load(), err)
 	}
-	if _, err := store.RevokeExecutor(ctx, "operator", "node-a"); err != nil {
+	if err := store.Revoke(ctx, centeridentity.Node{Role: centeridentity.Executor, ID: "node-a"}, "operator"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := i.Issue(ctx, creds, csr); !errors.Is(err, centerstore.ErrFenced) {
+	if _, err := i.Issue(ctx, creds, csr); !errors.Is(err, enrollmentprotocol.ErrFenced) {
 		t.Fatalf("retry after revocation = %v", err)
 	}
 }

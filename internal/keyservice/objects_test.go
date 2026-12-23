@@ -18,8 +18,8 @@ import (
 func TestTaskInputAndSnapshotRolesAndBinding(t *testing.T) {
 	owner := centerpolicy.Subject{Issuer: "https://issuer.example", ID: "owner"}
 	store := memoryStore{sealed: map[string]centersecret.Envelope{}, jobs: map[string]centerprotocol.Job{}}
-	s, err := Open(filepath.Join(t.TempDir(), "state.json"), "key", map[string]Workspace{
-		"ws": {Worker: "worker-a", Owner: owner},
+	s, err := Open(filepath.Join(t.TempDir(), "state.json"), "key", testWorkspaces{
+		"ws": {WorkerID: "worker-a", Owner: owner},
 	}, map[string]bool{"exec-a": true, "exec-b": true}, testTransit{}, store)
 	if err != nil {
 		t.Fatal(err)

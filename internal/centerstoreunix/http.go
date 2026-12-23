@@ -13,6 +13,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerservicetls"
 	"github.com/akzj/zeroloop/internal/centerstore"
@@ -194,6 +195,20 @@ func Handler(s Store) http.Handler {
 		bind(m, "resolve-agent-owner", func(ctx context.Context, q agentOwnerLookup) (centerpolicy.Subject, error) {
 			return chat.ResolveAgentOwner(ctx, q.Ref, q.WorkerID)
 		})
+	}
+	if workspaces, ok := s.(interface {
+		WorkspaceAccess(context.Context, string) (centerprotocol.WorkspaceAccess, error)
+		HandoffWorkspace(context.Context, centerprotocol.WorkspaceHandoff) (struct{}, error)
+	}); ok {
+		bind(m, "workspace-access", func(ctx context.Context, q lookup) (centerprotocol.WorkspaceAccess, error) {
+			return workspaces.WorkspaceAccess(ctx, q.Key)
+		})
+		bind(m, "handoff-workspace", workspaces.HandoffWorkspace)
+	}
+	if routes, ok := s.(interface {
+		ApplyNodeRoutes(context.Context, centeridentity.RouteSnapshot) (struct{}, error)
+	}); ok {
+		bindLarge(m, "apply-node-routes", routes.ApplyNodeRoutes)
 	}
 
 	return m

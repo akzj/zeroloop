@@ -9,9 +9,10 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerenroll"
+	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centeroidc"
-	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/edgeauth"
+	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
 )
 
 var adminPage = template.Must(template.New("enrollment").Parse(`<!doctype html>
@@ -32,7 +33,7 @@ var adminPage = template.Must(template.New("enrollment").Parse(`<!doctype html>
 <form method="post" action="/auth/logout"><button>Sign out</button></form>
 </main></body></html>`))
 
-func adminRoutes(c config, web *centeroidc.Web, enrollment centerenroll.Service, store *centerstore.JSON, auth *edgeauth.Authority) http.Handler {
+func adminRoutes(c config, web *centeroidc.Web, enrollment centerenroll.Service, store *centerenroll.JSONRegistry, auth *edgeauth.Authority) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/auth/", web.Routes())
 	for _, route := range []string{"GET /{$}", "POST /invite", "POST /revoke", "POST /output-key"} {
@@ -67,19 +68,12 @@ func adminRoutes(c config, web *centeroidc.Web, enrollment centerenroll.Service,
 					if role == "worker" {
 						page.Invite, err = enrollment.InviteWorker(ctx, actor.ID, node, expiry)
 					} else if role == "executor" {
-						page.Invite, err = enrollment.Create(ctx, actor.ID, centerstore.InvitationSpec{ExecutorID: node, Name: r.FormValue("name"), ExpiresAt: expiry})
+						page.Invite, err = enrollment.Create(ctx, actor.ID, enrollmentprotocol.InvitationSpec{ExecutorID: node, Name: r.FormValue("name"), ExpiresAt: expiry})
 					} else {
 						err = edgeauth.ErrDenied
 					}
 				case "/revoke":
-					switch role {
-					case "worker":
-						_, err = store.RevokeWorker(ctx, node)
-					case "executor":
-						_, err = store.RevokeExecutor(ctx, actor.ID, node)
-					default:
-						err = edgeauth.ErrDenied
-					}
+					err = store.Revoke(ctx, centeridentity.Node{Role: centeridentity.Role(role), ID: node}, actor.ID)
 					page.Message = "Node revoked"
 				case "/output-key":
 					var raw []byte

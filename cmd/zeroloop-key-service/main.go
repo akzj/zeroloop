@@ -27,7 +27,6 @@ type config struct {
 	NetworkConfig, StoreNetworkConfig, EnrollmentNetworkConfig string
 	VaultAddress, VaultKey                                     string
 	EdgeKeyDir, EnrollmentSocket                               string
-	Workspaces                                                 map[string]keyservice.Workspace
 	Callers                                                    []struct {
 		keyservice.Identity
 		TokenEnv string
@@ -67,7 +66,7 @@ func run(ctx context.Context, path string) error {
 		return err
 	}
 	defer store.CloseIdleConnections()
-	service, err := keyservice.Open(c.State, c.VaultKey, c.Workspaces, executors, vault, store)
+	service, err := keyservice.Open(c.State, c.VaultKey, store, executors, vault, store)
 	if err != nil {
 		return err
 	}

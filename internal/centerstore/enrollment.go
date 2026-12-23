@@ -8,16 +8,12 @@ import (
 	"crypto/x509"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centeridentity"
+	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
 )
 
 const maxInviteAge = 15 * time.Minute
 
-type InvitationSpec struct {
-	ID, ExecutorID, Name string
-	TokenHash            [32]byte
-	ExpiresAt            time.Time
-}
+type InvitationSpec = enrollmentprotocol.InvitationSpec
 
 type Invitation struct {
 	Spec          InvitationSpec `json:"spec"`
@@ -31,17 +27,12 @@ type Invitation struct {
 // proof of possession before presenting its key hash to Redeem. The Store only
 // receives a token digest. PublishExecutorCertificate returns only the first
 // persisted certificate for the binding; a nil candidate reads it without writing.
-type Enrollment interface {
-	CreateExecutorInvite(context.Context, string, InvitationSpec) error
-	RedeemExecutorInvite(context.Context, string, [32]byte, [32]byte) (Executor, error)
-	PublishExecutorCertificate(context.Context, string, [32]byte, [32]byte, []byte) ([]byte, error)
-	centeridentity.Registry
-}
+type Enrollment = enrollmentprotocol.Registry
 
 var _ Enrollment = (*JSON)(nil)
 
 func (j *JSON) CreateExecutorInvite(ctx context.Context, actor string, spec InvitationSpec) error {
-	if !validID.MatchString(actor) || !spec.valid() {
+	if !validID.MatchString(actor) || !validExecutorInvite(spec) {
 		return ErrInvalid
 	}
 	j.mu.Lock()
@@ -164,7 +155,7 @@ func (j *JSON) reserved(id, name string, now time.Time) bool {
 	return false
 }
 
-func (i InvitationSpec) valid() bool {
+func validExecutorInvite(i InvitationSpec) bool {
 	return validID.MatchString(i.ID) && validID.MatchString(i.ExecutorID) && validName.MatchString(i.Name) && i.TokenHash != ([32]byte{}) && !i.ExpiresAt.IsZero()
 }
 
@@ -172,7 +163,7 @@ func (s snapshot) validEnrollment() bool {
 	reservedIDs := make(map[string]bool, len(s.Invitations))
 	bound := 0
 	for id, i := range s.Invitations {
-		if id != i.Spec.ID || !i.Spec.valid() || !validID.MatchString(i.ActorID) || reservedIDs[i.Spec.ExecutorID] {
+		if id != i.Spec.ID || !validExecutorInvite(i.Spec) || !validID.MatchString(i.ActorID) || reservedIDs[i.Spec.ExecutorID] {
 			return false
 		}
 		reservedIDs[i.Spec.ExecutorID] = true

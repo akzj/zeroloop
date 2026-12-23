@@ -174,7 +174,7 @@ func (s *Service) handle(ctx context.Context, principal Identity, operation stri
 	case principal.Role == Executor && operation == "collect":
 		r.Ticket, r.Release, err = s.Collect(ctx, principal.Node, q.TicketID)
 	case principal.Role == Viewer && operation == "pending":
-		r.Tickets = s.Pending(q.User)
+		r.Tickets, err = s.Pending(ctx, q.User)
 	case principal.Role == Viewer && operation == "decide":
 		err = s.Decide(ctx, q.User, q.TicketID, q.Approve)
 	default:

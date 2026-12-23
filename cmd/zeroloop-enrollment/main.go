@@ -25,7 +25,6 @@ import (
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerservicetls"
-	"github.com/akzj/zeroloop/internal/centerstore"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/servicehttp"
@@ -97,7 +96,7 @@ func run(ctx context.Context, c config) error {
 	if err := os.MkdirAll(c.Directory, 0700); err != nil {
 		return err
 	}
-	local, err := centerstore.OpenJSON(filepath.Join(c.Directory, "nodes.json"))
+	local, err := openRegistry(c.Directory)
 	if err != nil {
 		return err
 	}

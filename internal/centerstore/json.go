@@ -25,6 +25,9 @@ var (
 )
 
 type snapshot struct {
+	RouteRevision  *uint64                          `json:"route_revision,omitempty"`
+	RouteDigest    string                           `json:"route_digest,omitempty"`
+	RouteIDs       map[string]bool                  `json:"route_ids,omitempty"`
 	Version        int                              `json:"version"`
 	Executors      map[string]Executor              `json:"executors"`
 	Audit          []AuditEvent                     `json:"audit"`
@@ -171,6 +174,9 @@ func (j *JSON) transition(ctx context.Context, actorID, id string, state Executo
 	defer j.mu.Unlock()
 	if err := j.check(ctx); err != nil {
 		return Executor{}, err
+	}
+	if j.state.RouteIDs[id] {
+		return Executor{}, ErrFenced
 	}
 	node, exists := j.state.Executors[id]
 	if !exists {

@@ -31,6 +31,8 @@ type JobSpec struct {
 	ExecutorID    string               `json:"executor_id"`
 	ContentRef    string               `json:"content_ref"`
 	Authorization centerpolicy.Request `json:"authorization,omitzero"`
+	WorkerID      string               `json:"worker_id,omitempty"`
+	ContentHash   string               `json:"content_hash,omitempty"`
 	SourceEventID string               `json:"source_event_id,omitempty"`
 }
 

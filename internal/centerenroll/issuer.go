@@ -10,14 +10,14 @@ import (
 	"errors"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
-	"github.com/akzj/zeroloop/internal/centerstore"
+	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
 )
 
 // Signer is a trusted external issuance adapter, never a Center forwarding
 // interface. It may produce competing candidates, but only the durable winner
 // is returned to the node. Candidates must not be published by the signer.
 type Signer interface {
-	IssueExecutor(context.Context, centerstore.Executor, ed25519.PublicKey) ([]byte, error)
+	IssueExecutor(context.Context, enrollmentprotocol.Executor, ed25519.PublicKey) ([]byte, error)
 }
 
 type Issuer struct {
@@ -32,7 +32,7 @@ type Issuer struct {
 // response. Even a retry must reprove the same key and pass current checks.
 func (i Issuer) Issue(ctx context.Context, creds Credentials, csr []byte) ([]byte, error) {
 	if i.Signer == nil || i.Roots == nil || i.Enrollment.Store == nil {
-		return nil, centerstore.ErrUnavailable
+		return nil, enrollmentprotocol.ErrUnavailable
 	}
 	node, pub, err := i.Enrollment.Bind(ctx, creds, csr)
 	if err != nil {
@@ -41,7 +41,7 @@ func (i Issuer) Issue(ctx context.Context, creds Credentials, csr []byte) ([]byt
 	secret, _ := base64.RawURLEncoding.Strict().DecodeString(creds.Token) // Bind already validated the input.
 	spki, err := x509.MarshalPKIXPublicKey(pub)
 	if err != nil {
-		return nil, centerstore.ErrInvalid
+		return nil, enrollmentprotocol.ErrInvalid
 	}
 	token, key := sha256.Sum256(secret), sha256.Sum256(spki)
 	stored, err := i.Enrollment.Store.PublishExecutorCertificate(ctx, creds.ID, token, key, nil)
@@ -51,12 +51,12 @@ func (i Issuer) Issue(ctx context.Context, creds Credentials, csr []byte) ([]byt
 		}
 		return stored, nil
 	}
-	if !errors.Is(err, centerstore.ErrNotFound) {
+	if !errors.Is(err, enrollmentprotocol.ErrNotFound) {
 		return nil, err
 	}
 	candidate, err := i.Signer.IssueExecutor(ctx, node, pub)
 	if err != nil {
-		return nil, centerstore.ErrUnavailable
+		return nil, enrollmentprotocol.ErrUnavailable
 	}
 	if err := i.verify(ctx, node, candidate); err != nil {
 		return nil, err
@@ -71,13 +71,13 @@ func (i Issuer) Issue(ctx context.Context, creds Credentials, csr []byte) ([]byt
 	return stored, nil
 }
 
-func (i Issuer) verify(ctx context.Context, node centerstore.Executor, der []byte) error {
+func (i Issuer) verify(ctx context.Context, node enrollmentprotocol.Executor, der []byte) error {
 	if len(der) == 0 || len(der) > 8192 {
-		return centerstore.ErrInvalid
+		return enrollmentprotocol.ErrInvalid
 	}
 	c, err := x509.ParseCertificate(der)
 	if err != nil {
-		return centerstore.ErrInvalid
+		return enrollmentprotocol.ErrInvalid
 	}
 	chains, err := c.Verify(x509.VerifyOptions{Roots: i.Roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
 	if err != nil {

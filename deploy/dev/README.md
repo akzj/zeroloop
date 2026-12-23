@@ -1,8 +1,20 @@
 # ZeroLoop 本地开发环境
 
+## 宿主机端到端测试
+
+在仓库根目录执行以下命令。需要 Go、Python 3.11+、支持 Ed25519 的 OpenSSL 和 Dex v2.46。
+
+```sh
+python3 deploy/dev/network_e2e.py --dex /path/to/dex
+```
+
+脚本编译当前工作树，启动独立服务和确定性模型，在多个回环地址之间使用真实 mTLS。测试覆盖角色授权、节点注册、任务执行、Viewer、审批、存储重启、撤销和双 Worker 交接。脚本退出时清理进程及临时目录。使用 `--keep-state /path/to/new-directory` 可以保留日志。宿主机部署的配置字段见 [Center 架构](../../docs/CENTER-ARCHITECTURE.md#内部服务跨主机部署)。
+
+## 旧版 Compose 开发入口
+
 使用 Docker Compose 在本机启动 Center、独立签发服务、Worker、Executor、Store、Notify、Key Service、Viewer、Dex 和 Vault。浏览器端口绑定在回环地址。Executor 位于独立 Docker 网络，只通过 Center 接入。
 
-## 启动
+### 启动
 
 需要 Go（版本见 [go.mod](../../go.mod)）、Python 3.11+、Docker Compose、支持 Ed25519 的 OpenSSL 和 `htpasswd`。默认读取 `~/.codex/config.toml` 中选定的自定义 Responses provider。先在当前终端设置该 provider 的 `env_key` 对应的环境变量。
 
@@ -18,7 +30,7 @@ python3 deploy/dev/dev.py up
 
 运行 `python3 deploy/dev/e2e.py` 可以使用本地测试模型完成隔离网络端到端验证。详细设计见 [Executor 边缘接入与加密](../../docs/EXECUTOR-EDGE-SECURITY.md)。
 
-## 操作
+### 操作
 
 ```sh
 python3 deploy/dev/dev.py status

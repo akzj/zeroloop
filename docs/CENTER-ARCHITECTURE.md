@@ -47,7 +47,7 @@ Agent 是 `(workspace_id, agent_id)` 标识的逻辑实体。一个 Worker 承�
 
 ### 可选私网服务适配器
 
-Store 和 Notify 默认只开 Unix socket。显式提供 `-network-config` 才另外开 TLS 1.3 监听，配置字段为 `address`（明确的环回或私有 IP 和端口）、`certificate`、`key`、`client_ca`、`peers`（证书 URI SAN → 唯一 Center ID）。两种服务分别配置准入和私有信任根；不信代理身份头。Store 的默认网络权限仅覆盖调度，带 `Session` 的操作绑定 TLS 对端对应的 Center ID。其他业务操作由下文的服务角色启用。已登记 Center 仍可为本机持有的 Executor 连接发起 `Attach`，所以该边界不替代 Executor 证书验证或 Worker 签名。Notify 的本机和网络入口共用消息总线，网络入口只收发提示，不授予调度或密钥权限。
+Store 和 Notify 默认只开 Unix socket。显式提供 `-network-config` 才另外开 TLS 1.3 监听，配置字段为 `address`（明确的环回或私有 IP 和端口）、`certificate`、`key`、`client_ca`、`peers`（证书 URI SAN → 唯一 Center ID）。两种服务分别配置准入和私有信任根；不信代理身份头。Store 的 `dispatch` 角色仅开放调度，带 `Session` 的操作绑定 TLS 对端对应的 Center ID。其他业务操作由下文的服务角色启用。已登记 Center 仍可为本机持有的 Executor 连接发起 `Attach`，所以该边界不替代 Executor 证书验证或 Worker 签名。Notify 的本机和网络入口共用消息总线，网络入口只收发提示，不授予调度或密钥权限。
 
 ## 登录、注册与授权
 
@@ -80,13 +80,13 @@ Store 和 Notify 默认只开 Unix socket。显式提供 `-network-config` 才�
 | Enrollment | `center` | 读取节点绑定、路由快照和 HPKE 公开绑定，以及转发节点的签名请求 | 节点注册、撤销、签发和公开绑定材料 |
 | Enrollment | `key-service` | 仅读取单节点绑定 | 同上 |
 | Store | `center` | 调度、路由投影、策略、聊天、任务密文和 OIDC 短时状态 | 调度、工作区和任务 JSON，短时登录会话驻留内存 |
-| Store | `key-service` | `/v1/job`、`/v1/get-sealed` | 同上 |
-| Key Service | `worker:<worker-id>` | 对该 Worker 登记的任务进行登记及输出访问，继续校验节点和任务归属 | 任务数据授权、审批和本地解密密钥 |
+| Store | `key-service` | 只读 `/v1/job`、`/v1/get-sealed`、`/v1/workspace-access` | 同上 |
+| Key Service | `worker:<worker-id>` | 按当前 Workspace 归属读取已提交任务的快照与输出 | 审批、发放结果和本地解密密钥 |
 | Key Service | `viewer` | 代表已登录的工作区用户查看任务输入输出及处理审批 | 同上 |
 | Key Service | `authority` | Enrollment 验证节点签名后的审批申请和领取 | 同上 |
 | Notify | 已配置的 Center | 发送及接收易失调度提示 | 内存中的通知队列 |
 
-Store 的网络配置中没有角色映射的已登记对端仍使用调度接口。角色 `center` 额外开放产品流程所需的接口，邀请签发等 Enrollment 管理接口留在其自身的 OIDC 入口。同一进程的 Unix socket 是本机运维或受信进程接口，权限由目录、账号和本机凭据管理。
+Store 网络对端必须显式配置 `dispatch`、`center` 或 `key-service` 角色。角色 `center` 额外开放产品流程所需的接口，邀请签发等 Enrollment 管理接口留在其自身的 OIDC 入口。同一进程的 Unix socket 是本机运维或受信进程接口，权限由目录、账号和本机凭据管理。
 
 服务器使用现有 `-network-config` 文件（Store、Notify），或配置中的 `NetworkConfig` 文件路径（Enrollment、Key Service）。文件字段为 `address`、`certificate`、`key`、`client_ca`、`peers` 和可选的 `roles`。`peers` 和 `roles` 的键是客户端证书 URI SAN。`peers` 的值是唯一服务 ID，Center 连接 Store 时须与 `center_id` 一致。`roles` 的值使用上表角色。
 
@@ -107,4 +107,15 @@ Store 的网络配置中没有角色映射的已登记对端仍使用调度接�
 python3 deploy/dev/network_e2e.py --dex /path/to/dex
 ```
 
-测试需要 Go、Python 3、OpenSSL 和支持本地密码登录的 Dex v2.46，使用临时目录、独立进程及多个回环地址上的真实 mTLS。测试使用确定性模型和新生成的节点、服务证书，覆盖越权接口拒绝、节点注册、任务派发、Viewer 解密、审批领取、Notify 中断、Store 重启和节点撤销。测试不连接真实模型或 Vault。可用 `--keep-state` 保存测试日志和状态。验收实际网络路由、防火墙及跨机器时钟需在目标主机环境运行。
+测试需要 Go、Python 3、OpenSSL 和支持本地密码登录的 Dex v2.46，使用临时目录、独立进程及多个回环地址上的真实 mTLS。测试使用确定性模型和新生成的节点、服务证书，覆盖越权接口拒绝、节点注册、任务派发、Viewer 解密、审批领取、Notify 中断、Store 重启、节点撤销和双 Worker 交接。测试不连接真实模型或 Vault。可用 `--keep-state` 保存测试日志和状态。验收实际网络路由、防火墙及跨机器时钟需在目标主机环境运行。
+
+### Workspace 和任务归属
+
+Store 是 Workspace 所有者与当前 Worker 绑定的唯一来源。Key Service 通过受限的 `workspace-access` 查询授权。边缘任务由 Store 一次提交已授权的任务元数据、签名信封和输入密文。Key Service 读取已提交任务，并单独保有审批状态。Worker 使用稳定的 Job ID 查询提交结果。Viewer 是用户身份代理，Key Service 信任其服务身份传递的 OIDC `issuer + subject`，并独立用 Store 的 Workspace 归属授权。Viewer 持有的服务凭据应只交给 Viewer。
+
+Worker 交接由运维发起。先撤销并停止旧 Worker，确认 Center 已同步撤销。将旧 Worker 对应 Workspace 的 Agent 文件、就绪索引、收件游标和待提交输入恢复到替换 Worker 的状态目录，再发起 `POST /v1/admin/workspace-handoff`。提交 `workspace_id`、`previous_worker`、`worker` 和从恢复后收件游标读取的 `through_seq`。旧 Worker 必须已撤销，新 Worker 必须已登记且启用。Store 原子检查旧路由和已确认序号。替换节点启动后，未确认的消息会从 Store 重发，Worker 按 Workspace 和 Agent 序号去重。交接只改变路由，checkpoint 的复制由运维负责。
+
+针对当前文件实现，Worker 状态目录的 `runtime/inbox/<workspace_id>.json` 保存 Workspace 收件游标。Agent 文件位于 `runtime/workspaces/<workspace_id 的 SHA-256 十六进制>/`，对应的 `runtime/ready/` 文件使用同一 Workspace 前缀。待提交输入保存在 `pending-jobs/`，条目包含 Workspace。测试中的替换 Worker 使用专用目录并复制单 Workspace 的完整状态。
+
+
+交接请求使用 Center 管理员 OIDC 会话，并通过同源请求提交 JSON。成功返回 HTTP 204。旧路由、节点状态或收件序号前置条件未满足时返回 HTTP 409。提交前保留旧状态副本，修正交接条件后可以重试。旧 Worker 已持久化但 Store 尚未确认的消息会由替换 Worker 核对后确认。

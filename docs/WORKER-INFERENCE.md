@@ -108,11 +108,11 @@ go build -o zeroloop-viewer ./cmd/zeroloop-viewer
 
 ## 开发环境 Key Service
 
-Worker 和 Executor 在本地用独立的对象密钥加密任务数据，并通过 HPKE 封装 DEK。Key Service 授权读取新信封和存量 Vault Transit 信封。登记任务的 Worker 可以解密快照和最终输出，工作区所有者也可以经 Viewer 查看输入和最终输出。Executor 的例外审批适用于最终输出。
+Worker 和 Executor 在本地用独立的对象密钥加密任务数据，并通过 HPKE 封装 DEK。Key Service 授权读取新信封和存量 Vault Transit 信封。当前持有 Workspace 的 Worker 可以解密该 Workspace 的快照和最终输出，工作区所有者也可以经 Viewer 查看输入和最终输出。Executor 的例外审批适用于最终输出。
 
 在 Vault 启用 Transit，创建 `derived=true`、`exportable=false` 的 AEAD key。给 Key Service 发放只允许调用对应 `transit/encrypt/<key>` 和 `transit/decrypt/<key>` 的 Vault token，通过 `ZEROLOOP_VAULT_TOKEN` 注入。开发 Vault 可用宿主机文件后端和回环监听。独立 Vault 部署使用 HTTPS，定期轮换服务 token，并保管 Vault 的解封凭据。
 
-Key Service 使用独立目录中的 JSON 文件保存任务绑定、审批和发放结果。Workspace 归属由运维维护在 Key Service 配置内。每个启用的 Workspace 需登记 OIDC 所有者和 Worker，任务由该 Worker 登记。Worker、Viewer 和独立签发服务各自配置最小权限的服务 token。签发服务的凭据仅用于转发已经独立验证的审批申请和领取。
+Key Service 使用独立目录中的 JSON 文件保存审批和发放结果。边缘任务和 Workspace 归属以 Store 提供的记录为准。Worker、Viewer 和独立签发服务各自配置最小权限的服务 token。签发服务的凭据仅用于转发已经独立验证的审批申请和领取。
 
 ```json
 {
@@ -123,12 +123,6 @@ Key Service 使用独立目录中的 JSON 文件保存任务绑定、审批和�
   "VaultKey": "zeroloop-final-output",
   "EdgeKeyDir": "/private/key-service/hpke",
   "EnrollmentSocket": "/private/enrollment/service.sock",
-  "Workspaces": {
-    "dev-workspace": {
-      "Owner": { "Issuer": "https://idp.example/dex", "ID": "<OIDC subject>" },
-      "Worker": "dev-worker"
-    }
-  },
   "Callers": [
     { "Role": "worker", "Node": "dev-worker", "TokenEnv": "KEY_SERVICE_WORKER" },
     { "Role": "authority", "TokenEnv": "KEY_SERVICE_AUTHORITY" },

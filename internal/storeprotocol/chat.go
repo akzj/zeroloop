@@ -42,6 +42,12 @@ type ChatMessage struct {
 	PeerDepth    int                   `json:"peer_depth,omitempty"`
 }
 
+type ChatPage struct {
+	Messages        []ChatMessage `json:"messages"`
+	Next            int           `json:"next"`
+	ReceivedThrough uint64        `json:"received_through"`
+}
+
 type Chat interface {
 	CreateWorkspace(context.Context, centerpolicy.Subject, string) (Workspace, error)
 	ListWorkspaces(context.Context, centerpolicy.Subject) ([]Workspace, error)
@@ -49,6 +55,7 @@ type Chat interface {
 	ListAgents(context.Context, centerpolicy.Subject, string) ([]Agent, error)
 	AppendMessage(context.Context, centerpolicy.Subject, ChatMessage) (ChatMessage, error)
 	ListMessages(context.Context, centerpolicy.Subject, string, string, int) ([]ChatMessage, error)
+	MessagePage(context.Context, ChatMessageListRequest) (ChatPage, error)
 }
 
 type ChatOrigin struct {

@@ -77,6 +77,7 @@ func Handler(s Store) http.Handler {
 		bind(m, "set-agent-executor-access", access.SetAgentExecutorAccess)
 	}
 	if chat, ok := s.(storeprotocol.Chat); ok {
+		bindLarge(m, "message-page", chat.MessagePage)
 		// Product chat: Unix / trusted Center only; never on NetworkHandler.
 		bind(m, "create-workspace", func(ctx context.Context, q storeprotocol.ChatWorkspaceCreateRequest) (storeprotocol.Workspace, error) {
 			return chat.CreateWorkspace(ctx, q.Owner, q.ID)

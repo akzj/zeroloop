@@ -66,4 +66,17 @@ func TestChatOwnershipAndTranscript(t *testing.T) {
 	if err != nil || len(again) != 2 {
 		t.Fatalf("reopen: %+v %v", again, err)
 	}
+	q := storeprotocol.ChatMessageListRequest{Owner: owner, WorkspaceID: "ws1", AgentID: "agent", Limit: 1}
+	page, err := reopened.MessagePage(ctx, q)
+	if err != nil || page.Next != 2 || len(page.Messages) != 1 || page.Messages[0].ID != asst.ID {
+		t.Fatalf("latest page: %+v %v", page, err)
+	}
+	q.After = new(int)
+	for i, want := range []string{userMsg.ID, asst.ID} {
+		page, err = reopened.MessagePage(ctx, q)
+		if err != nil || page.Next != i+1 || len(page.Messages) != 1 || page.Messages[0].ID != want {
+			t.Fatalf("page %d: %+v %v", i, page, err)
+		}
+		*q.After = page.Next
+	}
 }

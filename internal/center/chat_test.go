@@ -333,6 +333,11 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	if json.Unmarshal(raw, &queued) != nil || queued.ID != "event-1" || queued.Delivery != "pending" || queued.WorkspaceSeq != 1 || queued.AgentSeq != 1 {
 		t.Fatalf("receipt: %s", raw)
 	}
+	var page storeprotocol.ChatPage
+	raw = doJSON(ownerClient, http.MethodGet, chatURL+"?after=latest", "", http.StatusOK)
+	if json.Unmarshal(raw, &page) != nil || page.Next != 1 || len(page.Messages) != 1 || page.Messages[0].ID != queued.ID {
+		t.Fatalf("initial page: %s", raw)
+	}
 	close(startWorker)
 	select {
 	case msg := <-inbox:
@@ -364,6 +369,17 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		t.Fatalf("transcript: %s", raw)
 	}
 	doJSON(otherClient, http.MethodGet, cfg.WebOrigin+"/v1/workspaces/ws1/agents/agent/messages", "", http.StatusNotFound)
+	doJSON(otherClient, http.MethodGet, chatURL+"?after=1", "", http.StatusNotFound)
+	doJSON(ownerClient, http.MethodGet, chatURL+"?after=-1", "", http.StatusBadRequest)
+	doJSON(ownerClient, http.MethodGet, chatURL+"?after=1&after=2", "", http.StatusBadRequest)
+	raw = doJSON(ownerClient, http.MethodGet, chatURL+"?after=1", "", http.StatusOK)
+	if json.Unmarshal(raw, &page) != nil || page.Next != 2 || len(page.Messages) != 1 || page.Messages[0].ID != msgs[1].ID {
+		t.Fatalf("incremental reply: %s", raw)
+	}
+	raw = doJSON(ownerClient, http.MethodGet, chatURL+"?after=2", "", http.StatusOK)
+	if json.Unmarshal(raw, &page) != nil || page.Next != 2 || page.Messages == nil || len(page.Messages) != 0 {
+		t.Fatalf("unchanged transcript: %s", raw)
+	}
 
 	historyURL := cfg.WebOrigin + "/v1/workspaces/ws1/agents/agent/tool-calls"
 	doJSON(otherClient, http.MethodGet, historyURL, "", http.StatusNotFound)

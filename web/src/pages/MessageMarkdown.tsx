@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import Markdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import styles from './MessageMarkdown.module.css'
@@ -9,7 +10,7 @@ const components: Components = {
   ),
 }
 
-export function MessageMarkdown({ children, preserveLineBreaks = false }: {
+export const MessageMarkdown = memo(function MessageMarkdown({ children, preserveLineBreaks = false }: {
   children: string
   preserveLineBreaks?: boolean
 }) {
@@ -20,4 +21,4 @@ export function MessageMarkdown({ children, preserveLineBreaks = false }: {
       </Markdown>
     </div>
   )
-}
+})

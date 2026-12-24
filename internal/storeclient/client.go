@@ -255,6 +255,10 @@ func (c *Client) AppendMessage(ctx context.Context, owner centerpolicy.Subject, 
 	return call[storeprotocol.ChatMessage](ctx, c, "append-message", storeprotocol.ChatAppendRequest{Owner: owner, Message: msg})
 }
 
+func (c *Client) MessagePage(ctx context.Context, q storeprotocol.ChatMessageListRequest) (storeprotocol.ChatPage, error) {
+	return call[storeprotocol.ChatPage](ctx, c, "message-page", q)
+}
+
 func (c *Client) ListMessages(ctx context.Context, owner centerpolicy.Subject, workspaceID, agentID string, limit int) ([]storeprotocol.ChatMessage, error) {
 	return call[[]storeprotocol.ChatMessage](ctx, c, "list-messages", storeprotocol.ChatMessageListRequest{Owner: owner, WorkspaceID: workspaceID, AgentID: agentID, Limit: limit})
 }

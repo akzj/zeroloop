@@ -102,6 +102,7 @@ type ChatMessageListRequest struct {
 	Owner                centerpolicy.Subject
 	WorkspaceID, AgentID string
 	Limit                int
+	After                *int `json:",omitempty"`
 }
 
 type WorkerRegisterRequest struct {

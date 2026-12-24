@@ -262,31 +262,46 @@ func (j *JSON) AppendMessage(ctx context.Context, owner centerpolicy.Subject, ms
 	return msg, j.saveWorkspace(ws)
 }
 func (j *JSON) ListMessages(ctx context.Context, owner centerpolicy.Subject, workspaceID, agentID string, limit int) ([]storeprotocol.ChatMessage, error) {
-	if !validSubject(owner) || limit < 1 || limit > 10000 {
-		return nil, storeprotocol.ErrInvalid
+	page, err := j.MessagePage(ctx, storeprotocol.ChatMessageListRequest{Owner: owner, WorkspaceID: workspaceID, AgentID: agentID, Limit: limit})
+	return page.Messages, err
+}
+
+func (j *JSON) MessagePage(ctx context.Context, q storeprotocol.ChatMessageListRequest) (storeprotocol.ChatPage, error) {
+	var page storeprotocol.ChatPage
+	if !validSubject(q.Owner) || q.Limit < 1 || q.Limit > 10000 {
+		return page, storeprotocol.ErrInvalid
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if err := j.check(ctx); err != nil {
-		return nil, err
+		return page, err
 	}
-	ws, err := j.readWorkspace(workspaceID)
+	ws, err := j.readWorkspace(q.WorkspaceID)
 	if err != nil {
-		return nil, err
+		return page, err
 	}
-	if ws.Owner != owner {
-		return nil, storeprotocol.ErrNotFound
+	if ws.Owner != q.Owner {
+		return page, storeprotocol.ErrNotFound
 	}
-	a, err := ws.agent(agentID)
+	a, err := ws.agent(q.AgentID)
 	if err != nil {
-		return nil, err
+		return page, err
 	}
-	messages := a.Messages[max(0, len(a.Messages)-limit):]
-	out := make([]storeprotocol.ChatMessage, 0, len(messages))
-	for _, message := range messages {
-		out = append(out, ws.messageStatus(message))
+	// The transcript is append-only. Inbox sequences exclude assistant replies.
+	start := max(0, len(a.Messages)-q.Limit)
+	if q.After != nil {
+		start = *q.After
+		if start < 0 || start > len(a.Messages) {
+			return page, storeprotocol.ErrConflict
+		}
 	}
-	return out, nil
+	page.Next = start + min(q.Limit, len(a.Messages)-start)
+	page.ReceivedThrough = ws.ReceivedThrough
+	page.Messages = make([]storeprotocol.ChatMessage, 0, page.Next-start)
+	for _, message := range a.Messages[start:page.Next] {
+		page.Messages = append(page.Messages, ws.messageStatus(message))
+	}
+	return page, nil
 }
 func newMessageID() (string, error) {
 	var id [16]byte

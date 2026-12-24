@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { MessageMarkdown } from './MessageMarkdown'
-import { listMessages, postMessage, type ChatMessage } from '../api'
+import { listMessages, postMessage } from '../api'
+import { mergePage, type Transcript } from './transcript'
 import { useCatalog } from '../layout/catalog'
 import { AgentExecutorDialog } from '../layout/AgentExecutorDialog'
 import { AgentStateBadge } from '../layout/AgentStateBadge'
@@ -17,14 +18,13 @@ export function Chat() {
 
 function Conversation({ workspace, agent, name, state }: { workspace: string; agent: string; name: string; state?: AgentState }) {
   const [showExecutorAccess, setShowExecutorAccess] = useState(false)
-  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [{ messages }, setTranscript] = useState<Transcript>({ messages: [], confirmed: 0 })
   const [text, setText] = useState('')
   const [loadError, setLoadError] = useState<string | null>(null)
   const [sendError, setSendError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const sending = useRef<{ text: string; id: string } | null>(null)
-  const progress = useRef(0)
   const sendRequest = useRef<AbortController | null>(null)
   const transcript = useRef<HTMLDivElement>(null)
   const keepBottom = useRef(true)
@@ -32,14 +32,15 @@ function Conversation({ workspace, agent, name, state }: { workspace: string; ag
   useEffect(() => {
     const controller = new AbortController()
     let pending = false
+    let after: number | 'latest' = 'latest'
     async function refresh() {
       if (pending) return
       pending = true
-      const version = progress.current
       try {
-        const messages = await listMessages(workspace, agent, controller.signal)
+        const page = await listMessages(workspace, agent, after, controller.signal)
         if (!controller.signal.aborted) {
-          if (version === progress.current) setMessages(messages)
+          after = page.next
+          setTranscript(current => mergePage(current, page))
           setLoadError(null)
         }
       } catch (err: unknown) {
@@ -61,7 +62,7 @@ function Conversation({ workspace, agent, name, state }: { workspace: string; ag
   useLayoutEffect(() => {
     const area = transcript.current
     if (area && keepBottom.current) area.scrollTop = area.scrollHeight
-  }, [messages])
+  }, [messages.length])
 
   async function onSend(e: FormEvent) {
     e.preventDefault()
@@ -77,10 +78,9 @@ function Conversation({ workspace, agent, name, state }: { workspace: string; ag
       }
       const next = await postMessage(workspace, agent, sending.current.id, body, controller.signal)
       if (controller.signal.aborted) return
-      progress.current += 1
       sending.current = null
-      keepBottom.current = true
-      setMessages(current => current.some(msg => msg.id === next.id) ? current : [...current, next])
+      setTranscript(current => current.messages.some(msg => msg.id === next.id)
+        ? current : { ...current, messages: [...current.messages, next] })
       setText('')
     } catch (err: unknown) {
       if (!controller.signal.aborted) setSendError(err instanceof Error ? err.message : 'Could not send message.')
@@ -108,7 +108,7 @@ function Conversation({ workspace, agent, name, state }: { workspace: string; ag
         className={styles.transcript}
         onScroll={e => {
           const el = e.currentTarget
-          keepBottom.current = el.scrollHeight - el.clientHeight - el.scrollTop < 80
+          keepBottom.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 2
         }}
       >
         {loadError && <p className={styles.chatError} role="alert">{loadError}</p>}

@@ -13,6 +13,11 @@ Vite + React + TypeScript SPA hosted same-origin by `zeroloop-center`.
 
 Center serves the embedded UI by default. Override with `-web-dir path/to/dist` during local iteration.
 
+Chat polls the selected Agent every two seconds. `GET /v1/workspaces/{ws}/agents/{agent}/messages?after=latest`
+returns the last 1000 messages at most. Subsequent requests use `after=<next>` for the next
+page in transcript order. `received_through` acknowledges pending workspace sequences even
+on empty pages. Omitting the query still returns the original message array.
+
 ## LAN development with hot reload
 
 Run the Vite server on the same hostname or LAN IP as Center so the HTTPS

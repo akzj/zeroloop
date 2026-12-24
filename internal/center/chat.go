@@ -5,7 +5,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/akzj/zeroloop/internal/centeroidc"
@@ -153,13 +155,36 @@ func chatListAgents(web *centeroidc.Web, st *storeclient.Client) http.HandlerFun
 
 func chatListMessages(web *centeroidc.Web, st *storeclient.Client) http.HandlerFunc {
 	return func(out http.ResponseWriter, r *http.Request) {
-		sub, ok := chatRequireUser(web, out, r)
+		sub, ok := chatSessionUser(web, out, r)
 		if !ok {
 			return
 		}
 		wsID, aid := r.PathValue("ws"), r.PathValue("agent")
 		if !chatID.MatchString(wsID) || !chatID.MatchString(aid) {
 			http.Error(out, "invalid path", http.StatusBadRequest)
+			return
+		}
+		if r.URL.RawQuery != "" || r.URL.ForceQuery {
+			params, err := url.ParseQuery(r.URL.RawQuery)
+			if err != nil || len(params) != 1 || len(params["after"]) != 1 {
+				http.Error(out, "expected one after cursor", http.StatusBadRequest)
+				return
+			}
+			q := storeprotocol.ChatMessageListRequest{Owner: sub, WorkspaceID: wsID, AgentID: aid, Limit: 1000}
+			if cursor := params.Get("after"); cursor != "latest" {
+				n, err := strconv.Atoi(cursor)
+				if err != nil || n < 0 || strconv.Itoa(n) != cursor {
+					http.Error(out, "invalid message cursor", http.StatusBadRequest)
+					return
+				}
+				q.After = &n
+			}
+			page, err := st.MessagePage(r.Context(), q)
+			if err != nil {
+				chatWriteStoreErr(out, err)
+				return
+			}
+			chatWriteJSON(out, page)
 			return
 		}
 		list, err := st.ListMessages(r.Context(), sub, wsID, aid, 1000)

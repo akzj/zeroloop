@@ -26,6 +26,7 @@ export type ChatMessage = {
   author?: Session
   from_agent?: string
   delivery?: 'pending' | 'delivered'
+  workspace_seq?: number
 }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -126,9 +127,11 @@ export function setAgentExecutorAccess(
   })
 }
 
-export function listMessages(workspaceId: string, agentId: string, signal?: AbortSignal): Promise<ChatMessage[]> {
+export type ChatPage = { messages: ChatMessage[]; next: number; received_through: number }
+
+export function listMessages(workspaceId: string, agentId: string, after: number | 'latest', signal?: AbortSignal): Promise<ChatPage> {
   return api(
-    `/v1/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}/messages`,
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}/messages?after=${after}`,
     { signal },
   )
 }

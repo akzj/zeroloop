@@ -157,6 +157,10 @@ func (c *Client) PendingFor(ctx context.Context, s storeprotocol.Session, limit 
 func (c *Client) Claim(ctx context.Context, s storeprotocol.Session, job, id string) (storeprotocol.Job, error) {
 	return call[storeprotocol.Job](ctx, c, "claim", storeprotocol.DispatchRequest{Session: s, JobID: job, DispatchID: id})
 }
+func (c *Client) PrepareDispatch(ctx context.Context, q storeprotocol.DispatchRequest) (storeprotocol.PreparedDispatch, error) {
+	return call[storeprotocol.PreparedDispatch](ctx, c, "prepare-dispatch", q)
+}
+
 func (c *Client) CheckOffer(ctx context.Context, s storeprotocol.Session, job, id string) error {
 	_, err := call[struct{}](ctx, c, "check-offer", storeprotocol.DispatchRequest{Session: s, JobID: job, DispatchID: id})
 	return err

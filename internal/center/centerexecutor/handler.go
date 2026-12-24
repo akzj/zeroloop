@@ -47,12 +47,13 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "node not admitted", http.StatusForbidden)
 		return
 	}
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{centerprotocol.ExecutorRecoverySubprotocol, centerprotocol.ExecutorSubprotocol}})
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{centerprotocol.ExecutorPushSubprotocol, centerprotocol.ExecutorRecoverySubprotocol, centerprotocol.ExecutorSubprotocol}})
 	if err != nil {
 		return
 	}
 	defer ws.CloseNow()
-	if ws.Subprotocol() != centerprotocol.ExecutorSubprotocol && ws.Subprotocol() != centerprotocol.ExecutorRecoverySubprotocol {
+	push := ws.Subprotocol() == centerprotocol.ExecutorPushSubprotocol
+	if !push && ws.Subprotocol() != centerprotocol.ExecutorSubprotocol && ws.Subprotocol() != centerprotocol.ExecutorRecoverySubprotocol {
 		return
 	}
 	ws.SetReadLimit(2048)
@@ -83,7 +84,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer done()
 		return ws.Write(writeCtx, websocket.MessageText, body)
 	}
-	if ws.Subprotocol() == centerprotocol.ExecutorRecoverySubprotocol {
+	if push || ws.Subprotocol() == centerprotocol.ExecutorRecoverySubprotocol {
 		if err := recoverResults(ctx, ws, c, check, write); err != nil {
 			return
 		}
@@ -94,18 +95,30 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.WatchHints != nil {
 		hints = h.WatchHints(ctx)
 	}
-	go func() { done <- c.Drive(ctx, h.ReconcileInterval, hints) }()
+	next := func() error {
+		return c.WriteNext(ctx, func(offer centerschedule.Offer) error {
+			return write(centerprotocol.ExecutorFrame{Type: "offer", JobID: offer.JobID, DispatchID: offer.DispatchID, ContentRef: offer.ContentRef})
+		})
+	}
+	var pushed centerprotocol.ExecutorFrame
+	if push {
+		next = func() error {
+			return c.PushNext(ctx, h.ReconcileInterval, hints, func(frame centerprotocol.ExecutorFrame) error {
+				pushed = centerprotocol.ExecutorFrame{Type: "cancel", JobID: frame.JobID, DispatchID: frame.DispatchID}
+				return write(frame)
+			})
+		}
+	} else {
+		go func() { done <- c.Drive(ctx, h.ReconcileInterval, hints) }()
+	}
 	go func() {
 		for ctx.Err() == nil {
-			if err := c.WriteNext(ctx, func(offer centerschedule.Offer) error {
-				return write(centerprotocol.ExecutorFrame{Type: "offer", JobID: offer.JobID, DispatchID: offer.DispatchID, ContentRef: offer.ContentRef})
-			}); err != nil {
+			if err := next(); err != nil {
 				done <- err
 				return
 			}
-			select {
-			case <-resultWritten:
-			case <-ctx.Done():
+			if err := waitForResult(ctx, c, resultWritten, pushed, write); err != nil {
+				done <- err
 				return
 			}
 		}
@@ -130,10 +143,28 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			var stored storeprotocol.Job
 			var revision uint64
 			switch frame.Type {
+			case "received":
+				if !push {
+					done <- errors.New("unexpected pushed task acknowledgment")
+					return
+				}
+				if _, err := c.Acknowledge(ctx, frame.JobID, frame.DispatchID); err != nil {
+					done <- err
+					return
+				}
+				continue
 			case "accept":
-				stored, err = c.Acknowledge(ctx, frame.JobID, frame.DispatchID)
+				if push {
+					err = errors.New("unexpected accept on pushed dispatch")
+				} else {
+					stored, err = c.Acknowledge(ctx, frame.JobID, frame.DispatchID)
+				}
 			case "launch":
-				revision, err = c.AuthorizeLaunch(ctx, frame.JobID, frame.DispatchID)
+				if push {
+					err = errors.New("unexpected launch on pushed dispatch")
+				} else {
+					revision, err = c.AuthorizeLaunch(ctx, frame.JobID, frame.DispatchID)
+				}
 			case "result":
 				stored, err = c.Finish(ctx, frame.JobID, frame.DispatchID, storeprotocol.Result{ExitCode: *frame.Result.ExitCode, LogsRef: frame.Result.LogsRef})
 			default:
@@ -174,6 +205,36 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// Only the active pushed job needs cancellation checks. The result reader
+// can still acknowledge completion while the writer is waiting here.
+func waitForResult(ctx context.Context, c *centerschedule.Connection, result <-chan struct{}, cancel centerprotocol.ExecutorFrame, write func(centerprotocol.ExecutorFrame) error) error {
+	var next <-chan time.Time
+	if cancel.JobID != "" {
+		tick := time.NewTicker(350 * time.Millisecond)
+		defer tick.Stop()
+		next = tick.C
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-result:
+			return nil
+		case <-next:
+			stop, err := c.CancelRequested(ctx, cancel.JobID, cancel.DispatchID)
+			if err != nil {
+				return err
+			}
+			if stop {
+				if err := write(cancel); err != nil {
+					return err
+				}
+				next = nil
+			}
+		}
+	}
+}
+
 func decodeReply(kind websocket.MessageType, data []byte) (centerprotocol.ExecutorReply, error) {
 	var f centerprotocol.ExecutorReply
 	bad := errors.New("unsupported executor reply")
@@ -185,7 +246,7 @@ func decodeReply(kind websocket.MessageType, data []byte) (centerprotocol.Execut
 	if err := d.Decode(&f); err != nil || d.Decode(new(any)) != io.EOF || f.JobID == "" || f.DispatchID == "" {
 		return f, bad
 	}
-	if (f.Type == "accept" || f.Type == "launch") && f.Result == nil {
+	if (f.Type == "accept" || f.Type == "launch" || f.Type == "received") && f.Result == nil {
 		return f, nil
 	}
 	if f.Type == "result" && f.Result != nil && f.Result.ExitCode != nil {

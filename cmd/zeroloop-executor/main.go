@@ -163,6 +163,7 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 	}
 	outbox := resultOutbox{client: httpClient, origin: origin, dir: opts.outbox}
 	client := &centerexecutor.Client{
+		Push:        true,
 		HTTP:        httpClient,
 		BaseURL:     origin,
 		Replay:      replay,
@@ -240,6 +241,19 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 	if err := edgeauth.SignedCall(ctx, httpClient, origin, edgeauth.BindPath, edgeauth.Bind, cert, private.PublicKey().Bytes(), &struct{}{}); err != nil {
 		return err
 	}
+	_, _ = directory.Key(ctx, edgeauth.OutputSubject, edgeauth.Output)
+	go func() {
+		ticker := time.NewTicker(30 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_ = directory.Refresh(ctx, edgeauth.OutputSubject, edgeauth.Output, time.Minute)
+			}
+		}
+	}()
 	for ctx.Err() == nil {
 		if err := client.Run(ctx); err != nil && ctx.Err() == nil {
 			fmt.Fprintln(log, "Executor connection:", err)
@@ -335,21 +349,16 @@ func loadSignedOffer(ctx context.Context, client *http.Client, httpsOrigin strin
 	if client == nil || httpsOrigin == "" || offer.JobID == "" {
 		return centertask.Payload{}, nil, centertask.ErrInvalid
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, httpsOrigin+"/v1/jobs/"+offer.JobID+"/signed", nil)
-	if err != nil {
-		return centertask.Payload{}, nil, err
+	var raw []byte
+	if offer.Pushed != nil {
+		raw = offer.Pushed.Signed
 	}
-	res, err := client.Do(req)
-	if err != nil {
-		return centertask.Payload{}, nil, err
-	}
-	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
-	if err != nil {
-		return centertask.Payload{}, nil, err
-	}
-	if res.StatusCode != http.StatusOK {
-		return centertask.Payload{}, nil, fmt.Errorf("signed envelope %d", res.StatusCode)
+	if len(raw) == 0 {
+		var err error
+		raw, err = fetchJobContent(ctx, client, httpsOrigin+"/v1/jobs/"+offer.JobID+"/signed", 64<<10)
+		if err != nil {
+			return centertask.Payload{}, nil, err
+		}
 	}
 	env, err := centertask.UnmarshalEnvelope(raw)
 	if err != nil {
@@ -363,21 +372,16 @@ func loadSignedOffer(ctx context.Context, client *http.Client, httpsOrigin strin
 }
 
 func openSealedTask(ctx context.Context, client *http.Client, httpsOrigin string, offer centerexecutor.Offer, p centertask.Payload, keys map[string]*ecdh.PrivateKey) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, httpsOrigin+"/v1/jobs/"+offer.JobID+"/sealed", nil)
-	if err != nil {
-		return "", err
+	var raw []byte
+	if offer.Pushed != nil {
+		raw = offer.Pushed.Sealed
 	}
-	res, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	if err != nil {
-		return "", err
-	}
-	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("sealed content %d", res.StatusCode)
+	if len(raw) == 0 {
+		var err error
+		raw, err = fetchJobContent(ctx, client, httpsOrigin+"/v1/jobs/"+offer.JobID+"/sealed", 1<<20)
+		if err != nil {
+			return "", err
+		}
 	}
 	env, err := storeprotocol.DecodeSealed(raw)
 	if err != nil {
@@ -391,4 +395,24 @@ func openSealedTask(ctx context.Context, client *http.Client, httpsOrigin string
 		return "", err
 	}
 	return string(plain), nil
+}
+
+func fetchJobContent(ctx context.Context, client *http.Client, endpoint string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("fetch task content: HTTP %d", res.StatusCode)
+	}
+	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	if err == nil && int64(len(raw)) > limit {
+		return nil, centertask.ErrInvalid
+	}
+	return raw, err
 }

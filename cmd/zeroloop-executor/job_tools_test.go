@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
+	"github.com/akzj/zeroloop/internal/executor/centerexecutor"
 )
 
 func TestRunShellWritesLargeHeredoc(t *testing.T) {
@@ -82,5 +83,32 @@ func TestRunShellCancellationReturnsWithoutWaitingForChild(t *testing.T) {
 		}
 	case <-deadline.C:
 		t.Fatal("job cancellation did not release the runner")
+	}
+}
+
+func TestPushedJobNeverStartsAfterDeadlineOrCancellation(t *testing.T) {
+	for _, scenario := range []struct {
+		name      string
+		startBy   time.Time
+		cancelled bool
+		code      int
+	}{
+		{name: "expired", startBy: time.Now().Add(-time.Second), code: 125},
+		{name: "cancelled", startBy: time.Now().Add(time.Minute), cancelled: true, code: 130},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			stop := make(chan struct{})
+			if scenario.cancelled {
+				close(stop)
+			}
+			offer := centerexecutor.Offer{Pushed: &centerexecutor.PushedOffer{StartBy: scenario.startBy, Cancelled: stop}}
+			result, err := trackJob(t.Context(), jobControl{offer: offer}, func(context.Context, *jobOutput) executionResult {
+				t.Error("started a task after cancellation or expiration")
+				return executionResult{}
+			})
+			if err != nil || result.code != scenario.code {
+				t.Fatalf("trackJob = %+v, %v", result, err)
+			}
+		})
 	}
 }

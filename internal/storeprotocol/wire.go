@@ -2,6 +2,7 @@ package storeprotocol
 
 import (
 	"crypto/ed25519"
+	"encoding/json"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
@@ -24,6 +25,12 @@ type DispatchRequest struct {
 	Session           Session
 	JobID, DispatchID string
 	Result            Result
+}
+
+type PreparedDispatch struct {
+	Job    Job
+	Signed json.RawMessage
+	Sealed json.RawMessage
 }
 
 type AgentOwnerLookupRequest struct {

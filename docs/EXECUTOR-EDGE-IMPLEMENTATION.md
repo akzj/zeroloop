@@ -4,7 +4,7 @@
 
 1. 独立签发服务管理节点邀请、TLS 证书、节点吊销和 HPKE 声明。Center 移除 Enrollment CA 私钥配置及内建节点邀请接口。Center 管理页转到独立签发服务，注册入口保持地址并改为 TCP 透传。
 2. Center 支持历史 Transit 信封和新 HPKE 信封。Worker 签署完整的新输入信封摘要。Executor 和 Worker 保留加密待发记录以应对重试，Worker 重用已登记过的信封，Executor 重用同一份最终输出密文。
-3. Executor WebSocket v2 在接收新任务前补报已执行的 Dispatch。保留会话隔离、确认和 Store 的幂等完成规则。已经确认的报告可安全重试。不可调和的冲突保留为 `.conflict`，供运维检查。
+3. Executor WebSocket v3 在推送前由 Store 原子检查权限、取消、当前节点状态与会话，一次领取任务、持久化启动截止时间并返回签名信封和密文。Executor 本地验签、校验密文、防重放并执行。Center 发送运行中取消通知，Executor 回报结果。v2 与 v3 在接收新任务前补报已执行的 Dispatch，并共用 Store 的幂等完成规则。已经确认的报告可安全重试。不可调和的冲突保留为 `.conflict`，供运维检查。
 4. Key Service 接受来自独立签发服务的审批中继身份，仅开放申请与领取。Viewer 和 Worker 保持单独的服务凭据。新密钥配置使用 Key Service 私有目录中的版本化 X25519 私钥。历史读取继续使用 Vault Transit。
 
 ## 部署和轮换
@@ -30,6 +30,8 @@ Store 是 Worker 和 Executor 运行身份的唯一权威来源，保存节点�
 2. 同机部署时，启动 Store 并配置 `-enrollment-socket /private/enrollment-store/store.sock`。将该专用 socket 目录仅开放给 Store 和 Enrollment，Enrollment 配置 `StoreSocket` 指向该路径。Center 和 Key Service 使用 Store 的运行时连接。跨主机部署时，Enrollment 配置 `StoreNetworkConfig`，Store 为对应 mTLS 身份配置 `enrollment` 角色。 [配置与角色表](CENTER-ARCHITECTURE.md#内部服务跨主机部署)
 3. 启动 Store、Notify、Enrollment、Key Service、Viewer 和 Center，验证邀请兑换、任务提交、历史读取、审批及吊销，再恢复任务派发。回滚时停止新版进程并用配套的旧版配置和备份状态恢复。
 4. 已登记且启用的节点可用 `zeroloop-enrollment -config FILE -issue-csr CSR.pem -role executor -node NODE_ID` 重签同一 TLS 公钥，Worker 使用 `-role worker`。签发前查询 Store，CSR 必须匹配已登记的 TLS 公钥，PEM 证书写入 stdout。
+
+分批升级派发协议时，先升级 Store，再升级 Center 和 Executor。Store 与 Executor 使用同步时钟，启动许可默认有效 3 秒。
 
 ## 验收
 

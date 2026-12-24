@@ -238,6 +238,11 @@ func dispatchRoutes(s storeprotocol.Dispatch) *http.ServeMux {
 	bind(m, "claim", func(ctx context.Context, q storeprotocol.DispatchRequest) (storeprotocol.Job, error) {
 		return s.Claim(ctx, q.Session, q.JobID, q.DispatchID)
 	})
+	if push, ok := s.(interface {
+		PrepareDispatch(context.Context, storeprotocol.DispatchRequest) (storeprotocol.PreparedDispatch, error)
+	}); ok {
+		bind(m, "prepare-dispatch", push.PrepareDispatch)
+	}
 	bind(m, "check-offer", func(ctx context.Context, q storeprotocol.DispatchRequest) (struct{}, error) {
 		return struct{}{}, s.CheckOffer(ctx, q.Session, q.JobID, q.DispatchID)
 	})

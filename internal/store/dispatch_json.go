@@ -27,7 +27,7 @@ func (s snapshot) validDispatch() bool {
 		}
 		switch job.State {
 		case storeprotocol.Pending, storeprotocol.Cancelled:
-			if job.IssuedTo != (storeprotocol.Session{}) || job.DispatchID != "" || !job.Deadline.IsZero() {
+			if job.IssuedTo != (storeprotocol.Session{}) || job.DispatchID != "" || !job.Deadline.IsZero() || !job.StartBy.IsZero() {
 				return false
 			}
 		case storeprotocol.Claimed, storeprotocol.Accepted, storeprotocol.ResultUnknown, storeprotocol.Finished:
@@ -40,6 +40,9 @@ func (s snapshot) validDispatch() bool {
 				return false
 			}
 		default:
+			return false
+		}
+		if !job.StartBy.IsZero() && !job.StartBy.Before(job.Deadline) {
 			return false
 		}
 		if job.State == storeprotocol.Finished && !validJobResult(job.Result) || job.State != storeprotocol.Finished && job.Result != (storeprotocol.Result{}) {

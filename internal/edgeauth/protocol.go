@@ -134,6 +134,16 @@ type Directory struct {
 }
 
 func (d *Directory) Key(ctx context.Context, subject, purpose string) (*ecdh.PublicKey, error) {
+	return d.key(ctx, subject, purpose, 0)
+}
+
+// Refresh renews a cached statement before its current validity runs out.
+func (d *Directory) Refresh(ctx context.Context, subject, purpose string, minValidity time.Duration) error {
+	_, err := d.key(ctx, subject, purpose, minValidity)
+	return err
+}
+
+func (d *Directory) key(ctx context.Context, subject, purpose string, minValidity time.Duration) (*ecdh.PublicKey, error) {
 	if !centeridentity.ValidNodeID(subject) {
 		return nil, ErrDenied
 	}
@@ -141,7 +151,7 @@ func (d *Directory) Key(ctx context.Context, subject, purpose string) (*ecdh.Pub
 	d.mu.Lock()
 	current := d.cache[index]
 	d.mu.Unlock()
-	if time.Now().Before(current.statement.Expires) {
+	if time.Now().Add(minValidity).Before(current.statement.Expires) {
 		return current.public, nil
 	}
 	if d.HTTP == nil || len(d.Root) != ed25519.PublicKeySize {

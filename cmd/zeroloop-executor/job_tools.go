@@ -92,15 +92,31 @@ type executionResult struct {
 	output string
 }
 
-// trackJob polls cancellation separately from task execution. The Executor
+// trackJob handles cancellation separately from task execution. The Executor
 // acknowledges completion only after its child process has stopped.
 func trackJob(ctx context.Context, control jobControl, run func(context.Context, *jobOutput) executionResult) (executionResult, error) {
-	cancelled, err := control.cancelled(ctx)
-	if err != nil {
-		return executionResult{}, err
+	var cancellation <-chan struct{}
+	if control.offer.Pushed == nil {
+		cancelled, err := control.cancelled(ctx)
+		if err != nil {
+			return executionResult{}, err
+		}
+		if cancelled {
+			return executionResult{code: 130}, nil
+		}
+	} else {
+		cancellation = control.offer.Pushed.Cancelled
+		select {
+		case <-cancellation:
+			return executionResult{code: 130}, nil
+		default:
+		}
+		if !time.Now().Before(control.offer.Pushed.StartBy) {
+			return executionResult{code: 125}, nil
+		}
 	}
-	if cancelled {
-		return executionResult{code: 130}, nil
+	if err := ctx.Err(); err != nil {
+		return executionResult{}, err
 	}
 	jobCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -119,16 +135,23 @@ func trackJob(ctx context.Context, control jobControl, run func(context.Context,
 			return executionResult{}, ctx.Err()
 		case result := <-done:
 			return result, nil
+		case <-cancellation:
+			cancel()
+			result := <-done
+			result.code = 130
+			return result, nil
 		case <-ticker.C:
-			stop, err := control.cancelled(ctx)
-			if err != nil || stop {
-				cancel()
-				result := <-done
-				if err != nil {
-					return executionResult{}, err
+			if control.offer.Pushed == nil {
+				stop, err := control.cancelled(ctx)
+				if err != nil || stop {
+					cancel()
+					result := <-done
+					if err != nil {
+						return executionResult{}, err
+					}
+					result.code = 130
+					return result, nil
 				}
-				result.code = 130
-				return result, nil
 			}
 			snapshot := output.snapshot()
 			if len(snapshot) > published && time.Since(lastSnapshot) >= time.Second {

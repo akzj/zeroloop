@@ -33,6 +33,10 @@ func ServiceHandler(local http.Handler, store storeprotocol.Dispatch, config cen
 		}
 		switch config.Roles[peer] {
 		case "dispatch":
+			if r.URL.Path == "/v1/prepare-dispatch" {
+				http.NotFound(w, r)
+				return
+			}
 			dispatch.ServeHTTP(w, r)
 		case "center":
 			if centerOperation(r.URL.Path) {
@@ -95,7 +99,7 @@ func RuntimeHandler(local http.Handler) http.Handler {
 		}
 		switch r.URL.Path {
 		case "/v1/attach", "/v1/detach", "/v1/expire", "/v1/submit", "/v1/pending", "/v1/claim",
-			"/v1/check-offer", "/v1/acknowledge", "/v1/mark-unknown", "/v1/finish":
+			"/v1/prepare-dispatch", "/v1/check-offer", "/v1/acknowledge", "/v1/mark-unknown", "/v1/finish":
 			local.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)

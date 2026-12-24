@@ -210,7 +210,9 @@ def run(state, dex):
             "web_origin": stack.center, "viewer_origin": stack.viewer, "enrollment_admin_origin": stack.enrollment,
             "enrollment_upstream": redemption, "executor_ca": str(enrollment_pki.cert), "executor_domain": "zeroloop.test",
             "oidc_issuer": stack.issuer, "oidc_client_id": "center", "oidc_client_secret_env": "TEST_CENTER_OIDC", "admins": [owner]})
-        start("center", [binary("center"), "-config", center_cfg], {**osenv, "TEST_CENTER_OIDC": secrets_by_role["center"]})
+        center_args = [binary("center"), "-config", center_cfg]
+        center_env = {**osenv, "TEST_CENTER_OIDC": secrets_by_role["center"]}
+        center = start("center", center_args, center_env)
         start("viewer", [binary("viewer"), "-listen", public["viewer"], "-origin", stack.viewer, "-tls-cert", cert,
               "-tls-key", key, "-oidc-issuer", stack.issuer, "-oidc-client-id", "viewer",
               "-key-service-network-config", dial("viewer", "key-service")],
@@ -327,7 +329,8 @@ def run(state, dex):
 
         worker = start("worker", worker_args("worker"), osenv)
 
-        def job(active="worker"):
+        def job(active="worker", scenario="normal"):
+            nonlocal center, worker
             marker = secrets.token_hex(5)
             previous = {item["spec"]["id"] for item in json.loads(request(stack.center, "/v1/jobs"))["jobs"]}
             message = json.loads(request(stack.center, agent + "/messages", {"text": "ZL_EDGE_RUN_" + marker}))
@@ -337,12 +340,38 @@ def run(state, dex):
                 assert any(row["id"] == EXECUTOR for row in json.load(response))
             reject(403, inactive, "store", "/v1/worker-executors", discovery)
 
+            if scenario == "cancel":
+                running = wait_for(lambda: next((item for item in json.loads(request(stack.center, "/v1/jobs"))["jobs"]
+                    if item["spec"]["id"] not in previous and item["state"] == "accepted" and
+                    (dirs["executor"] / (marker + ".count")).exists()), None), "Executor started before cancellation")
+                worker_tls = ssl.create_default_context(cafile=public_pki.cert)
+                worker_tls.load_cert_chain(dirs[active] / "certificate.pem", dirs[active] / "key.pem")
+                req = urllib.request.Request("https://" + ports["worker"] + "/v1/agent-tools/cancel_job",
+                    json.dumps({"workspace_id": WORKSPACE, "agent_id": AGENT, "executor_id": EXECUTOR,
+                                "job_id": running["spec"]["id"]}).encode(),
+                    {"Content-Type": "application/json", "X-Zeroloop-Source-Event": message["id"]})
+                with urllib.request.urlopen(req, context=worker_tls, timeout=5) as res:
+                    assert json.load(res)["cancel_requested"]
+            elif scenario == "disconnect":
+                counter = dirs["executor"] / (marker + ".count")
+                wait_for(counter.exists, "Executor started before Center disconnect")
+                stop(center)
+                wait_for(lambda: list((dirs["executor"] / "outbox").glob("*.json")),
+                         "Executor saved final result while Center was offline")
+                center = start("center-dispatch-restart", center_args, center_env)
+                wait_for(lambda: probe(public["center"]), "restarted Center")
+                stop(worker)
+                worker = start("worker-after-center-restart", worker_args(active), osenv)
+
             def finished():
                 assert executor.poll() is None and worker.poll() is None, "node exited during execution"
                 return next((item for item in json.loads(request(stack.center, "/v1/jobs"))["jobs"]
                              if item["spec"]["id"] not in previous and item["state"] == "finished"), None)
 
             item = wait_for(finished, "finished job", timeout=45)
+            if scenario == "cancel":
+                assert item["result"]["exit_code"] == 130, item
+                return
             assert item["result"]["exit_code"] == 0, item
             job_id = item["spec"]["id"]
             viewer_path = f"/jobs/{WORKSPACE}/{AGENT}/{job_id}"
@@ -350,9 +379,10 @@ def run(state, dex):
             assert request(stack.viewer, viewer_path) == output
             assert f"echo snapshot-{marker}".encode() in request(stack.viewer, viewer_path + "/input")
             assert (dirs["executor"] / (marker + ".count")).read_text() == "run\n"
-            observations = state / "model-observations"
-            wait_for(lambda: observations.exists() and f"final-{marker}" in observations.read_text(),
-                     "Worker received decrypted result")
+            if scenario == "normal":
+                observations = state / "model-observations"
+                wait_for(lambda: observations.exists() and f"final-{marker}" in observations.read_text(),
+                         "Worker received decrypted result")
             return job_id, viewer_path, output
 
         job_id, viewer_path, output = job()
@@ -374,6 +404,10 @@ def run(state, dex):
         result = approval("collect")
         assert result.returncode == 0 and result.stdout.encode() == output, result.stderr
         print("OIDC, chat, execution, Viewer and approval verified over private HTTPS", flush=True)
+
+        job(scenario="cancel")
+        job(scenario="disconnect")
+        print("Pushed execution cancellation and result recovery after Center restart verified", flush=True)
 
         stop(notify)
         job()

@@ -48,6 +48,7 @@ type Job struct {
 	IssuedTo        Session   `json:"issued_to"`
 	Result          Result    `json:"result"`
 	Deadline        time.Time `json:"deadline,omitempty"`
+	StartBy         time.Time `json:"start_by,omitzero"`
 	CancelRequested bool      `json:"cancel_requested,omitempty"`
 	OutputBytes     int       `json:"output_bytes,omitempty"`
 }

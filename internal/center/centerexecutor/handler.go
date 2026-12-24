@@ -47,12 +47,13 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "node not admitted", http.StatusForbidden)
 		return
 	}
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{centerprotocol.ExecutorSubprotocol}})
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{centerprotocol.ExecutorDrainSubprotocol, centerprotocol.ExecutorSubprotocol}})
 	if err != nil {
 		return
 	}
 	defer ws.CloseNow()
-	if ws.Subprotocol() != centerprotocol.ExecutorSubprotocol {
+	supportsDrain := ws.Subprotocol() == centerprotocol.ExecutorDrainSubprotocol
+	if !supportsDrain && ws.Subprotocol() != centerprotocol.ExecutorSubprotocol {
 		_ = ws.Close(websocket.StatusProtocolError, "Executor protocol required")
 		return
 	}
@@ -89,6 +90,8 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	done := make(chan error, 2)
 	resultWritten := make(chan struct{}, 1)
+	drain := make(chan struct{})
+	var stopDispatch sync.Once
 	var hints <-chan centerprotocol.DispatchHint
 	if h.WatchHints != nil {
 		hints = h.WatchHints(ctx)
@@ -96,10 +99,16 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	go func() {
 		for ctx.Err() == nil {
 			var cancellation centerprotocol.ExecutorFrame
-			err := c.SendNext(ctx, h.ReconcileInterval, hints, func(frame centerprotocol.ExecutorFrame) error {
+			err := c.SendNextUntilDrain(ctx, h.ReconcileInterval, hints, drain, func(frame centerprotocol.ExecutorFrame) error {
 				cancellation = centerprotocol.ExecutorFrame{Type: "cancel", JobID: frame.JobID, DispatchID: frame.DispatchID}
 				return write(frame)
 			})
+			if errors.Is(err, centerschedule.ErrDraining) {
+				if err := write(centerprotocol.ExecutorFrame{Type: "drain_ack"}); err != nil {
+					done <- err
+				}
+				return
+			}
 			if err != nil {
 				done <- err
 				return
@@ -126,6 +135,14 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				done <- err
 				return
+			}
+			if frame.Type == "drain" {
+				if !supportsDrain {
+					done <- errors.New("Executor drain protocol required")
+					return
+				}
+				stopDispatch.Do(func() { close(drain) })
+				continue
 			}
 			if frame.Type == "received" {
 				if _, err := c.Acknowledge(ctx, frame.JobID, frame.DispatchID); err != nil {
@@ -202,7 +219,13 @@ func decodeReply(kind websocket.MessageType, data []byte) (centerprotocol.Execut
 	}
 	d := json.NewDecoder(bytes.NewReader(data))
 	d.DisallowUnknownFields()
-	if err := d.Decode(&f); err != nil || d.Decode(new(any)) != io.EOF || f.JobID == "" || f.DispatchID == "" {
+	if err := d.Decode(&f); err != nil || d.Decode(new(any)) != io.EOF {
+		return f, bad
+	}
+	if f.Type == "drain" && f.JobID == "" && f.DispatchID == "" && f.Result == nil {
+		return f, nil
+	}
+	if f.JobID == "" || f.DispatchID == "" {
 		return f, bad
 	}
 	if f.Type == "received" && f.Result == nil {

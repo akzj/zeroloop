@@ -178,3 +178,52 @@ func none(t *testing.T, c *Connection) {
 		t.Fatalf("expected no pending work: %v", err)
 	}
 }
+
+type drainDuringClaimStore struct {
+	*storeimpl.JSON
+	requestDrain func()
+}
+
+func (s drainDuringClaimStore) PrepareDispatch(ctx context.Context, q storeprotocol.DispatchRequest) (storeprotocol.PreparedDispatch, error) {
+	prepared, err := s.JSON.PrepareDispatch(ctx, q)
+	if err == nil {
+		s.requestDrain()
+	}
+	return prepared, err
+}
+
+func TestDrainPreservesClaimAlreadyInFlight(t *testing.T) {
+	ctx := t.Context()
+	s := testStore(t)
+	auth := storetest.Grant(t, s, "executor-a")
+	for _, id := range []string{"job-first", "job-next"} {
+		if _, err := s.SubmitSealedJob(ctx, storetest.Submission(storeprotocol.JobSpec{
+			ID: id, ExecutorID: "executor-a", ContentRef: "opaque-" + id, Authorization: auth,
+		})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	drain := make(chan struct{})
+	scheduler := Scheduler{CenterID: "center-a", Store: drainDuringClaimStore{s, func() { close(drain) }}}
+	connection := attach(t, scheduler, "executor-a")
+	var offer centerprotocol.ExecutorFrame
+	if err := connection.SendNextUntilDrain(ctx, time.Millisecond, nil, drain, func(frame centerprotocol.ExecutorFrame) error {
+		offer = frame
+		return nil
+	}); err != nil || offer.JobID != "job-first" {
+		t.Fatalf("in-flight offer: %v, %v", offer.JobID, err)
+	}
+	if job, err := connection.Finish(ctx, offer.JobID, offer.DispatchID, storeprotocol.Result{}); err != nil || job.State != storeprotocol.Finished {
+		t.Fatalf("in-flight result: %v, %v", job.State, err)
+	}
+	if err := connection.SendNextUntilDrain(ctx, time.Millisecond, nil, drain, func(centerprotocol.ExecutorFrame) error {
+		t.Error("draining session sent another offer")
+		return nil
+	}); !errors.Is(err, ErrDraining) {
+		t.Fatalf("drain result: %v", err)
+	}
+	replacement := attach(t, Scheduler{CenterID: "center-a", Store: s}, "executor-a")
+	if next := take(t, replacement); next.JobID != "job-next" {
+		t.Fatalf("replacement received %v", next.JobID)
+	}
+}

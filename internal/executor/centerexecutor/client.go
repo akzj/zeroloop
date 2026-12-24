@@ -38,20 +38,31 @@ type Offer struct {
 }
 
 func (c *Client) Run(ctx context.Context) error {
+	return c.RunWithDrain(ctx, nil)
+}
+
+// RunWithDrain requests a dispatch boundary after the credential used for this
+// connection changes. A legacy Center can continue until natural disconnect.
+func (c *Client) RunWithDrain(ctx context.Context, changed <-chan struct{}) error {
 	if c.HTTP == nil || c.BaseURL == "" || c.Verify == nil || c.Execute == nil {
 		return errors.New("incomplete executor client")
 	}
 	if c.Replay == nil {
 		c.Replay = centertask.NewMemoryReplay()
 	}
+	protocols := []string{centerprotocol.ExecutorSubprotocol}
+	if changed != nil {
+		protocols = []string{centerprotocol.ExecutorDrainSubprotocol, centerprotocol.ExecutorSubprotocol}
+	}
 	conn, _, err := websocket.Dial(ctx, c.BaseURL+centerprotocol.ExecutorPath, &websocket.DialOptions{
-		HTTPClient: c.HTTP, Subprotocols: []string{centerprotocol.ExecutorSubprotocol},
+		HTTPClient: c.HTTP, Subprotocols: protocols,
 	})
 	if err != nil {
 		return err
 	}
 	defer conn.CloseNow()
-	if conn.Subprotocol() != centerprotocol.ExecutorSubprotocol {
+	supportsDrain := changed != nil && conn.Subprotocol() == centerprotocol.ExecutorDrainSubprotocol
+	if !supportsDrain && conn.Subprotocol() != centerprotocol.ExecutorSubprotocol {
 		return errors.New("Executor protocol mismatch")
 	}
 	conn.SetReadLimit(centerprotocol.ExecutorFrameLimit)
@@ -68,6 +79,21 @@ func (c *Client) Run(ctx context.Context) error {
 	received := newOfferReader(ctx, conn)
 	defer received.close()
 	read := received.read
+	draining := make(chan struct{})
+	if supportsDrain {
+		drainCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go func() {
+			select {
+			case <-drainCtx.Done():
+			case <-changed:
+				close(draining)
+				if err := c.write(drainCtx, conn, map[string]string{"type": "drain"}); err != nil {
+					_ = conn.CloseNow()
+				}
+			}
+		}()
+	}
 	for {
 		kind, data, err := read(ctx)
 		if err != nil {
@@ -77,7 +103,18 @@ func (c *Client) Run(ctx context.Context) error {
 			return errors.New("unexpected binary frame")
 		}
 		var frame centerprotocol.ExecutorFrame
-		if json.Unmarshal(data, &frame) != nil || frame.Type != "offer" || frame.JobID == "" || frame.DispatchID == "" {
+		if json.Unmarshal(data, &frame) != nil {
+			return errors.New("invalid Executor frame")
+		}
+		if frame.Type == "drain_ack" && frame.JobID == "" && frame.DispatchID == "" {
+			select {
+			case <-draining:
+				return nil
+			default:
+				return errors.New("unexpected Executor drain acknowledgment")
+			}
+		}
+		if frame.Type != "offer" || frame.JobID == "" || frame.DispatchID == "" {
 			return errors.New("invalid offer")
 		}
 		if frame.ContentRef == "" || len(frame.Signed) == 0 || len(frame.Sealed) == 0 || frame.StartBy == nil ||

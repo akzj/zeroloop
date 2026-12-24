@@ -59,12 +59,15 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	flags := flag.NewFlagSet("zeroloop-executor", flag.ContinueOnError)
 	flags.SetOutput(log)
 	flags.Usage = func() {
-		fmt.Fprintln(log, "usage: zeroloop-executor -url URL -cert FILE -key FILE -ca FILE -worker-trust FILE -binding-root FILE -hpke-key FILE -outbox DIR -config FILE [-shell-dir DIR] [-replay-file FILE] [-seal-dir DIR]")
+		fmt.Fprintln(log, "usage: zeroloop-executor -url URL -cert FILE -key FILE -ca FILE -worker-trust FILE -binding-root FILE -hpke-key FILE -outbox DIR -config FILE [-renew-url URL -renew-ca FILE -node-ca FILE] [-shell-dir DIR] [-replay-file FILE] [-seal-dir DIR]")
 	}
 	base := flags.String("url", "", "Center Executor HTTPS origin")
 	certFile := flags.String("cert", "", "Executor client certificate PEM")
 	keyFile := flags.String("key", "", "Executor client key PEM")
 	caFile := flags.String("ca", "", "Center server CA PEM")
+	renewURL := flags.String("renew-url", "", "Center enrollment HTTPS origin for certificate renewal")
+	renewCA := flags.String("renew-ca", "", "enrollment server CA PEM")
+	nodeCA := flags.String("node-ca", "", "node certificate issuing CA PEM")
 	workerTrust := flags.String("worker-trust", "", "JSON configuration of trusted Worker signing public keys")
 	config := flags.String("config", "", "operator-managed task registry")
 	replayFile := flags.String("replay-file", "", "optional durable replay guard path (default: in-memory)")
@@ -83,8 +86,13 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		flags.Usage()
 		return 2
 	}
+	if (*renewURL == "") != (*renewCA == "") || (*renewURL == "") != (*nodeCA == "") {
+		fmt.Fprintln(log, "-renew-url, -renew-ca and -node-ca must be configured together")
+		return 2
+	}
 	opts := connectOpts{
-		base: *base, certFile: *certFile, keyFile: *keyFile, caFile: *caFile,
+		renewal: renewalOptions{origin: *renewURL, serverCA: *renewCA, nodeCA: *nodeCA},
+		base:    *base, certFile: *certFile, keyFile: *keyFile, caFile: *caFile,
 		workerTrustPath: *workerTrust, configPath: *config, replayFile: *replayFile,
 		sealDir:     *sealDir,
 		shellDir:    *shellDir,
@@ -98,6 +106,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 }
 
 type connectOpts struct {
+	renewal                                                                  renewalOptions
 	bindingRoot, hpkeKey, outbox                                             string
 	base, certFile, keyFile, caFile, workerTrustPath, configPath, replayFile string
 	sealDir                                                                  string
@@ -127,6 +136,16 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 		return err
 	}
 	defer httpClient.CloseIdleConnections()
+	var renewal *certificateRenewal
+	if opts.renewal.origin != "" {
+		renewal, err = newCertificateRenewal(opts.renewal, certFile, cert)
+		if err != nil {
+			return err
+		}
+		tlsConfig := httpClient.Transport.(*http.Transport).TLSClientConfig
+		tlsConfig.Certificates = nil
+		tlsConfig.GetClientCertificate = renewal.clientCertificate
+	}
 	trust, err := loadWorkerTrust(opts.workerTrustPath)
 	if err != nil {
 		return err
@@ -250,8 +269,19 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 			}
 		}
 	}()
+	if renewal != nil {
+		renewCtx, stopRenewal := context.WithCancel(ctx)
+		defer stopRenewal()
+		go renewal.run(renewCtx)
+	}
 	for ctx.Err() == nil {
-		if err := client.Run(ctx); err != nil && ctx.Err() == nil {
+		var changed <-chan struct{}
+		if renewal != nil {
+			changed = renewal.current.Load().changed
+			// A pooled TLS connection may still hold the preceding certificate.
+			httpClient.CloseIdleConnections()
+		}
+		if err := client.RunWithDrain(ctx, changed); err != nil && ctx.Err() == nil {
 			fmt.Fprintln(log, "Executor connection:", err)
 		}
 		select {

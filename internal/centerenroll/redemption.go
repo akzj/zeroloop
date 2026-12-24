@@ -14,13 +14,18 @@ import (
 // Allow the JSON/base64 representation of the 4096-byte CSR plus credentials.
 const maxRedemptionBody = 8 << 10
 
-// RedemptionHandler exposes Executor and Worker invitation redemption only.
+// RedemptionHandler exposes Executor and Worker invitation redemption and Executor renewal.
 func (i Issuer) RedemptionHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		path := r.URL.EscapedPath()
 		switch path {
+		case enrollmentprotocol.ExecutorRenewalPath:
+			if i.Renewal == nil {
+				http.NotFound(w, r)
+				return
+			}
 		case enrollmentprotocol.RedemptionPath, enrollmentprotocol.WorkerRedemptionPath:
 		default:
 			http.NotFound(w, r)
@@ -49,7 +54,19 @@ func (i Issuer) RedemptionHandler() http.Handler {
 		dec := json.NewDecoder(body)
 		dec.DisallowUnknownFields()
 		var cert []byte
-		if path == enrollmentprotocol.WorkerRedemptionPath {
+		switch path {
+		case enrollmentprotocol.ExecutorRenewalPath:
+			var req enrollmentprotocol.RenewalRequest
+			err = dec.Decode(&req)
+			if err == nil {
+				err = requireEOF(dec)
+			}
+			if err != nil {
+				writeRedemptionDecodeError(w, err)
+				return
+			}
+			cert, err = i.Renewal.issue(r.Context(), *r.TLS, req.CSR)
+		case enrollmentprotocol.WorkerRedemptionPath:
 			var req enrollmentprotocol.WorkerRedemptionRequest
 			err = dec.Decode(&req)
 			if err == nil {
@@ -60,7 +77,7 @@ func (i Issuer) RedemptionHandler() http.Handler {
 				return
 			}
 			cert, err = i.IssueWorker(r.Context(), Credentials{ID: req.InvitationID, Token: req.Token}, req.CSR, req.SignPublicKey)
-		} else {
+		default:
 			var req enrollmentprotocol.RedemptionRequest
 			err = dec.Decode(&req)
 			if err == nil {

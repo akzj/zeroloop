@@ -98,7 +98,9 @@ func TestPushedJobStartsWithoutAcknowledgmentAndReceivesCancellation(t *testing.
 			}
 		},
 	}
-	_ = client.Run(ctx) // The server closes the socket after the result ACK.
+	changed := make(chan struct{})
+	close(changed)
+	_ = client.RunWithDrain(ctx, changed) // The legacy peer never receives drain.
 	if err := <-serverDone; err != nil {
 		t.Fatal(err)
 	}

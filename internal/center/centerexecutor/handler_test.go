@@ -70,13 +70,13 @@ func TestExecutorWSSAdmitsOnlyRepliesAndDisconnectsAfterRevocation(t *testing.T)
 	server.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots}
 	server.StartTLS()
 	defer server.Close()
-	connect := func(cert tls.Certificate) *websocket.Conn {
+	connect := func(cert tls.Certificate, protocol string) *websocket.Conn {
 		t.Helper()
 		h := server.Client()
 		tr := h.Transport.(*http.Transport).Clone()
 		tr.TLSClientConfig.Certificates = []tls.Certificate{cert}
 		t.Cleanup(tr.CloseIdleConnections)
-		c, _, err := websocket.Dial(ctx, "wss"+strings.TrimPrefix(server.URL, "https")+centerprotocol.ExecutorPath, &websocket.DialOptions{HTTPClient: &http.Client{Transport: tr}, Subprotocols: []string{centerprotocol.ExecutorSubprotocol}})
+		c, _, err := websocket.Dial(ctx, "wss"+strings.TrimPrefix(server.URL, "https")+centerprotocol.ExecutorPath, &websocket.DialOptions{HTTPClient: &http.Client{Transport: tr}, Subprotocols: []string{protocol}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -101,7 +101,7 @@ func TestExecutorWSSAdmitsOnlyRepliesAndDisconnectsAfterRevocation(t *testing.T)
 		}
 		return f
 	}
-	aConn := connect(certA)
+	aConn := connect(certA, centerprotocol.ExecutorDrainSubprotocol)
 	write(aConn, `{"type":"ready"}`)
 	auth := storetest.Grant(t, s, "node-a")
 	if _, err := s.SubmitSealedJob(ctx, storetest.Submission(storeprotocol.JobSpec{ID: "job-a", ExecutorID: "node-a", ContentRef: "opaque-a", Authorization: auth})); err != nil {
@@ -112,11 +112,21 @@ func TestExecutorWSSAdmitsOnlyRepliesAndDisconnectsAfterRevocation(t *testing.T)
 		t.Fatalf("offer: %+v", offer)
 	}
 	write(aConn, `{"type":"received","job_id":"job-a","dispatch_id":"`+offer.DispatchID+`"}`)
+	if _, err := s.SubmitSealedJob(ctx, storetest.Submission(storeprotocol.JobSpec{ID: "queued-job", ExecutorID: "node-a", ContentRef: "opaque-queued", Authorization: auth})); err != nil {
+		t.Fatal(err)
+	}
+	write(aConn, `{"type":"drain"}`)
 	write(aConn, `{"type":"result","job_id":"job-a","dispatch_id":"`+offer.DispatchID+`","result":{"exit_code":7}}`)
 	if ack := read(aConn); ack.Type != "result_ack" || ack.State != storeprotocol.Finished {
 		t.Fatalf("result: %+v", ack)
 	}
-	bConn := connect(certB)
+	if ack := read(aConn); ack.Type != "drain_ack" {
+		t.Fatalf("drain acknowledgment: %+v", ack)
+	}
+	if queued, err := s.Job(ctx, "queued-job"); err != nil || queued.State != storeprotocol.Pending {
+		t.Fatalf("draining session claimed another job: %+v, %v", queued, err)
+	}
+	bConn := connect(certB, centerprotocol.ExecutorSubprotocol)
 	write(bConn, `{"type":"send_to","job_id":"job-a","dispatch_id":"`+offer.DispatchID+`"}`)
 	if _, _, err := bConn.Read(ctx); err == nil || ctx.Err() != nil {
 		t.Fatalf("unexpected reply from prohibited type: %v", err)

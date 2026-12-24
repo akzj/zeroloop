@@ -144,7 +144,7 @@ class Stack:
         for name in ("center.json", "center.pem", "center-key.pem", "web-ca.pem", "enroll-ca.pem"):
             shutil.copyfile(self.config / name, self.center_files / name)
         write_json(self.center_files / "secrets.json", {"CENTER_OIDC_SECRET": credentials["CENTER_OIDC_SECRET"]})
-        for name in ("web-ca.pem", "redemption-ca.pem", "binding-public.pem", "tasks.json"):
+        for name in ("web-ca.pem", "redemption-ca.pem", "enroll-ca.pem", "binding-public.pem", "tasks.json"):
             shutil.copyfile(self.config / name, self.edge_files / name)
 
     def initialize_config(self):

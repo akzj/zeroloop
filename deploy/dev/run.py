@@ -88,6 +88,8 @@ async def main(role):
         executor = RUNTIME / "executor"
         services = [supervise("executor", ["-url", "https://center:28444", "-cert", executor / "certificate.pem",
                      "-key", executor / "key.pem", "-ca", CA, "-worker-trust", STACK / "trust.json",
+                     "-renew-url", "https://center:28445", "-renew-ca", STACK / "redemption-ca.pem",
+                     "-node-ca", STACK / "enroll-ca.pem",
                      "-binding-root", STACK / "binding-public.pem", "-hpke-key", executor / "current.key",
                      "-config", STACK / "tasks.json", "-shell-dir", "/runtime/tasks", "-outbox", "/runtime/outbox"],
                      requires=(executor / "certificate.pem", STACK / "trust.json"))]

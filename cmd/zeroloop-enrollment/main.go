@@ -184,8 +184,16 @@ func run(ctx context.Context, c config) error {
 	}
 	defer socket.Close()
 
+	renewal, err := centerenroll.NewRenewal(filepath.Join(c.Directory, "renewals.json"), nodeStore, ca, roots, c.TrustDomain)
+	if err != nil {
+		return err
+	}
 	adminServer := httpServer(admin)
+	issuer.Renewal = renewal
 	redemptionServer := httpServer(issuer.RedemptionHandler())
+	redemptionServer.TLSConfig.ClientAuth = tls.VerifyClientCertIfGiven
+	redemptionServer.TLSConfig.ClientCAs = roots
+	redemptionServer.TLSConfig.SessionTicketsDisabled = true
 	internalRoutes := authority.Routes()
 	var networkAddress string
 	var networkServer *http.Server

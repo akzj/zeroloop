@@ -6,10 +6,11 @@ import (
 )
 
 const (
-	ExecutorPath        = "/v1/executor"
-	ExecutorSubprotocol = "zeroloop.executor"
-	ExecutorStartWindow = 3 * time.Second
-	ExecutorFrameLimit  = 2 << 20
+	ExecutorPath             = "/v1/executor"
+	ExecutorSubprotocol      = "zeroloop.executor"
+	ExecutorDrainSubprotocol = "zeroloop.executor.drain.v1"
+	ExecutorStartWindow      = 3 * time.Second
+	ExecutorFrameLimit       = 2 << 20
 )
 
 type ExecutorFrame struct {

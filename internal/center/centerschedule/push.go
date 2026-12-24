@@ -11,13 +11,26 @@ import (
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
+// ErrDraining indicates that no offer was claimed by this SendNext call.
+var ErrDraining = errors.New("Executor session draining")
+
 func (c *Connection) SendNext(ctx context.Context, interval time.Duration, hints <-chan centerprotocol.DispatchHint, write func(centerprotocol.ExecutorFrame) error) error {
+	return c.SendNextUntilDrain(ctx, interval, hints, nil, write)
+}
+
+func (c *Connection) SendNextUntilDrain(ctx context.Context, interval time.Duration, hints <-chan centerprotocol.DispatchHint, drain <-chan struct{}, write func(centerprotocol.ExecutorFrame) error) error {
 	if interval <= 0 {
 		return storeprotocol.ErrInvalid
 	}
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
+		// Once a claim starts, finish sending it even if drain arrives during the RPC.
+		select {
+		case <-drain:
+			return ErrDraining
+		default:
+		}
 		var random [16]byte
 		if _, err := rand.Read(random[:]); err != nil {
 			return err
@@ -43,6 +56,8 @@ func (c *Connection) SendNext(ctx context.Context, interval time.Duration, hints
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
+			case <-drain:
+				return ErrDraining
 			case <-tick.C:
 				waiting = false
 			case hint, live := <-hints:

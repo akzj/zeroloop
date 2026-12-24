@@ -25,6 +25,7 @@ type Issuer struct {
 	Signer      Signer
 	Roots       *x509.CertPool
 	TrustDomain string
+	Renewal     *Renewal
 	// Admit commits the verified certificate binding before the certificate is returned.
 	Admit func(context.Context, string) error
 }

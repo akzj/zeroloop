@@ -17,6 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from contextlib import ExitStack
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -59,6 +60,37 @@ class PKI:
         openssl("x509", "-req", "-in", csr, "-CA", self.cert, "-CAkey", self.key,
                 "-set_serial", str(secrets.randbits(120)), "-out", cert, "-days", 1, "-extfile", ext)
         return str(cert), str(key)
+
+
+def age_executor_certificate(directory, node_dir, pki):
+    """Create an already-renewable leaf for the same enrolled key."""
+    csr = directory / "renewal.csr"
+    cert = node_dir / "certificate.pem"
+    openssl("req", "-new", "-key", node_dir / "key.pem", "-out", csr, "-subj", "/CN=executor-renewal")
+    (directory / "renewal-index").touch()
+    (directory / "renewal-serial").write_text(secrets.token_hex(16) + "\n")
+    config = directory / "renewal.cnf"
+    config.write_text(f"""[ca]
+default_ca = fixture
+[fixture]
+database = {directory / "renewal-index"}
+serial = {directory / "renewal-serial"}
+new_certs_dir = {directory}
+policy = subject
+[subject]
+commonName = supplied
+[leaf]
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature
+extendedKeyUsage = clientAuth
+subjectAltName = URI:spiffe://zeroloop.test/executor/{EXECUTOR}
+""")
+    now = datetime.now(timezone.utc)
+    openssl("ca", "-config", config, "-batch", "-notext", "-md", "default", "-cert", pki.cert,
+            "-keyfile", pki.key, "-extensions", "leaf", "-in", csr, "-out", cert,
+            "-startdate", (now - timedelta(hours=2)).strftime("%Y%m%d%H%M%SZ"),
+            "-enddate", (now + timedelta(minutes=2)).strftime("%Y%m%d%H%M%SZ"))
+    return cert.read_bytes()
 
 
 def stop(proc):
@@ -318,9 +350,15 @@ def run(state, dex):
             return ["-url", "https://" + ports["worker" if name == "replacement" else name], "-cert", dirs[name] / "certificate.pem",
                     "-key", dirs[name] / "key.pem", "-ca", public_pki.cert]
 
+        old_certificate = age_executor_certificate(cfg, dirs["executor"], enrollment_pki)
         executor = start("executor", [binary("executor"), *node_args("executor"), "-worker-trust", trust,
+              "-renew-url", "https://" + ports["redeem"], "-renew-ca", public_pki.cert, "-node-ca", enrollment_pki.cert,
               "-binding-root", binding_pub, "-hpke-key", dirs["executor"] / "current.key",
               "-outbox", dirs["executor"] / "outbox", "-config", tasks, "-shell-dir", dirs["executor"]], osenv)
+        wait_for(lambda: (dirs["executor"] / "certificate.pem").read_bytes() != old_certificate,
+                 "Executor certificate renewal through Center TCP passthrough")
+        print("Executor renewed its certificate through Center TCP passthrough", flush=True)
+
         def worker_args(name):
             return [binary("worker"), *node_args(name), "-config", model_cfg, "-sign-key", dirs[name] / "sign-key.pem",
                     "-key-service-network-config", dial(name, "key-service"), "-store-network-config", dial(name, "store"),

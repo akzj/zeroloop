@@ -20,6 +20,14 @@ Executor 另行生成 X25519 密钥，通过 Center 取得一次性挑战，再�
 
 正常轮换时，Executor 将现用私钥留在本机保留目录并生成新密钥。Key Service 轮换时，先部署新私钥并保留旧私钥，再由签发管理页发布输出公钥。私钥按用途和保留版本管理，每任务只生成短期对称数据密钥。吊销节点后，签发方立即停止签发该节点的有效声明及接受该节点的登记和审批请求。其他进程可能继续使用先前签署的声明至其过期，最长五分钟。过期且刷新失败时停止新任务封存。已经通过授权并启动的任务使用启动时选择的输出公钥完成该任务的封存。
 
+## Executor 证书续签
+
+启动 Executor 时同时配置 `-renew-url`、`-renew-ca` 和 `-node-ca`。续签地址使用 Center 的注册 HTTPS 入口。注册服务 CA 用于验证 Enrollment 的服务端证书，节点签发 CA 用于验证收到的新节点证书。`-cert` 所在目录须允许 Executor 用原子替换更新证书。
+
+续签用仍有效的 Executor 证书完成 mTLS。Enrollment 查 Store 确认节点准入和原公钥，按旧证书指纹保存签发结果。同一证书的重试可在旧证书有效期内取回原结果，且每次都检查吊销状态。保护 Enrollment 数据目录中的 `renewals.json`，续签请求和重试应由同一 Enrollment 实例处理。现有 24 小时证书会在剩余约 7 至 8 小时时尝试续签，失败后退避重试。旧证书过期且节点仍有效时，可从管理端用同一私钥的 CSR 执行 `zeroloop-enrollment -issue-csr` 补签，然后替换证书并重启 Executor。
+
+升级顺序为 Enrollment、Center、Executor。新协议的连接会先通知 Center 停止派发，等待已领取任务的结果确认，然后拿新证书重新握手。连接旧版 Center 时，续签成功后会在自然重连时使用新证书。
+
 ## 输入、输出与审批
 
 1. Worker 生成随机 32 字节 DEK，以 ChaCha20-Poly1305 加密输入。使用标准 HPKE（X25519、HKDF-SHA256、ChaCha20-Poly1305）分别为目标 Executor 和 Key Service 封装 DEK。Worker 签名覆盖 Job、目标节点和完整信封摘要，并用内网身份登记用于 Viewer 授权的 Job 和输入引用。

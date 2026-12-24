@@ -7,6 +7,12 @@ const RedemptionPath = "/v1/executor/enrollment/redeem"
 // WorkerRedemptionPath is the Worker invite redeem route on the enrollment listener.
 const WorkerRedemptionPath = "/v1/worker/enrollment/redeem"
 
+const ExecutorRenewalPath = "/v1/executor/enrollment/renew"
+
+type RenewalRequest struct {
+	CSR []byte `json:"csr_der"`
+}
+
 type RedemptionRequest struct {
 	InvitationID string `json:"invitation_id"`
 	Token        string `json:"token"`

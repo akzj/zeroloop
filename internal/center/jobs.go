@@ -9,8 +9,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerprotocol"
-
 	"github.com/akzj/zeroloop/internal/center/centerschedule"
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
@@ -112,10 +110,6 @@ func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedu
 			}
 			return
 		}
-		if sched.Notify != nil {
-			sched.Notify.Hint(centerprotocol.DispatchHint{ExecutorID: spec.ExecutorID})
-		}
-
 		out.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(out).Encode(map[string]string{"id": job.Spec.ID, "state": string(job.State)})
 	})

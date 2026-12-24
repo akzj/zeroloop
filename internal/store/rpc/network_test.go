@@ -18,14 +18,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/storeclient"
-
-	"github.com/akzj/zeroloop/internal/centerprotocol"
-
-	"github.com/akzj/zeroloop/internal/centernotifyunix"
 	"github.com/akzj/zeroloop/internal/centerservicetls"
 	storeimpl "github.com/akzj/zeroloop/internal/store"
 	"github.com/akzj/zeroloop/internal/store/storetest"
+	"github.com/akzj/zeroloop/internal/storeclient"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
@@ -33,10 +29,9 @@ func TestRestrictedNetworkServices(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	const (
-		uriA       = "spiffe://fixture/center/a"
-		uriB       = "spiffe://fixture/center/b"
-		hostStore  = "store.fixture.invalid"
-		hostNotify = "notify.fixture.invalid"
+		uriA      = "spiffe://fixture/center/a"
+		uriB      = "spiffe://fixture/center/b"
+		hostStore = "store.fixture.invalid"
 	)
 	server := makeIssuer(t, 1)
 	clients := makeIssuer(t, 2)
@@ -73,8 +68,6 @@ func TestRestrictedNetworkServices(t *testing.T) {
 		t.Fatal(err)
 	}
 	ss := start(hostStore, NetworkHandler(store, map[string]string{uriA: "a", uriB: "b"}))
-	// Notify has an independently narrower application allowlist than Store.
-	ns := start(hostNotify, centernotifyunix.Protect(centernotifyunix.Handler(), centerservicetls.Config{Peers: map[string]string{uriA: "a"}}))
 	aHTTP := client(hostStore, aCert)
 	bHTTP := client(hostStore, bCert)
 	a, err := storeclient.NetworkClient(ss.URL, aHTTP)
@@ -132,25 +125,6 @@ func TestRestrictedNetworkServices(t *testing.T) {
 	}
 	if node, err := store.LookupExecutor(ctx, "node-a"); err != nil || node.State != storeprotocol.Active {
 		t.Fatalf("admin state %+v, %v", node, err)
-	}
-	post(client(hostNotify, bCert), ns.URL, "/v1/hints", `{"ExecutorID":"node-a"}`, http.StatusForbidden)
-	n, err := centernotifyunix.NetworkClient(ns.URL, client(hostNotify, aCert))
-	if err != nil {
-		t.Fatal(err)
-	}
-	hints := n.Watch(ctx)
-	for {
-		n.Hint(centerprotocol.DispatchHint{ExecutorID: "node-a"})
-		select {
-		case hint := <-hints:
-			if hint.ExecutorID != "node-a" {
-				t.Fatalf("hint %+v", hint)
-			}
-			return
-		case <-time.After(20 * time.Millisecond):
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
 	}
 }
 

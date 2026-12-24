@@ -1,11 +1,13 @@
 package center
 
 import (
+	"context"
 	"sync"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/event"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
 // The hub only queues wakeups. Readers authorize and reconcile their own state.
@@ -117,4 +119,43 @@ func (h *eventHub) interval() time.Duration {
 		return 30 * time.Second
 	}
 	return time.Second
+}
+
+// reconcileJobs is independent of the stream so a failed subscription never
+// stalls task discovery. Each pass starts at the beginning after an RPC error.
+func (h *eventHub) reconcileJobs(ctx context.Context, store storeprotocol.ReadyExecutors, centerID string) {
+	for ctx.Err() == nil {
+		h.scanReady(ctx, store, centerID)
+		h.mu.Lock()
+		interval := time.Second
+		if h.online {
+			interval = 5 * time.Second
+		}
+		h.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return
+		case <-h.reconcile:
+		case <-time.After(interval):
+		}
+	}
+}
+
+func (h *eventHub) scanReady(ctx context.Context, store storeprotocol.ReadyExecutors, centerID string) {
+	q := storeprotocol.ReadyExecutorsRequest{CenterID: centerID}
+	for ctx.Err() == nil {
+		page, err := store.ListReadyExecutors(ctx, q)
+		if err != nil {
+			return
+		}
+		h.mu.Lock()
+		for _, id := range page.IDs {
+			h.executors[id].wake()
+		}
+		h.mu.Unlock()
+		if page.Next <= q.After {
+			return
+		}
+		q.After = page.Next
+	}
 }

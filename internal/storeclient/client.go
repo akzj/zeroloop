@@ -85,30 +85,39 @@ func call[R, Q any](ctx context.Context, c *Client, op string, q Q) (R, error) {
 func (c *Client) RegisterExecutor(ctx context.Context, a, id, name string) (storeprotocol.Executor, error) {
 	return call[storeprotocol.Executor](ctx, c, "register", storeprotocol.RegistrationRequest{Actor: a, ID: id, Name: name})
 }
+
 func (c *Client) RevokeExecutor(ctx context.Context, a, id string) (storeprotocol.Executor, error) {
 	return call[storeprotocol.Executor](ctx, c, "revoke", storeprotocol.RegistrationRequest{Actor: a, ID: id})
 }
+
 func (c *Client) DeregisterExecutor(ctx context.Context, a, id string) (storeprotocol.Executor, error) {
 	return call[storeprotocol.Executor](ctx, c, "deregister", storeprotocol.RegistrationRequest{Actor: a, ID: id})
 }
+
 func (c *Client) LookupExecutor(ctx context.Context, id string) (storeprotocol.Executor, error) {
 	return call[storeprotocol.Executor](ctx, c, "lookup", storeprotocol.LookupRequest{Key: id})
 }
+
 func (c *Client) ResolveExecutor(ctx context.Context, name string) (storeprotocol.Executor, error) {
 	return call[storeprotocol.Executor](ctx, c, "resolve", storeprotocol.LookupRequest{Key: name})
 }
+
 func (c *Client) AuditAfter(ctx context.Context, cursor uint64, limit int) ([]storeprotocol.AuditEvent, error) {
 	return call[[]storeprotocol.AuditEvent](ctx, c, "audit", storeprotocol.AuditPageRequest{Cursor: cursor, Limit: limit})
 }
+
 func (c *Client) Attach(ctx context.Context, node, center string) (storeprotocol.Session, error) {
 	return call[storeprotocol.Session](ctx, c, "attach", storeprotocol.AttachRequest{Executor: node, Center: center})
 }
+
 func (c *Client) SubmitSealedJob(ctx context.Context, q storeprotocol.SealedJobSubmission) (storeprotocol.Job, error) {
 	return call[storeprotocol.Job](ctx, c, "submit-sealed-job", q)
 }
+
 func (c *Client) Job(ctx context.Context, id string) (storeprotocol.Job, error) {
 	return call[storeprotocol.Job](ctx, c, "job", storeprotocol.LookupRequest{Key: id})
 }
+
 func (c *Client) RecordToolCall(ctx context.Context, origin storeprotocol.ChatOrigin, q storeprotocol.ToolCallUpdate) (struct{}, error) {
 	return call[struct{}](ctx, c, "record-tool-call", storeprotocol.ToolCallRecordRequest{Origin: origin, Call: q})
 }
@@ -120,24 +129,31 @@ func (c *Client) ListToolCalls(ctx context.Context, owner centerpolicy.Subject, 
 func (c *Client) JobsForAgent(ctx context.Context, q storeprotocol.AgentJobsRequest) (storeprotocol.JobPage, error) {
 	return call[storeprotocol.JobPage](ctx, c, "jobs-for-agent", q)
 }
+
 func (c *Client) ExecutorsForAgent(ctx context.Context, scope storeprotocol.JobScope) ([]storeprotocol.AvailableExecutor, error) {
 	return call[[]storeprotocol.AvailableExecutor](ctx, c, "executors-for-agent", scope)
 }
+
 func (c *Client) CancelAgentJob(ctx context.Context, scope storeprotocol.JobScope, id string) (storeprotocol.Job, error) {
 	return call[storeprotocol.Job](ctx, c, "cancel-agent-job", storeprotocol.CancelAgentJobRequest{Scope: scope, ID: id})
 }
+
 func (c *Client) PublishJobOutput(ctx context.Context, q storeprotocol.JobOutputUpdate) (struct{}, error) {
 	return call[struct{}](ctx, c, "publish-job-output", q)
 }
+
 func (c *Client) ReadAgentJob(ctx context.Context, q storeprotocol.JobReadRequest) (storeprotocol.JobRead, error) {
 	return call[storeprotocol.JobRead](ctx, c, "read-agent-job", q)
 }
+
 func (c *Client) NextInbox(ctx context.Context, q storeprotocol.InboxRequest) ([]storeprotocol.InboxDelivery, error) {
 	return call[[]storeprotocol.InboxDelivery](ctx, c, "next-inbox", q)
 }
+
 func (c *Client) AcknowledgeInbox(ctx context.Context, q storeprotocol.InboxReceipt) (struct{}, error) {
 	return call[struct{}](ctx, c, "acknowledge-inbox", q)
 }
+
 func (c *Client) ResolveWorkspaceContext(ctx context.Context, owner centerpolicy.Subject, id string) (storeprotocol.WorkspaceContextRoute, error) {
 	return call[storeprotocol.WorkspaceContextRoute](ctx, c, "resolve-workspace-context", storeprotocol.ChatAgentListRequest{Owner: owner, WorkspaceID: id})
 }
@@ -157,9 +173,11 @@ func (c *Client) PrepareDispatch(ctx context.Context, q storeprotocol.DispatchRe
 func (c *Client) Acknowledge(ctx context.Context, s storeprotocol.Session, job, id string) (storeprotocol.Job, error) {
 	return call[storeprotocol.Job](ctx, c, "acknowledge", storeprotocol.DispatchRequest{Session: s, JobID: job, DispatchID: id})
 }
+
 func (c *Client) MarkUnknown(ctx context.Context, s storeprotocol.Session, job, id string) (storeprotocol.Job, error) {
 	return call[storeprotocol.Job](ctx, c, "mark-unknown", storeprotocol.DispatchRequest{Session: s, JobID: job, DispatchID: id})
 }
+
 func (c *Client) Finish(ctx context.Context, s storeprotocol.Session, job, id string, r storeprotocol.Result) (storeprotocol.Job, error) {
 	return call[storeprotocol.Job](ctx, c, "finish", storeprotocol.DispatchRequest{Session: s, JobID: job, DispatchID: id, Result: r})
 }
@@ -347,4 +365,8 @@ func (c *Client) RevokeNode(ctx context.Context, q storeprotocol.RevokeNodeReque
 
 func (c *Client) WorkerExecutors(ctx context.Context, origin storeprotocol.ChatOrigin) ([]storeprotocol.AvailableExecutor, error) {
 	return call[[]storeprotocol.AvailableExecutor](ctx, c, "worker-executors", origin)
+}
+
+func (c *Client) ListReadyExecutors(ctx context.Context, q storeprotocol.ReadyExecutorsRequest) (storeprotocol.ReadyExecutorsPage, error) {
+	return call[storeprotocol.ReadyExecutorsPage](ctx, c, "list-ready-executors", q)
 }

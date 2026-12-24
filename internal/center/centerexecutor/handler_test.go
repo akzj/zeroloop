@@ -18,10 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerprotocol"
-
 	"github.com/akzj/zeroloop/internal/center/centerschedule"
 	"github.com/akzj/zeroloop/internal/centeridentity"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	storeimpl "github.com/akzj/zeroloop/internal/store"
 	"github.com/akzj/zeroloop/internal/store/storetest"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
@@ -60,7 +59,8 @@ func TestExecutorWSSAdmitsOnlyRepliesAndDisconnectsAfterRevocation(t *testing.T)
 		t.Fatal(err)
 	}
 	scheduler := centerschedule.Scheduler{CenterID: "center-a", Store: s}
-	handler := Handler{Identity: a, Scheduler: scheduler, ReconcileInterval: 10 * time.Millisecond}
+	wake := make(chan struct{}, 1)
+	handler := Handler{Subscribe: func(string) (<-chan struct{}, func()) { return wake, func() {} }, Identity: a, Scheduler: scheduler, ReconcileInterval: 10 * time.Millisecond}
 	stopped := make(chan struct{}, 2)
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() { stopped <- struct{}{} }()
@@ -107,6 +107,7 @@ func TestExecutorWSSAdmitsOnlyRepliesAndDisconnectsAfterRevocation(t *testing.T)
 	if _, err := s.SubmitSealedJob(ctx, storetest.Submission(storeprotocol.JobSpec{ID: "job-a", ExecutorID: "node-a", ContentRef: "opaque-a", Authorization: auth})); err != nil {
 		t.Fatal(err)
 	}
+	wake <- struct{}{}
 	offer := read(aConn)
 	if offer.Type != "offer" || offer.JobID != "job-a" || offer.ContentRef != "opaque-a" {
 		t.Fatalf("offer: %+v", offer)

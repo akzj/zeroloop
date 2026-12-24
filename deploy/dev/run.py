@@ -82,7 +82,7 @@ async def main(role):
             servers.append(await listen("0.0.0.0", 28443 + offset, "127.0.0.1", base + offset))
         servers.append(await listen("127.0.0.1", base + 4, "app", 28447))
         services = [supervise("center", ["-config", STACK / "center.json"], ("CENTER_OIDC_SECRET",),
-                              requires=(RUNTIME / "store/store.sock", RUNTIME / "notify/notify.sock", ENROLL_SOCKET))]
+                              requires=(RUNTIME / "store/store.sock", ENROLL_SOCKET))]
     elif role == "executor":
         private_dirs("executor", "tasks", "outbox")
         executor = RUNTIME / "executor"
@@ -94,14 +94,14 @@ async def main(role):
                      "-config", STACK / "tasks.json", "-shell-dir", "/runtime/tasks", "-outbox", "/runtime/outbox"],
                      requires=(executor / "certificate.pem", STACK / "trust.json"))]
     else:
-        private_dirs("store", "notify", "keys", "workers", "enrollment-gateway", "enrollment", "enrollment-store")
+        private_dirs("store", "keys", "workers", "enrollment-gateway", "enrollment", "enrollment-store")
         cfg = json.loads((STACK / "center.json").read_text())
         deployment = json.loads((STACK / "deployment.json").read_text())
         base = deployment["browser_ports"][0]
         worker = STACK / "worker"
         store_socket = RUNTIME / "store/store.sock"
         enrollment_store = RUNTIME / "enrollment-store/store.sock"
-        for socket in (store_socket, enrollment_store, RUNTIME / "notify/notify.sock", KEY_SOCKET, ENROLL_SOCKET):
+        for socket in (store_socket, enrollment_store, KEY_SOCKET, ENROLL_SOCKET):
             socket.unlink(missing_ok=True)
         for offset in (4, 5):
             servers.append(await listen("0.0.0.0", 28443 + offset, "127.0.0.1", base + offset))
@@ -116,8 +116,7 @@ async def main(role):
         elif deployment.get("migrate_worker_state"):
             worker_mode = ["-migrate-workspace-state"]
         services = [
-            supervise("store", ["-dir", "/runtime/store", "-enrollment-socket", enrollment_store, "-notify-socket", "/runtime/notify/notify.sock"]),
-            supervise("notify", ["-dir", "/runtime/notify"]),
+            supervise("store", ["-dir", "/runtime/store", "-enrollment-socket", enrollment_store]),
             supervise("enrollment", ["-config", STACK / "enrollment.json"],
                       ("ENROLLMENT_OIDC_SECRET", "KEY_SERVICE_AUTHORITY"), requires=(enrollment_store,)),
             supervise("key-service", ["-config", STACK / "key-service.json"],

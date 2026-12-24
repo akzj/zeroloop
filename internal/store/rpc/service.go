@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -40,6 +41,9 @@ func ServiceHandler(local http.Handler, store storeprotocol.Dispatch, config cen
 			dispatch.ServeHTTP(w, r)
 		case "center":
 			if centerOperation(r.URL.Path) {
+				if r.URL.Path == "/v1/list-ready-executors" {
+					r = r.WithContext(context.WithValue(r.Context(), callerKey{}, id))
+				}
 				local.ServeHTTP(w, r)
 				return
 			}
@@ -78,7 +82,7 @@ func centerOperation(path string) bool {
 		return false
 	}
 	switch strings.TrimPrefix(path, "/v1/") {
-	case "events", "handoff-workspace", "node-binding", "lookup", "evaluate-execution", "worker-sign-key",
+	case "events", "list-ready-executors", "handoff-workspace", "node-binding", "lookup", "evaluate-execution", "worker-sign-key",
 		"create-workspace", "list-workspaces", "create-agent", "list-agents", "append-message", "list-messages", "message-page", "read-agent-events",
 		"execution-policy", "change-policy-grant", "change-policy-delegation", "agent-executor-access", "set-agent-executor-access",
 		"record-tool-call", "list-tool-calls", "submit-sealed-job", "put-sealed", "get-sealed",

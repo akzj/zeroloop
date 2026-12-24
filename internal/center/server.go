@@ -22,7 +22,6 @@ import (
 	"github.com/akzj/zeroloop/internal/center/centerworker"
 	"github.com/akzj/zeroloop/internal/center/ui"
 	"github.com/akzj/zeroloop/internal/centeridentity"
-	"github.com/akzj/zeroloop/internal/centernotifyunix"
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centeroidc/statewire"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
@@ -39,11 +38,9 @@ type listenerConfig struct {
 type config struct {
 	StoreNetworkConfig      string         `json:"store_network_config"`
 	EnrollmentNetworkConfig string         `json:"enrollment_network_config"`
-	NotifyNetworkConfig     string         `json:"notify_network_config"`
 	StateDirectory          string         `json:"state_directory"`
 	CenterID                string         `json:"center_id"`
 	StoreSocket             string         `json:"store_socket"`
-	NotifySocket            string         `json:"notify_socket"`
 	Web                     listenerConfig `json:"web"`
 	Executor                listenerConfig `json:"executor"`
 	Enrollment              listenerConfig `json:"enrollment"`
@@ -143,9 +140,8 @@ func validate(c config) error {
 		return errors.New("incomplete or overlapping Center configuration")
 	}
 	if (c.StateDirectory != "" && !filepath.IsAbs(c.StateDirectory)) ||
-		(c.StoreNetworkConfig != "" && c.StateDirectory == "") ||
-		(c.NotifySocket != "" && c.NotifyNetworkConfig != "") {
-		return errors.New("invalid Center state directory or Notify transport")
+		(c.StoreNetworkConfig != "" && c.StateDirectory == "") {
+		return errors.New("invalid Center state directory")
 	}
 	admin, err := url.Parse(c.EnrollmentAdmin)
 	if err != nil || admin.Scheme != "https" || admin.Hostname() == "" || admin.User != nil || admin.Path != "" ||
@@ -236,26 +232,10 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	if err != nil {
 		return err
 	}
-	var notifications *centernotifyunix.Client
-	if c.NotifyNetworkConfig != "" {
-		origin, transport, err := centerservicetls.Dial(c.NotifyNetworkConfig, 3*time.Second)
-		if err != nil {
-			return err
-		}
-		notifications, err = centernotifyunix.NetworkClient(origin, transport)
-		if err != nil {
-			return err
-		}
-	} else if c.NotifySocket != "" {
-		notifications = centernotifyunix.NewClient(c.NotifySocket)
-	}
 	scheduler := centerschedule.Scheduler{CenterID: c.CenterID, Store: st, Authority: st}
 	executor := centerexecutor.Handler{Identity: identity, ReconcileInterval: time.Second}
-	if notifications != nil {
-		defer notifications.CloseIdleConnections()
-		executor.WatchHints = notifications.Watch
-		scheduler.Notify = notifications
-	}
+	hub := newEventHub(st)
+	executor.Subscribe = hub.subscribeExecutor
 	executor.Scheduler = scheduler
 	workers := &centerworker.Hub{Identity: workerIdentity}
 	workers.Relay = func(connCtx context.Context, worker string) {
@@ -286,9 +266,9 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	if err != nil {
 		return err
 	}
-	hub := newEventHub(st)
 	watchCtx, stopWatch := context.WithCancel(ctx)
 	defer stopWatch()
+	go hub.reconcileJobs(watchCtx, st, c.CenterID)
 	go st.WatchEvents(watchCtx, hub.connected, hub.notify)
 	webRoutes := newWebRouter(c, web, st, hub, workers, stateBroker, alerts, spa)
 	webTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{webCert}}

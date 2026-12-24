@@ -6,18 +6,12 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
-	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
-
-type Notifier interface {
-	Hint(centerprotocol.DispatchHint)
-}
 
 type Scheduler struct {
 	CenterID  string
 	Store     storeprotocol.Dispatch
-	Notify    Notifier
 	Authority centerpolicy.Authority
 }
 

@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"time"
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
@@ -14,16 +13,11 @@ import (
 // ErrDraining indicates that no offer was claimed by this SendNext call.
 var ErrDraining = errors.New("Executor session draining")
 
-func (c *Connection) SendNext(ctx context.Context, interval time.Duration, hints <-chan centerprotocol.DispatchHint, write func(centerprotocol.ExecutorFrame) error) error {
-	return c.SendNextUntilDrain(ctx, interval, hints, nil, write)
+func (c *Connection) SendNext(ctx context.Context, wake <-chan struct{}, write func(centerprotocol.ExecutorFrame) error) error {
+	return c.SendNextUntilDrain(ctx, wake, nil, write)
 }
 
-func (c *Connection) SendNextUntilDrain(ctx context.Context, interval time.Duration, hints <-chan centerprotocol.DispatchHint, drain <-chan struct{}, write func(centerprotocol.ExecutorFrame) error) error {
-	if interval <= 0 {
-		return storeprotocol.ErrInvalid
-	}
-	tick := time.NewTicker(interval)
-	defer tick.Stop()
+func (c *Connection) SendNextUntilDrain(ctx context.Context, wake <-chan struct{}, drain <-chan struct{}, write func(centerprotocol.ExecutorFrame) error) error {
 	for {
 		// Once a claim starts, finish sending it even if drain arrives during the RPC.
 		select {
@@ -51,21 +45,14 @@ func (c *Connection) SendNextUntilDrain(ctx context.Context, interval time.Durat
 		if !errors.Is(err, storeprotocol.ErrNotFound) {
 			return err
 		}
-		waiting := true
-		for waiting {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-drain:
-				return ErrDraining
-			case <-tick.C:
-				waiting = false
-			case hint, live := <-hints:
-				if !live {
-					hints = nil
-				} else if hint.ExecutorID == c.session.ExecutorID {
-					waiting = false
-				}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-drain:
+			return ErrDraining
+		case _, ok := <-wake:
+			if !ok {
+				return context.Canceled
 			}
 		}
 	}

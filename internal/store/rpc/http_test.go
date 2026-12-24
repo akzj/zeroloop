@@ -12,12 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/storeclient"
-
 	"github.com/akzj/zeroloop/internal/center/centerschedule"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	storeimpl "github.com/akzj/zeroloop/internal/store"
 	"github.com/akzj/zeroloop/internal/store/storetest"
+	"github.com/akzj/zeroloop/internal/storeclient"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
@@ -84,11 +83,11 @@ func TestSeparateClientsShareStoreOverSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer current.Close()
-	if err := previous.SendNext(ctx, time.Millisecond, nil, func(centerprotocol.ExecutorFrame) error { t.Error("stale offer"); return nil }); !errors.Is(err, storeprotocol.ErrFenced) {
+	if err := previous.SendNext(ctx, nil, func(centerprotocol.ExecutorFrame) error { t.Error("stale offer"); return nil }); !errors.Is(err, storeprotocol.ErrFenced) {
 		t.Fatalf("old reconciliation = %v", err)
 	}
 	var offer centerprotocol.ExecutorFrame
-	if err := current.SendNext(ctx, time.Millisecond, nil, func(frame centerprotocol.ExecutorFrame) error { offer = frame; return nil }); err != nil {
+	if err := current.SendNext(ctx, nil, func(frame centerprotocol.ExecutorFrame) error { offer = frame; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if offer.JobID != "job" || offer.ContentRef != "opaque-ref" {
@@ -106,7 +105,7 @@ func TestSeparateClientsShareStoreOverSocket(t *testing.T) {
 	if _, err := a.RevokeExecutor(ctx, "operator", "node-a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := current.SendNext(ctx, time.Millisecond, nil, func(centerprotocol.ExecutorFrame) error { t.Error("revoked offer"); return nil }); !errors.Is(err, storeprotocol.ErrFenced) {
+	if err := current.SendNext(ctx, nil, func(centerprotocol.ExecutorFrame) error { t.Error("revoked offer"); return nil }); !errors.Is(err, storeprotocol.ErrFenced) {
 		t.Fatalf("reconcile after revoke = %v", err)
 	}
 	if events, err := b.AuditAfter(ctx, 0, 10); err != nil || len(events) != 2 || events[1].Action != storeprotocol.AccessRevoked {

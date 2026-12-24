@@ -12,10 +12,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerprotocol"
-
 	"github.com/akzj/zeroloop/internal/center/centerschedule"
 	"github.com/akzj/zeroloop/internal/centeridentity"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/coder/websocket"
 )
@@ -24,7 +23,7 @@ type Handler struct {
 	Identity          *centeridentity.Authenticator
 	Scheduler         centerschedule.Scheduler
 	ReconcileInterval time.Duration
-	WatchHints        func(context.Context) <-chan centerprotocol.DispatchHint
+	Subscribe         func(string) (<-chan struct{}, func())
 }
 
 // Mount only on the Executor TLS listener configured with that role's private
@@ -92,14 +91,16 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	resultWritten := make(chan struct{}, 1)
 	drain := make(chan struct{})
 	var stopDispatch sync.Once
-	var hints <-chan centerprotocol.DispatchHint
-	if h.WatchHints != nil {
-		hints = h.WatchHints(ctx)
+	var wake <-chan struct{}
+	if h.Subscribe != nil {
+		var unsubscribe func()
+		wake, unsubscribe = h.Subscribe(principal.Node().ID)
+		defer unsubscribe()
 	}
 	go func() {
 		for ctx.Err() == nil {
 			var cancellation centerprotocol.ExecutorFrame
-			err := c.SendNextUntilDrain(ctx, h.ReconcileInterval, hints, drain, func(frame centerprotocol.ExecutorFrame) error {
+			err := c.SendNextUntilDrain(ctx, wake, drain, func(frame centerprotocol.ExecutorFrame) error {
 				cancellation = centerprotocol.ExecutorFrame{Type: "cancel", JobID: frame.JobID, DispatchID: frame.DispatchID}
 				return write(frame)
 			})

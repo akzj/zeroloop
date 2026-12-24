@@ -13,7 +13,6 @@ services:
       - .:/runner:ro
       - internal:/runtime
       - store:/runtime/store
-      - notify:/runtime/notify
       - enrollment:/runtime/enrollment-gateway
     networks: [services]
   center:
@@ -28,7 +27,6 @@ services:
       - .:/runner:ro
       - center:/runtime
       - store:/runtime/store
-      - notify:/runtime/notify
       - enrollment:/runtime/enrollment-gateway:ro
     networks: [services, edge]
   executor:
@@ -71,7 +69,6 @@ networks:
 volumes:
   internal:
   store:
-  notify:
   enrollment:
   center:
   edge:

@@ -28,7 +28,7 @@ func TestTwoCentersReconcileLostHintAndFenceOldConnection(t *testing.T) {
 	}
 	take(t, aOld)
 	bCurrent := attach(t, b, "executor-a")
-	if err := aOld.SendNext(ctx, time.Millisecond, nil, func(centerprotocol.ExecutorFrame) error {
+	if err := aOld.SendNext(ctx, nil, func(centerprotocol.ExecutorFrame) error {
 		t.Error("stale connection wrote offer")
 		return nil
 	}); !errors.Is(err, storeprotocol.ErrFenced) {
@@ -86,7 +86,7 @@ func TestRevokeBlocksFurtherDispatchAndReply(t *testing.T) {
 	if _, err := s.RevokeExecutor(t.Context(), "admin", "executor-a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SendNext(t.Context(), time.Millisecond, nil, func(centerprotocol.ExecutorFrame) error { t.Error("wrote after revoke"); return nil }); !errors.Is(err, storeprotocol.ErrFenced) {
+	if err := c.SendNext(t.Context(), nil, func(centerprotocol.ExecutorFrame) error { t.Error("wrote after revoke"); return nil }); !errors.Is(err, storeprotocol.ErrFenced) {
 		t.Fatalf("write after revoke = %v", err)
 	}
 	if _, err := c.Acknowledge(t.Context(), "job-one", job.DispatchID); !errors.Is(err, storeprotocol.ErrFenced) {
@@ -106,7 +106,7 @@ func TestWriteFailureDoesNotReturnToPending(t *testing.T) {
 	c := attach(t, a, "executor-a")
 	q := submit(t, s, "job-one")
 	failure := errors.New("write outcome unknown")
-	if err := c.SendNext(t.Context(), time.Millisecond, nil, func(centerprotocol.ExecutorFrame) error { return failure }); !errors.Is(err, failure) {
+	if err := c.SendNext(t.Context(), nil, func(centerprotocol.ExecutorFrame) error { return failure }); !errors.Is(err, failure) {
 		t.Fatalf("write failure = %v", err)
 	}
 	if job, err := s.Job(t.Context(), "job-one"); err != nil || job.State != storeprotocol.ResultUnknown {
@@ -161,7 +161,7 @@ func take(t *testing.T, c *Connection) centerprotocol.ExecutorFrame {
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	var offer centerprotocol.ExecutorFrame
-	if err := c.SendNext(ctx, time.Millisecond, nil, func(frame centerprotocol.ExecutorFrame) error { offer = frame; return nil }); err != nil {
+	if err := c.SendNext(ctx, nil, func(frame centerprotocol.ExecutorFrame) error { offer = frame; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	return offer
@@ -171,7 +171,7 @@ func none(t *testing.T, c *Connection) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Millisecond)
 	defer cancel()
-	if err := c.SendNext(ctx, time.Millisecond, nil, func(centerprotocol.ExecutorFrame) error {
+	if err := c.SendNext(ctx, nil, func(centerprotocol.ExecutorFrame) error {
 		t.Error("unexpected repeated offer")
 		return nil
 	}); !errors.Is(err, context.DeadlineExceeded) {
@@ -207,7 +207,7 @@ func TestDrainPreservesClaimAlreadyInFlight(t *testing.T) {
 	scheduler := Scheduler{CenterID: "center-a", Store: drainDuringClaimStore{s, func() { close(drain) }}}
 	connection := attach(t, scheduler, "executor-a")
 	var offer centerprotocol.ExecutorFrame
-	if err := connection.SendNextUntilDrain(ctx, time.Millisecond, nil, drain, func(frame centerprotocol.ExecutorFrame) error {
+	if err := connection.SendNextUntilDrain(ctx, nil, drain, func(frame centerprotocol.ExecutorFrame) error {
 		offer = frame
 		return nil
 	}); err != nil || offer.JobID != "job-first" {
@@ -216,7 +216,7 @@ func TestDrainPreservesClaimAlreadyInFlight(t *testing.T) {
 	if job, err := connection.Finish(ctx, offer.JobID, offer.DispatchID, storeprotocol.Result{}); err != nil || job.State != storeprotocol.Finished {
 		t.Fatalf("in-flight result: %v, %v", job.State, err)
 	}
-	if err := connection.SendNextUntilDrain(ctx, time.Millisecond, nil, drain, func(centerprotocol.ExecutorFrame) error {
+	if err := connection.SendNextUntilDrain(ctx, nil, drain, func(centerprotocol.ExecutorFrame) error {
 		t.Error("draining session sent another offer")
 		return nil
 	}); !errors.Is(err, ErrDraining) {

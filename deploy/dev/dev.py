@@ -233,7 +233,7 @@ class Stack:
         }
         write_json(cfg / "center.json", {
             **listeners, "center_id": "local-center", "store_socket": "/runtime/store/store.sock",
-            "notify_socket": "/runtime/notify/notify.sock", "web_origin": self.center, "viewer_origin": self.viewer,
+            "web_origin": self.center, "viewer_origin": self.viewer,
             "executor_domain": "zeroloop.local", "executor_ca": "/stack/enroll-ca.pem",
             "enrollment_socket": "/runtime/enrollment-gateway/service.sock",
             "enrollment_upstream": "app:28450", "enrollment_admin_origin": self.enrollment,

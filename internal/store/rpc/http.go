@@ -25,6 +25,9 @@ type Store interface {
 // Handler must be served only on a private Unix socket, using Listen.
 func Handler(s Store) http.Handler {
 	m := dispatchRoutes(s)
+	if ready, ok := s.(storeprotocol.ReadyExecutors); ok {
+		bind(m, "list-ready-executors", ready.ListReadyExecutors)
+	}
 	bind(m, "register", func(ctx context.Context, q storeprotocol.RegistrationRequest) (storeprotocol.Executor, error) {
 		return s.RegisterExecutor(ctx, q.Actor, q.ID, q.Name)
 	})
@@ -282,6 +285,8 @@ func writeError(w http.ResponseWriter, err error) {
 
 func owns(center string, q any) bool {
 	switch x := q.(type) {
+	case storeprotocol.ReadyExecutorsRequest:
+		return x.CenterID == center
 	case storeprotocol.AttachRequest:
 		return x.Center == center
 	case storeprotocol.Session:

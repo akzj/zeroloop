@@ -202,3 +202,40 @@ func (j *JSON) listJobs(ctx context.Context, after string, matches func(storepro
 	}
 	return page, nil
 }
+
+// ListReadyExecutors scans once per page across all current sessions of a Center.
+// Session changes during pagination are reconciled by the next pass.
+func (j *JSON) ListReadyExecutors(ctx context.Context, q storeprotocol.ReadyExecutorsRequest) (storeprotocol.ReadyExecutorsPage, error) {
+	var page storeprotocol.ReadyExecutorsPage
+	if !validID.MatchString(q.CenterID) || q.After != "" && !validID.MatchString(q.After) {
+		return page, storeprotocol.ErrInvalid
+	}
+	j.mu.Lock()
+	if err := j.check(ctx); err != nil {
+		j.mu.Unlock()
+		return page, err
+	}
+	seen := make(map[string]struct{})
+	for _, job := range j.state.Jobs {
+		id := job.Spec.ExecutorID
+		if id <= q.After || job.State != storeprotocol.Pending || job.CancelRequested {
+			continue
+		}
+		s := j.state.Sessions[id]
+		if s.CenterID != q.CenterID || s.Closed || j.state.Executors[id].State != storeprotocol.Active {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		page.IDs = append(page.IDs, id)
+	}
+	j.mu.Unlock()
+	slices.Sort(page.IDs)
+	if len(page.IDs) > 512 {
+		page.IDs = page.IDs[:512]
+		page.Next = page.IDs[511]
+	}
+	return page, nil
+}

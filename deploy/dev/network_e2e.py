@@ -108,7 +108,7 @@ def run(state, dex):
     cfg, bins, logs = (state / name for name in ("config", "bin", "logs"))
     for directory in (cfg, bins, logs):
         directory.mkdir(mode=0o700)
-    names = ("store", "notify", "enrollment", "key-service", "center", "viewer", "worker", "executor")
+    names = ("store", "enrollment", "key-service", "center", "viewer", "worker", "executor")
     subprocess.run(["go", "build", "-o", str(bins) + "/", *("./cmd/zeroloop-" + name for name in names)],
                    cwd=ROOT, check=True, timeout=180)
     dirs = {name: state / name for name in (*names, "replacement", "stream-center")}
@@ -149,15 +149,14 @@ def run(state, dex):
         stack.enrollment = "https://" + public["admin"]
         stack.issuer = "https://" + public["dex"] + "/dex"
 
-        ids = ("store", "center", "stream-center", "key-service", "enrollment", "worker", "replacement", "viewer")
+        ids = ("dispatch", "center", "stream-center", "key-service", "enrollment", "worker", "replacement", "viewer")
         uris = {name: f"spiffe://zeroloop.test/service/{name}" for name in ids}
         creds = {name: services_pki.leaf(name + "-client", "URI:" + uris[name], "clientAuth") for name in ids}
         endpoints = {name: local_address(f"127.0.0.{i}") for i, name in enumerate(
-            ("store", "notify", "enrollment", "key-service"), 10)}
+            ("store", "enrollment", "key-service"), 10)}
         roles = {
-            "store": {"center": "center", "stream-center": "center", "key-service": "key-service", "enrollment": "enrollment",
+            "store": {"dispatch": "dispatch", "center": "center", "stream-center": "center", "key-service": "key-service", "enrollment": "enrollment",
                       "worker": "worker", "replacement": "worker"},
-            "notify": {"center": "", "stream-center": "", "store": "store"},
             "enrollment": {"center": "center", "stream-center": "center"},
             "key-service": {"enrollment": "authority", "worker": f"worker:{WORKER}",
                             "replacement": f"worker:{REPLACEMENT_WORKER}", "viewer": "viewer"},
@@ -212,9 +211,8 @@ def run(state, dex):
                 return False
 
         wait_for(lambda: probe(public["dex"]), "Dex listener")
-        store_args = [binary("store"), "-dir", dirs["store"], "-network-config", server_config("store"), "-notify-network-config", dial("store", "notify")]
+        store_args = [binary("store"), "-dir", dirs["store"], "-network-config", server_config("store")]
         store = start("store", store_args, osenv)
-        notify = start("notify", [binary("notify"), "-dir", dirs["notify"], "-network-config", server_config("notify")], osenv)
         wait_for(lambda: probe(endpoints["store"]), "Store private listener")
         binding_key, binding_pub = cfg / "binding-key.pem", cfg / "binding-public.pem"
         openssl("genpkey", "-algorithm", "ed25519", "-out", binding_key)
@@ -238,7 +236,7 @@ def run(state, dex):
         start("key-service", [binary("key-service"), "-config", key_cfg], {**osenv, "ZEROLOOP_VAULT_TOKEN": "unused-fixture"})
         center_cfg = configure("center", {"web": listener(public["center"]), "executor": listener(ports["executor"]),
             "worker": listener(ports["worker"]), "enrollment": listener(ports["redeem"]), "center_id": "center",
-            "store_network_config": dial("center", "store"), "notify_network_config": dial("center", "notify"),
+            "store_network_config": dial("center", "store"),
             "enrollment_network_config": dial("center", "enrollment"), "state_directory": str(dirs["center"]),
             "web_origin": stack.center, "viewer_origin": stack.viewer, "enrollment_admin_origin": stack.enrollment,
             "enrollment_upstream": redemption, "executor_ca": str(enrollment_pki.cert), "executor_domain": "zeroloop.test",
@@ -254,7 +252,6 @@ def run(state, dex):
                           state_directory=str(dirs["stream-center"]),
                           store_network_config=dial("stream-center", "store"),
                           enrollment_network_config=dial("stream-center", "enrollment"))
-        stream_cfg["notify_network_config"] = dial("stream-center", "notify")
         start("stream-center", [binary("center"), "-config", configure("stream-center", stream_cfg)], center_env)
         start("viewer", [binary("viewer"), "-listen", public["viewer"], "-origin", stack.viewer, "-tls-cert", cert,
               "-tls-key", key, "-oidc-issuer", stack.issuer, "-oidc-client-id", "viewer",
@@ -320,9 +317,11 @@ def run(state, dex):
             except urllib.error.HTTPError as error:
                 assert error.code == status, (error.code, status, path)
 
-        reject(403, "store", "notify", "/v1/hints", {"ExecutorID": EXECUTOR})
-        reject(403, "store", "notify", "/v1/agent-hints")
-        reject(403, "center", "notify", "/v1/agent-hints", {})
+        for peer in ("dispatch", "worker", "key-service", "enrollment"):
+            reject(404, peer, "store", "/v1/events")
+            reject(404, peer, "store", "/v1/list-ready-executors", {"center_id": "center"})
+        reject(403, "center", "store", "/v1/list-ready-executors", {"center_id": "stream-center"})
+        reject(405, "center", "store", "/v1/events", {})
         reject(404, "key-service", "store", "/v1/append-message", {})
         for peer in ("center", "key-service", "worker"):
             for operation in ("enroll-node", "revoke-node", "apply-node-route"):
@@ -390,7 +389,9 @@ def run(state, dex):
               "-renew-url", "https://" + ports["redeem"], "-renew-ca", public_pki.cert, "-node-ca", enrollment_pki.cert,
               "-binding-root", binding_pub, "-hpke-key", dirs["executor"] / "current.key",
               "-outbox", dirs["executor"] / "outbox", "-config", tasks, "-shell-dir", dirs["executor"]]
-        executor = start("executor", executor_args, osenv)
+        remote_args = executor_args.copy()
+        remote_args[remote_args.index("-url") + 1] = "https://" + stream_ports["executor"]
+        executor = start("executor", remote_args, osenv)
         wait_for(lambda: (dirs["executor"] / "certificate.pem").read_bytes() != old_certificate,
                  "Executor certificate renewal through Center TCP passthrough")
         print("Executor renewed its certificate through Center TCP passthrough", flush=True)
@@ -483,21 +484,28 @@ def run(state, dex):
         with stream_events(agent + "/events") as live:
             kind, cursor, initial = next_event(live)
             assert kind == "chat-page" and initial["messages"] == []
-            # Observe the independent hint stream so polling alone cannot pass.
-            with peer_request("center", "notify", "/v1/agent-hints") as hints:
-                assert hints.readline() == b"\n"
+            # Observe both subscriptions directly so periodic reconciliation alone cannot pass.
+            with peer_request("center", "store", "/v1/events") as first, \
+                    peer_request("stream-center", "store", "/v1/events") as second:
+                assert first.readline() == second.readline() == b"\n"
                 job_id, viewer_path, output = job(stream=live)
-                missing = {"chat.message.created", "chat.receipt.updated", "tool.call.updated", "job.state.changed"}
-                deadline = time.monotonic() + 12
-                while missing and time.monotonic() < deadline:
-                    line = hints.readline()
-                    assert line, "Notify stream closed"
-                    if line.strip():
-                        hint = json.loads(line)
-                        assert set(hint) <= {"type", "workspace_id", "agent_id"}
-                        if hint["workspace_id"] == WORKSPACE and hint.get("agent_id", AGENT) == AGENT:
-                            missing.discard(hint["type"])
-                assert not missing, missing
+                for events in (first, second):
+                    missing = {"chat.message.created", "chat.receipt.updated", "tool.call.updated",
+                               "job.available", "job.state.changed", "job.output.updated"}
+                    deadline = time.monotonic() + 12
+                    while missing and time.monotonic() < deadline:
+                        line = events.readline()
+                        assert line, "Store stream closed"
+                        if line.strip():
+                            event = json.loads(line)
+                            assert set(event) <= {"type", "workspace_id", "agent_id", "executor_id", "job_id"}
+                            assert event["workspace_id"] == WORKSPACE and event.get("agent_id", AGENT) == AGENT
+                            if event["type"].startswith("job."):
+                                assert event["job_id"] == job_id and event["executor_id"] == EXECUTOR
+                            missing.discard(event["type"])
+                    assert not missing, missing
+            with peer_request("center", "store", "/v1/job", {"Key": job_id}) as response:
+                assert json.load(response)["issued_to"]["center_id"] == "stream-center"
         with stream_events(agent + "/events", cursor) as resumed:
             kind, _, page = next_event(resumed)
             assert kind == "chat-page" and page["messages"] and page["received_through"] > 0
@@ -521,6 +529,8 @@ def run(state, dex):
         assert result.returncode == 0 and result.stdout.encode() == output, result.stderr
         print("OIDC, chat, execution, Viewer and approval verified over private HTTPS", flush=True)
 
+        stop(executor)
+        executor = start("executor-on-primary", executor_args, osenv)
         job(scenario="cancel")
         job(scenario="disconnect")
         print("Pushed execution cancellation and result recovery after Center restart verified", flush=True)
@@ -582,11 +592,6 @@ def run(state, dex):
         owner_progress(disconnect=True)
         print("Viewer progress, refresh, disconnect and single execution verified", flush=True)
 
-        with stream_events(agent + "/events") as live:
-            assert next_event(live)[0] == "chat-page"
-            stop(notify)
-            job(stream=live)
-        print("Task finished through reconciliation while Notify was stopped", flush=True)
         stop(store)
         start("store-restart", store_args, osenv)
         wait_for(lambda: probe(endpoints["store"]), "restarted Store")
@@ -598,6 +603,9 @@ def run(state, dex):
         stack.login(browser, stack.center, True)
         assert request(stack.viewer, viewer_path) == output
         assert any(item["spec"]["id"] == job_id for item in json.loads(request(stack.center, "/v1/jobs"))["jobs"])
+        with stream_events(agent + "/events") as live:
+            assert next_event(live)[0] == "chat-page"
+            job(stream=live)
         print("Remote Store restarted and durable records remained readable", flush=True)
         stop(enrollment)
         with peer_request("worker", "key-service", "/v1/read",

@@ -1,0 +1,49 @@
+.panel {
+  min-width: 0;
+  padding: 1.1rem;
+  border: 1px solid #39393e;
+  border-radius: 10px;
+  background: #222225;
+  font-variant-numeric: tabular-nums;
+}
+
+.row, .controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .75rem;
+  justify-content: space-between;
+  font-size: .85rem;
+}
+
+.controls button {
+  background: #b7c9fa;
+  color: #172443;
+  font: inherit;
+  font-weight: 600;
+  border: 0;
+  border-radius: 5px;
+  padding: .45rem .9rem;
+  cursor: pointer;
+}
+
+.controls input { accent-color: #b7c9fa; vertical-align: middle; }
+.panel h2 { font-size: 1rem; margin: 0; overflow-wrap: anywhere; }
+.panel p, .time, .counts dt { color: #b2b2bc; font-size: .81rem; }
+.panel p { margin: .7rem 0 0; }
+.live { color: #83d6b0; }
+.panel .warning, .warning { color: #efbd80; }
+.counts {
+  display: grid;
+  gap: .8rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8.5rem), 1fr));
+  margin: 1rem 0 0;
+}
+.counts dd { margin: .12rem 0 0; font-size: 1.65rem; overflow-wrap: anywhere; }
+.scroll { overflow-x: auto; margin-top: 1rem; }
+.scroll table { width: 100%; border-collapse: collapse; font-size: .81rem; white-space: nowrap; }
+.scroll th, .scroll td { padding: .6rem .45rem; border-bottom: 1px solid #39393e; text-align: right; }
+.scroll th { font-weight: 500; }
+.scroll th:first-child { text-align: left; padding-left: 0; }
+.scroll thead { color: #b2b2bc; }
+.scroll tbody tr:hover { background: #2a2b30; }

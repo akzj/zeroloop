@@ -27,7 +27,7 @@ func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, even
 	})
 
 	api := router.Group("/v1")
-	getHTTP(api, "/session", sessionHandler(web))
+	getHTTP(api, "/session", sessionHandler(web, c.isAdmin))
 	getHTTP(api, "/agent-state", streamAgentState(web, broker))
 
 	jobs := api.Group("/jobs")
@@ -56,7 +56,7 @@ func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, even
 	admin.POST("/policy/grant", serveHTTP(adminPolicyChange(web, c.WebOrigin, store.ChangePolicyGrant)))
 	admin.POST("/policy/delegation", serveHTTP(adminPolicyChange(web, c.WebOrigin, store.ChangePolicyDelegation)))
 	admin.POST("/workspace-handoff", serveHTTP(adminWorkspaceHandoff(c.WebOrigin, store)))
-	getHTTP(admin, "/status", runtimeStatus(store, events))
+	getHTTP(admin, "/status", runtimeStatus(store, events, c.CenterID))
 	getHTTP(admin, "/alerts", adminAlertsHandler(web, alerts))
 	return router
 }

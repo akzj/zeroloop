@@ -1,18 +1,19 @@
 import { useEffect, useState } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
-import { fetchSession, type Session } from './api'
+import { fetchSession, type Login } from './api'
 import { AppShell } from './layout/AppShell'
 import { Workbench } from './layout/Workbench'
 import { Admin } from './pages/Admin'
 import { Alerts } from './pages/Alerts'
 import { Chat } from './pages/Chat'
 import { Home } from './pages/Home'
+import { Status } from './pages/Status'
 import { Jobs } from './pages/Jobs'
 import { Workspaces } from './pages/Workspaces'
 import styles from './App.module.css'
 
 export default function App() {
-  const [session, setSession] = useState<Session | null>(null)
+  const [session, setSession] = useState<Login | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -55,8 +56,11 @@ export default function App() {
           <Route path=":ws/agents/:agent" element={<Chat />} />
         </Route>
         <Route path="jobs" element={<Jobs />} />
-        <Route path="alerts" element={<Alerts />} />
-        <Route path="admin" element={<Admin />} />
+        {session.admin && <>
+          <Route path="alerts" element={<Alerts />} />
+          <Route path="admin" element={<Admin />} />
+          <Route path="status" element={<Status />} />
+        </>}
       </Route>
       <Route path="*" element={<Navigate to="/app" replace />} />
     </Routes>

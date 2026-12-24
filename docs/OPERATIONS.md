@@ -2,10 +2,15 @@
 
 ## 从状态接口判断影响范围
 
+管理员登录后，从顶部 **Status** 打开 `/app/status`。页面默认每次请求结束 10 秒后再刷新。取消勾选 **Every 10s** 可暂停定时刷新，点击 **Refresh** 可立即取样。页面隐藏时停止请求，返回时重新读取。读取失败会清除旧快照，避免把历史数据当成当前状态。
+
+先看 Center 标识和事件流连接，再看 Store 的丢弃次数。RPC 表按错误数、调用次数降序排列，平均耗时取累计微秒数除以调用次数，再换算为毫秒。若负载均衡将两次请求发送到不同副本，Center 与 RPC 统计不能直接相减。
+
 使用 Center 管理员的 OIDC 会话访问 `GET /v1/admin/status`。响应为禁止缓存的 JSON。未登录返回 401，普通用户返回 403，读取总线状态失败返回 503。接口本身依赖 Store，不适合作为进程存活探针。
 
 | 字段 | 范围与读法 |
 | --- | --- |
+| `center_id` | 响应请求的 Center 配置标识。 |
 | `center` | 当前副本的 `stream_online`、累计建流次数 `stream_connections` 和接收提示数 `events_received`。当前订阅数分为 `executor_connections`、`worker_relays`、`chat_streams`、`active_dispatches`。同一节点的新旧连接可能短暂重叠。 |
 | `store_rpc` | 当前 Center 的 Store 客户端按操作累计 `calls`、`errors`、`not_found`、`total_us`、`max_us`。空收件箱等未找到结果单独计数。查询本接口也会增加 `event-stats` 调用次数。 |
 | `event_bus` | Store 进程的发布次数 `published`、按订阅计的丢弃次数 `dropped`、当前订阅数 `subscribers`。多个 Center 看到同一组 Store 计数。 |

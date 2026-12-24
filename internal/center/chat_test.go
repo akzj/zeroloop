@@ -281,11 +281,21 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		return data
 	}
 
+	for cli, want := range map[*http.Client]string{ownerClient: "true", otherClient: "false"} {
+		resp, err := cli.Get(cfg.WebOrigin + "/v1/session")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.Header.Get("X-Zeroloop-Admin") != want || resp.Header.Get("Cache-Control") != "no-store" {
+			t.Fatalf("wrong session metadata: %v", resp.Header)
+		}
+	}
 	adminStatusURL := cfg.WebOrigin + "/v1/admin/status"
 	doJSON(client, http.MethodGet, adminStatusURL, "", http.StatusUnauthorized)
 	doJSON(otherClient, http.MethodGet, adminStatusURL, "", http.StatusForbidden)
 	status := doJSON(ownerClient, http.MethodGet, adminStatusURL, "", http.StatusOK)
-	if !bytes.Contains(status, []byte(`"event_bus"`)) || !bytes.Contains(status, []byte(`"store_rpc"`)) {
+	if !bytes.Contains(status, []byte(`"center_id":"local-center"`)) || !bytes.Contains(status, []byte(`"event_bus"`)) || !bytes.Contains(status, []byte(`"store_rpc"`)) {
 		t.Fatalf("missing runtime metrics: %s", status)
 	}
 	doJSON(client, http.MethodGet, cfg.WebOrigin+"/v1/admin/enrollment", "", http.StatusUnauthorized)

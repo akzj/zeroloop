@@ -36,7 +36,7 @@ func (h *eventHub) stats() liveStats {
 	return stats
 }
 
-func runtimeStatus(st *storeclient.Client, h *eventHub) http.HandlerFunc {
+func runtimeStatus(st *storeclient.Client, h *eventHub, centerID string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		bus, err := st.EventStats(r.Context())
@@ -45,6 +45,6 @@ func runtimeStatus(st *storeclient.Client, h *eventHub) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"center": h.stats(), "store_rpc": st.RPCStats(), "event_bus": bus})
+		_ = json.NewEncoder(w).Encode(map[string]any{"center_id": centerID, "center": h.stats(), "store_rpc": st.RPCStats(), "event_bus": bus})
 	}
 }

@@ -1,10 +1,10 @@
 import { Link } from 'react-router-dom'
-import type { Session } from '../api'
+import type { Login } from '../api'
 import styles from './Page.module.css'
 import chatStyles from './Chat.module.css'
 
 type Props = {
-  session: Session
+  session: Login
 }
 
 export function Home({ session }: Props) {
@@ -18,10 +18,10 @@ export function Home({ session }: Props) {
         <Link className={chatStyles.link} to="/app/workspaces">
           Workspaces
         </Link>
-        {' · '}
-        <Link className={chatStyles.link} to="/app/admin">
-          Admin (issue Worker)
-        </Link>
+        {session.admin && <>
+          {' · '}
+          <Link className={chatStyles.link} to="/app/admin">Admin</Link>
+        </>}
       </p>
       <dl className={styles.meta}>
         <div>

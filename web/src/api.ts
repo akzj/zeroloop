@@ -29,7 +29,7 @@ export type ChatMessage = {
   workspace_seq?: number
 }
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
+async function request(path: string, init?: RequestInit): Promise<Response> {
   const res = await fetch(path, {
     credentials: 'same-origin',
     headers: { Accept: 'application/json', ...(init?.headers ?? {}) },
@@ -43,14 +43,41 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
     const body = await res.text()
     throw new Error(body.trim() || `${res.status}`)
   }
+  return res
+}
+
+async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await request(path, init)
   if (res.status === 204) {
     return undefined as T
   }
   return (await res.json()) as T
 }
 
-export async function fetchSession(signal?: AbortSignal): Promise<Session> {
-  return api<Session>('/v1/session', { signal })
+export type Login = Session & { admin: boolean }
+
+export async function fetchSession(signal?: AbortSignal): Promise<Login> {
+  const res = await request('/v1/session', { signal })
+  return { ...await res.json(), admin: res.headers.get('X-Zeroloop-Admin') === 'true' }
+}
+
+export type RuntimeStatus = {
+  center_id: string
+  center: {
+    stream_online: boolean
+    stream_connections: number
+    events_received: number
+    executor_connections: number
+    worker_relays: number
+    chat_streams: number
+    active_dispatches: number
+  }
+  event_bus: { published: number; dropped: number; subscribers: number }
+  store_rpc: Record<string, { calls: number; errors: number; not_found: number; total_us: number; max_us: number }>
+}
+
+export function fetchStatus(signal: AbortSignal): Promise<RuntimeStatus> {
+  return api('/v1/admin/status', { signal })
 }
 
 export async function logout(): Promise<void> {

@@ -1,10 +1,10 @@
 import { NavLink, Outlet, useMatch } from 'react-router-dom'
-import type { Session } from '../api'
+import type { Login } from '../api'
 import { logout } from '../api'
 import styles from './AppShell.module.css'
 
 type Props = {
-  session: Session
+  session: Login
 }
 
 export function AppShell({ session }: Props) {
@@ -23,12 +23,11 @@ export function AppShell({ session }: Props) {
           <NavLink to="/app/jobs" className={navClass}>
             Jobs
           </NavLink>
-          <NavLink to="/app/alerts" className={navClass}>
-            Alerts
-          </NavLink>
-          <NavLink to="/app/admin" className={navClass}>
-            Admin
-          </NavLink>
+          {session.admin && <>
+            <NavLink to="/app/status" className={navClass}>Status</NavLink>
+            <NavLink to="/app/alerts" className={navClass}>Alerts</NavLink>
+            <NavLink to="/app/admin" className={navClass}>Admin</NavLink>
+          </>}
         </nav>
         <div className={styles.session}>
           <span className={styles.subject} title={session.Issuer}>

@@ -15,7 +15,7 @@ import (
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
-func sessionHandler(web *centeroidc.Web) http.HandlerFunc {
+func sessionHandler(web *centeroidc.Web, isAdmin func(centerpolicy.Subject) bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		sub, err := web.User(r)
@@ -24,6 +24,7 @@ func sessionHandler(web *centeroidc.Web) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-Zeroloop-Admin", strconv.FormatBool(isAdmin(sub)))
 		_ = json.NewEncoder(w).Encode(sub)
 	}
 }

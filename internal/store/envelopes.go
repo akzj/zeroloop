@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/akzj/zeroloop/internal/event"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
@@ -58,10 +59,10 @@ func (j *JSON) SubmitSealedJob(ctx context.Context, q storeprotocol.SealedJobSub
 	next.Jobs = cloneMap(next.Jobs)
 	next.Envelopes = cloneMap(next.Envelopes)
 	next.Sealed = cloneMap(next.Sealed)
-	next.setJob(job)
+	next.Jobs[job.Spec.ID] = job
 	next.Envelopes[q.Spec.ID] = append(json.RawMessage(nil), q.Envelope...)
 	next.Sealed[q.Spec.ContentRef] = cloneSealed(q.Content)
-	if err := j.publish(next); err != nil {
+	if err := j.publish(next, jobChange(job, event.JobAvailable), jobChange(job, event.JobStateChanged)); err != nil {
 		return storeprotocol.Job{}, err
 	}
 	return job, nil

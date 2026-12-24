@@ -12,7 +12,7 @@ import (
 	"slices"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
-	"github.com/akzj/zeroloop/internal/centerprotocol"
+	"github.com/akzj/zeroloop/internal/event"
 	"github.com/akzj/zeroloop/internal/jsonfile"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/protocol"
@@ -43,9 +43,11 @@ type agentChat struct {
 func validSubject(s centerpolicy.Subject) bool {
 	return s.Issuer != "" && s.ID != "" && len(s.Issuer) <= 2048 && len(s.ID) <= 255
 }
+
 func sameSubject(a, b centerpolicy.Subject) bool { return a == b }
 
 func (j *JSON) chatRoot() string { return j.path + ".chat" }
+
 func (j *JSON) prepareChat() error {
 	for _, path := range []string{j.chatRoot(), j.workspaceDir(), j.pendingDir(), filepath.Join(j.chatRoot(), "job-pending")} {
 		if err := jsonfile.MakeDir(path); err != nil {
@@ -56,24 +58,27 @@ func (j *JSON) prepareChat() error {
 }
 
 func (j *JSON) workspaceDir() string { return filepath.Join(j.chatRoot(), "workspaces") }
+
 func (j *JSON) workspacePath(id string) string {
 	return filepath.Join(j.workspaceDir(), id+".json")
 }
 
-func (j *JSON) pendingDir() string           { return filepath.Join(j.chatRoot(), "pending") }
+func (j *JSON) pendingDir() string { return filepath.Join(j.chatRoot(), "pending") }
+
 func (j *JSON) pendingPath(id string) string { return filepath.Join(j.pendingDir(), id+".json") }
 
 func (j *JSON) saveWorkspace(ws workspaceChat) error {
 	return jsonfile.Write(j.workspacePath(ws.ID), ws)
 }
 
-func (j *JSON) saveAgentChange(ws workspaceChat, kind, agent string) error {
+func (j *JSON) saveAgentChange(ws workspaceChat, kind event.Type, agent string) error {
 	if err := j.saveWorkspace(ws); err != nil {
 		return err
 	}
-	j.hint(kind, ws.ID, agent)
+	j.emit(event.Event{Type: kind, WorkspaceID: ws.ID, AgentID: agent})
 	return nil
 }
+
 func readChat(path string, out any) error {
 	if err := jsonfile.Read(path, out); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -83,6 +88,7 @@ func readChat(path string, out any) error {
 	}
 	return nil
 }
+
 func (j *JSON) readWorkspace(id string) (workspaceChat, error) {
 	var ws workspaceChat
 	if !validID.MatchString(id) {
@@ -126,6 +132,7 @@ func (j *JSON) CreateWorkspace(ctx context.Context, owner centerpolicy.Subject, 
 	}
 	return ws, j.saveWorkspace(workspaceChat{Workspace: ws, Format: workspaceChatFormat, Agents: make(map[string]agentChat)})
 }
+
 func (j *JSON) ListWorkspaces(ctx context.Context, owner centerpolicy.Subject) ([]storeprotocol.Workspace, error) {
 	if !validSubject(owner) {
 		return nil, storeprotocol.ErrInvalid
@@ -157,6 +164,7 @@ func (j *JSON) ListWorkspaces(ctx context.Context, owner centerpolicy.Subject) (
 	}
 	return out, nil
 }
+
 func (j *JSON) CreateAgent(ctx context.Context, owner centerpolicy.Subject, workspaceID, agentID, name string) (storeprotocol.Agent, error) {
 	if !validSubject(owner) || !validID.MatchString(workspaceID) || !validID.MatchString(agentID) || !validName.MatchString(name) {
 		return storeprotocol.Agent{}, storeprotocol.ErrInvalid
@@ -180,6 +188,7 @@ func (j *JSON) CreateAgent(ctx context.Context, owner centerpolicy.Subject, work
 	ws.Agents[agentID] = agentChat{Agent: a}
 	return a, j.saveWorkspace(ws)
 }
+
 func (j *JSON) ListAgents(ctx context.Context, owner centerpolicy.Subject, workspaceID string) ([]storeprotocol.Agent, error) {
 	if !validSubject(owner) {
 		return nil, storeprotocol.ErrInvalid
@@ -203,6 +212,7 @@ func (j *JSON) ListAgents(ctx context.Context, owner centerpolicy.Subject, works
 	slices.SortFunc(out, func(a, b storeprotocol.Agent) int { return cmp.Compare(a.ID, b.ID) })
 	return out, nil
 }
+
 func (j *JSON) AppendMessage(ctx context.Context, owner centerpolicy.Subject, msg storeprotocol.ChatMessage) (storeprotocol.ChatMessage, error) {
 	if !validSubject(owner) || !validID.MatchString(msg.WorkspaceID) || !validID.MatchString(msg.AgentID) ||
 		(msg.Kind != storeprotocol.ChatUser && msg.Kind != storeprotocol.ChatAssistant) || msg.Text == "" || len(msg.Text) > maxChatText ||
@@ -268,8 +278,9 @@ func (j *JSON) AppendMessage(ctx context.Context, owner centerpolicy.Subject, ms
 	}
 	a.Messages = append(a.Messages, msg)
 	ws.Agents[a.ID] = a
-	return msg, j.saveAgentChange(ws, centerprotocol.MessageCreated, msg.AgentID)
+	return msg, j.saveAgentChange(ws, event.ChatMessageCreated, msg.AgentID)
 }
+
 func (j *JSON) ListMessages(ctx context.Context, owner centerpolicy.Subject, workspaceID, agentID string, limit int) ([]storeprotocol.ChatMessage, error) {
 	page, err := j.MessagePage(ctx, storeprotocol.ChatMessageListRequest{Owner: owner, WorkspaceID: workspaceID, AgentID: agentID, Limit: limit})
 	return page.Messages, err
@@ -317,6 +328,7 @@ func (ws workspaceChat) messagePage(a agentChat, start, limit int) storeprotocol
 	}
 	return page
 }
+
 func newMessageID() (string, error) {
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {

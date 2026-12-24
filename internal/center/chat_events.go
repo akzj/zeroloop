@@ -14,7 +14,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 )
 
-func chatEvents(web *centeroidc.Web, hub *agentHub) http.HandlerFunc {
+func chatEvents(web *centeroidc.Web, hub *eventHub) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		owner, ok := chatSessionUser(web, w, r)
 		if !ok {

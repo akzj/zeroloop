@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/event"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
@@ -79,8 +80,8 @@ func (j *JSON) Attach(ctx context.Context, executorID, centerID string) (storepr
 	next := j.state
 	next.Sessions = cloneMap(next.Sessions)
 	next.Sessions[executorID] = current
-	next.retireOffers(prior)
-	if err := j.publish(next); err != nil {
+	changes := next.retireOffers(prior)
+	if err := j.publish(next, changes...); err != nil {
 		return storeprotocol.Session{}, err
 	}
 	return current, nil
@@ -101,8 +102,8 @@ func (j *JSON) Detach(ctx context.Context, session storeprotocol.Session) error 
 	next.Sessions = cloneMap(next.Sessions)
 	current.Closed = true
 	next.Sessions[session.ExecutorID] = current
-	next.retireOffers(session)
-	return j.publish(next)
+	changes := next.retireOffers(session)
+	return j.publish(next, changes...)
 }
 
 // Expire only moves unresolved claims to unknown. It never makes a job
@@ -113,26 +114,26 @@ func (j *JSON) Expire(ctx context.Context) (int, error) {
 	if err := j.check(ctx); err != nil {
 		return 0, err
 	}
-	var count int
+	var changes []event.Event
 	now := j.now()
 	next := j.state
 	for _, job := range j.state.Jobs {
 		if (job.State == storeprotocol.Claimed || job.State == storeprotocol.Accepted) && deadlinePassed(job, now) {
-			if count == 0 {
+			if len(changes) == 0 {
 				next.Jobs = cloneMap(j.state.Jobs)
 			}
 			job.State = storeprotocol.ResultUnknown
-			next.setJob(job)
-			count++
+			next.Jobs[job.Spec.ID] = job
+			changes = append(changes, jobChange(job, event.JobStateChanged))
 		}
 	}
-	if count == 0 {
+	if len(changes) == 0 {
 		return 0, nil
 	}
-	if err := j.publish(next); err != nil {
+	if err := j.publish(next, changes...); err != nil {
 		return 0, err
 	}
-	return count, nil
+	return len(changes), nil
 }
 
 func deadlinePassed(job storeprotocol.Job, now time.Time) bool {
@@ -141,17 +142,20 @@ func deadlinePassed(job storeprotocol.Job, now time.Time) bool {
 
 // retireOffers makes all unresolved offers from a fenced connection explicitly
 // uncertain, in the same state transition that removes its access.
-func (s *snapshot) retireOffers(prior storeprotocol.Session) {
+func (s *snapshot) retireOffers(prior storeprotocol.Session) []event.Event {
+	var changes []event.Event
 	if prior.Epoch == 0 {
-		return
+		return nil
 	}
 	s.Jobs = cloneMap(s.Jobs)
 	for _, job := range s.Jobs {
 		if job.IssuedTo == prior && (job.State == storeprotocol.Claimed || job.State == storeprotocol.Accepted) {
 			job.State = storeprotocol.ResultUnknown
-			s.setJob(job)
+			s.Jobs[job.Spec.ID] = job
+			changes = append(changes, jobChange(job, event.JobStateChanged))
 		}
 	}
+	return changes
 }
 
 func (j *JSON) Job(ctx context.Context, id string) (storeprotocol.Job, error) {
@@ -246,8 +250,8 @@ func (j *JSON) writeJob(job storeprotocol.Job) (storeprotocol.Job, error) {
 	}
 	next := j.state
 	next.Jobs = cloneMap(next.Jobs)
-	next.setJob(job)
-	if err := j.publish(next); err != nil {
+	next.Jobs[job.Spec.ID] = job
+	if err := j.publish(next, jobChange(job, event.JobStateChanged)); err != nil {
 		return storeprotocol.Job{}, err
 	}
 	return job, nil

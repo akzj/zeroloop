@@ -33,17 +33,3 @@ type AgentEvents struct {
 	Tools        *[]ToolCall `json:",omitempty"`
 	ToolsVersion string      `json:",omitempty"`
 }
-
-// AgentHint is a lossy invalidation. Receipts apply to the whole workspace.
-type AgentHint struct {
-	Type        string `json:"type"`
-	WorkspaceID string `json:"workspace_id"`
-	AgentID     string `json:"agent_id,omitempty"`
-}
-
-const (
-	MessageCreated = "chat.message.created"
-	ReceiptUpdated = "chat.receipt.updated"
-	ToolUpdated    = "tool.call.updated"
-	JobUpdated     = "job.state.changed"
-)

@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
+	"github.com/akzj/zeroloop/internal/event"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
@@ -27,9 +27,6 @@ var (
 )
 
 type snapshot struct {
-	// Transient invalidations for this commit only. Never persisted or carried
-	// into the next transaction.
-	changedAgents  map[centerprotocol.ChatRef]struct{}
 	AuthorityKeys  map[string][32]byte               `json:"authority_keys,omitempty"`
 	NodeEvents     []storeprotocol.NodeEvent         `json:"node_events,omitempty"`
 	Version        int                               `json:"version"`
@@ -59,12 +56,14 @@ type JSON struct {
 	state    snapshot
 	poisoned bool
 	now      func() time.Time
-	hints    chan<- centerprotocol.AgentHint
+	events   event.Publisher
 }
 
 var _ storeprotocol.Registry = (*JSON)(nil)
 
-func OpenJSON(path string) (*JSON, error) {
+func OpenJSON(path string) (*JSON, error) { return OpenJSONWithEvents(path, nil) }
+
+func OpenJSONWithEvents(path string, events event.Publisher) (*JSON, error) {
 	if path == "" {
 		return nil, storeprotocol.ErrInvalid
 	}
@@ -72,7 +71,7 @@ func OpenJSON(path string) (*JSON, error) {
 	if err != nil {
 		return nil, err
 	}
-	j := &JSON{path: abs, now: time.Now, state: snapshot{Version: snapshotVersion, Executors: map[string]storeprotocol.Executor{}}}
+	j := &JSON{events: events, path: abs, now: time.Now, state: snapshot{Version: snapshotVersion, Executors: map[string]storeprotocol.Executor{}}}
 	if err := j.prepareChat(); err != nil {
 		return nil, err
 	}
@@ -212,9 +211,6 @@ func (j *JSON) transition(ctx context.Context, actorID, id string, state storepr
 func recordNode(next snapshot, node storeprotocol.Executor, actorID string, action storeprotocol.AuditAction, now time.Time) snapshot {
 	next.Executors = maps.Clone(next.Executors)
 	next.Executors[node.ID] = node
-	if node.State != storeprotocol.Active {
-		next.retireOffers(next.Sessions[node.ID])
-	}
 	next.Audit = append(append([]storeprotocol.AuditEvent(nil), next.Audit...), storeprotocol.AuditEvent{})
 	next.Audit[len(next.Audit)-1] = storeprotocol.AuditEvent{
 		Sequence: uint64(len(next.Audit)), At: now.UTC(), ActorID: actorID,
@@ -223,29 +219,31 @@ func recordNode(next snapshot, node storeprotocol.Executor, actorID string, acti
 	return next
 }
 
-// setJob records the affected conversation without scanning unrelated jobs.
-func (s *snapshot) setJob(job storeprotocol.Job) {
-	s.Jobs[job.Spec.ID] = job
+func (j *JSON) emit(e event.Event) {
+	if j.events != nil {
+		j.events.Publish(e)
+	}
+}
+
+func jobChange(job storeprotocol.Job, kind event.Type) event.Event {
 	a := job.Spec.Authorization
-	if a.WorkspaceID == "" || a.AgentID == "" {
-		return
-	}
-	if s.changedAgents == nil {
-		s.changedAgents = make(map[centerprotocol.ChatRef]struct{})
-	}
-	s.changedAgents[centerprotocol.ChatRef{WorkspaceID: a.WorkspaceID, AgentID: a.AgentID}] = struct{}{}
+	return event.Event{Type: kind, WorkspaceID: a.WorkspaceID, AgentID: a.AgentID, ExecutorID: job.Spec.ExecutorID, JobID: job.Spec.ID}
 }
 
 // commit is called with mu held.
 func (j *JSON) commit(node storeprotocol.Executor, actorID string, action storeprotocol.AuditAction) (storeprotocol.Executor, error) {
 	next := recordNode(j.state, node, actorID, action, j.now())
-	if err := j.publish(next); err != nil {
+	var changes []event.Event
+	if node.State != storeprotocol.Active {
+		changes = next.retireOffers(next.Sessions[node.ID])
+	}
+	if err := j.publish(next, changes...); err != nil {
 		return storeprotocol.Executor{}, err
 	}
 	return node, nil
 }
 
-func (j *JSON) publish(next snapshot) error {
+func (j *JSON) publish(next snapshot, changes ...event.Event) error {
 	renamed, err := j.persist(next)
 	if err != nil {
 		// If rename succeeded but its durability is uncertain, do not serve
@@ -253,11 +251,10 @@ func (j *JSON) publish(next snapshot) error {
 		j.poisoned = renamed
 		return fmt.Errorf("%w: persist center snapshot: %v", storeprotocol.ErrUnavailable, err)
 	}
-	for ref := range next.changedAgents {
-		j.hint(centerprotocol.JobUpdated, ref.WorkspaceID, ref.AgentID)
-	}
-	next.changedAgents = nil
 	j.state = next
+	for _, change := range changes {
+		j.emit(change)
+	}
 	return nil
 }
 

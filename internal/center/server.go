@@ -286,12 +286,10 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	if err != nil {
 		return err
 	}
-	hub := &agentHub{source: st}
-	if notifications != nil {
-		watchCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		go notifications.WatchAgents(watchCtx, hub.connected, hub.notify)
-	}
+	hub := newEventHub(st)
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
+	go st.WatchEvents(watchCtx, hub.connected, hub.notify)
 	webRoutes := newWebRouter(c, web, st, hub, workers, stateBroker, alerts, spa)
 	webTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{webCert}}
 	nodeTLS := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{nodeCert}, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: roots, SessionTicketsDisabled: true}

@@ -15,21 +15,6 @@ const (
 	agentEventsHistory  = 1000
 )
 
-// SetAgentHints installs a bounded, best-effort sink. The caller owns the
-// channel and must keep it open until detached. No I/O runs under the lock.
-func (j *JSON) SetAgentHints(out chan<- centerprotocol.AgentHint) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	j.hints = out
-}
-
-func (j *JSON) hint(kind, ws, agent string) {
-	select {
-	case j.hints <- centerprotocol.AgentHint{Type: kind, WorkspaceID: ws, AgentID: agent}:
-	default:
-	}
-}
-
 func (j *JSON) ReadAgentEvents(ctx context.Context, q centerprotocol.AgentEventsRequest) (centerprotocol.AgentEvents, error) {
 	if !validSubject(q.Owner) || q.After != nil && *q.After < 0 ||
 		q.ToolsVersion != "" && len(q.ToolsVersion) != sha256.Size*2 {

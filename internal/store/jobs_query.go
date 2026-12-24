@@ -7,6 +7,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/event"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
@@ -38,9 +39,9 @@ func (j *JSON) PublishJobOutput(ctx context.Context, update storeprotocol.JobOut
 	next.Jobs = cloneMap(next.Jobs)
 	next.Sealed = cloneMap(next.Sealed)
 	job.OutputBytes = update.Size
-	next.setJob(job)
+	next.Jobs[job.Spec.ID] = job
 	next.Sealed[update.JobID+"-output"] = cloneSealed(update.Envelope)
-	return struct{}{}, j.publish(next)
+	return struct{}{}, j.publish(next, jobChange(job, event.JobOutputUpdated))
 }
 
 func (j *JSON) ReadAgentJob(ctx context.Context, q storeprotocol.JobReadRequest) (storeprotocol.JobRead, error) {

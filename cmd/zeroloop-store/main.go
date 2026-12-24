@@ -12,13 +12,11 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
-	"time"
 
-	"github.com/akzj/zeroloop/internal/centernotifyunix"
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centeroidc/statewire"
-	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centerservicetls"
+	"github.com/akzj/zeroloop/internal/event"
 	storeimpl "github.com/akzj/zeroloop/internal/store"
 	"github.com/akzj/zeroloop/internal/store/rpc"
 )
@@ -27,54 +25,30 @@ func main() {
 	dir := flag.String("dir", "", "required private Store directory (0700)")
 	enrollmentSocket := flag.String("enrollment-socket", "", "optional Enrollment-only Unix socket in a dedicated private directory")
 	remote := flag.String("network-config", "", "optional private mTLS dispatch configuration file")
-	socket := flag.String("notify-socket", "", "private Notify Unix socket")
-	network := flag.String("notify-network-config", "", "private Notify mTLS client configuration")
 	flag.Parse()
 	if *dir == "" || flag.NArg() != 0 {
 		log.Fatal("-dir is required; no positional arguments")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, *dir, *remote, *enrollmentSocket, *socket, *network); err != nil {
+	if err := run(ctx, *dir, *remote, *enrollmentSocket); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context, dir, remote, enrollmentSocket, socket, network string) error {
+func run(ctx context.Context, dir, remote, enrollmentSocket string) error {
 	l, err := rpc.Listen(filepath.Join(dir, "store.sock"))
 	if err != nil {
 		return err
 	}
 	defer l.Close()
-	store, err := storeimpl.OpenJSON(filepath.Join(dir, "store.json"))
+	bus := event.NewBus()
+	store, err := storeimpl.OpenJSONWithEvents(filepath.Join(dir, "store.json"), bus)
 	if err != nil {
 		return err
 	}
-	var publisher *centernotifyunix.Client
-	if network != "" {
-		if socket != "" {
-			return errors.New("choose one Notify transport")
-		}
-		origin, transport, err := centerservicetls.Dial(network, 3*time.Second)
-		if err != nil {
-			return err
-		}
-		publisher, err = centernotifyunix.NetworkClient(origin, transport)
-		if err != nil {
-			return err
-		}
-	} else if socket != "" {
-		publisher = centernotifyunix.NewClient(socket)
-	}
-	if publisher != nil {
-		defer publisher.CloseIdleConnections()
-		pubCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		hints := make(chan centerprotocol.AgentHint, 256)
-		store.SetAgentHints(hints)
-		go publisher.PublishAgents(pubCtx, hints)
-	}
 	local := http.NewServeMux()
+	local.Handle("GET /v1/events", rpc.Events(bus))
 	local.Handle(statewire.Prefix, statewire.Routes(new(centeroidc.MemoryFlows), new(centeroidc.MemorySessions)))
 	local.Handle("/", rpc.Handler(store))
 	if enrollmentSocket != "" {

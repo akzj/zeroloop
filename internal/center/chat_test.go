@@ -27,11 +27,10 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centerenroll"
 	"github.com/akzj/zeroloop/internal/centeridentity"
-	"github.com/akzj/zeroloop/internal/centernotifyunix"
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centeroidc/statewire"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
-	"github.com/akzj/zeroloop/internal/centerprotocol"
+	"github.com/akzj/zeroloop/internal/event"
 	storeimpl "github.com/akzj/zeroloop/internal/store"
 	"github.com/akzj/zeroloop/internal/store/rpc"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
@@ -51,7 +50,8 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	}
 	defer os.RemoveAll(dir)
 	path := filepath.Join(dir, "store.sock")
-	store, err := storeimpl.OpenJSON(filepath.Join(dir, "store.json"))
+	bus := event.NewBus()
+	store, err := storeimpl.OpenJSONWithEvents(filepath.Join(dir, "store.json"), bus)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,25 +61,12 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	sessions := new(centeroidc.MemorySessions)
+	mux.Handle("GET /v1/events", rpc.Events(bus))
 	mux.Handle(statewire.Prefix, statewire.Routes(new(centeroidc.MemoryFlows), sessions))
 	mux.Handle("/", rpc.Handler(store))
 	backend := &http.Server{Handler: mux, ReadHeaderTimeout: time.Second}
 	go backend.Serve(l)
 	defer backend.Close()
-
-	notifySocket := filepath.Join(dir, "notify.sock")
-	listener, err := rpc.Listen(notifySocket)
-	if err != nil {
-		t.Fatal(err)
-	}
-	notifyServer := &http.Server{Handler: centernotifyunix.Handler(), ReadHeaderTimeout: time.Second}
-	go notifyServer.Serve(listener)
-	defer notifyServer.Close()
-	publisher := centernotifyunix.NewClient(notifySocket)
-	defer publisher.CloseIdleConnections()
-	hints := make(chan centerprotocol.AgentHint, 32)
-	store.SetAgentHints(hints)
-	go publisher.PublishAgents(ctx, hints)
 
 	idp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/.well-known/openid-configuration" {
@@ -138,7 +125,7 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	cert, keyPath := write("server.pem", "CERTIFICATE", serverDER), write("server-key.pem", "PRIVATE KEY", keyDER)
 	caPath, caKeyPath := write("ca.pem", "CERTIFICATE", caDER), write("ca-key.pem", "PRIVATE KEY", caKeyDER)
 	cfg := config{
-		CenterID: "local-center", StoreSocket: path, NotifySocket: notifySocket,
+		CenterID: "local-center", StoreSocket: path,
 		Web: listenerConfig{ports[0], cert, keyPath}, Executor: listenerConfig{ports[1], cert, keyPath},
 		Enrollment: listenerConfig{ports[2], cert, keyPath}, Worker: listenerConfig{ports[3], cert, keyPath},
 		ExecutorCA: caPath, ExecutorDomain: "edge.fixture",
@@ -582,4 +569,5 @@ func cookieJar(origin, secret string) http.CookieJar {
 func (j jar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 	j[u.Host] = append(j[u.Host], cookies...)
 }
+
 func (j jar) Cookies(u *url.URL) []*http.Cookie { return j[u.Host] }

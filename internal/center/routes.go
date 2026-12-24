@@ -15,7 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, events *agentHub, workers *centerworker.Hub, broker *agentStateBroker, alerts *centeralert.Log, spa http.Handler) *gin.Engine {
+func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, events *eventHub, workers *centerworker.Hub, broker *agentStateBroker, alerts *centeralert.Log, spa http.Handler) *gin.Engine {
 	router := newRouter()
 	router.NoRoute(serveHTTP(spa))
 

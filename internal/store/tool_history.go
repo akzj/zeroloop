@@ -6,6 +6,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
+	"github.com/akzj/zeroloop/internal/event"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
@@ -70,7 +71,7 @@ func (j *JSON) RecordToolCall(ctx context.Context, origin storeprotocol.ChatOrig
 	}
 	agent.ToolCalls = agent.ToolCalls[max(0, len(agent.ToolCalls)-toolHistoryLimit):]
 	ws.Agents[agent.ID] = agent
-	return struct{}{}, j.saveAgentChange(ws, centerprotocol.ToolUpdated, agent.ID)
+	return struct{}{}, j.saveAgentChange(ws, event.ToolCallUpdated, agent.ID)
 }
 
 func (j *JSON) ListToolCalls(ctx context.Context, owner centerpolicy.Subject, ref storeprotocol.ChatRef) ([]storeprotocol.ToolCall, error) {

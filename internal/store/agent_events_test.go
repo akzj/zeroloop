@@ -9,6 +9,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
+	"github.com/akzj/zeroloop/internal/event"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
@@ -16,7 +17,12 @@ func TestAgentEventsResumeDurablePages(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	path := filepath.Join(t.TempDir(), "store.json")
-	j := openTestJSON(t, path)
+	bus := event.NewBus()
+	hints := bus.Subscribe(ctx)
+	j, err := OpenJSONWithEvents(path, bus)
+	if err != nil {
+		t.Fatal(err)
+	}
 	owner := centerpolicy.Subject{Issuer: "https://fixture.test", ID: "owner"}
 	ref := storeprotocol.ChatRef{WorkspaceID: "ws", AgentID: "agent"}
 	if _, err := j.CreateWorkspace(ctx, owner, ref.WorkspaceID); err != nil {
@@ -25,9 +31,6 @@ func TestAgentEventsResumeDurablePages(t *testing.T) {
 	if _, err := j.CreateAgent(ctx, owner, ref.WorkspaceID, ref.AgentID, "assistant"); err != nil {
 		t.Fatal(err)
 	}
-	// Simulate a lost notification by leaving the publisher mailbox full.
-	hints := make(chan centerprotocol.AgentHint, 1)
-	j.SetAgentHints(hints)
 	for _, id := range []string{"first", "second"} {
 		if _, err := j.AppendMessage(ctx, owner, storeprotocol.ChatMessage{
 			WorkspaceID: ref.WorkspaceID, AgentID: ref.AgentID, ID: id, Kind: storeprotocol.ChatAssistant, Text: id,
@@ -37,7 +40,7 @@ func TestAgentEventsResumeDurablePages(t *testing.T) {
 	}
 	select {
 	case h := <-hints:
-		if h.Type != centerprotocol.MessageCreated || h.WorkspaceID != ref.WorkspaceID || h.AgentID != ref.AgentID {
+		if h.Type != event.ChatMessageCreated || h.WorkspaceID != ref.WorkspaceID || h.AgentID != ref.AgentID {
 			t.Fatalf("hint: %+v", h)
 		}
 	default:

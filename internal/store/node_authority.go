@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
+	"github.com/akzj/zeroloop/internal/event"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
@@ -91,6 +92,7 @@ func (j *JSON) RevokeNode(ctx context.Context, q storeprotocol.RevokeNodeRequest
 	if err := j.check(ctx); err != nil {
 		return err
 	}
+	var changes []event.Event
 	id := q.Node.ID
 	if _, ok := j.state.AuthorityKeys[id]; !ok {
 		return storeprotocol.ErrNotFound
@@ -107,6 +109,7 @@ func (j *JSON) RevokeNode(ctx context.Context, q storeprotocol.RevokeNodeRequest
 		}
 		node.State = storeprotocol.Revoked
 		next = recordNode(next, node, q.Actor, storeprotocol.AccessRevoked, j.now())
+		changes = next.retireOffers(next.Sessions[id])
 	case centeridentity.Worker:
 		node := next.Workers[id]
 		if node.ID == "" {
@@ -122,7 +125,7 @@ func (j *JSON) RevokeNode(ctx context.Context, q storeprotocol.RevokeNodeRequest
 		return storeprotocol.ErrInvalid
 	}
 	next.addNodeEvent(q.Node, centeridentity.RouteRevoked, q.Actor, j.now())
-	return j.publish(next)
+	return j.publish(next, changes...)
 }
 
 func (j *JSON) AuthoritativeBinding(ctx context.Context, node centeridentity.Node) (centeridentity.Binding, error) {

@@ -24,7 +24,7 @@ func TestPushedJobStartsWithoutAcknowledgmentAndReceivesCancellation(t *testing.
 			if r.URL.Path != centerprotocol.ExecutorPath {
 				return errors.New("unexpected HTTPS data request")
 			}
-			ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{centerprotocol.ExecutorPushSubprotocol}})
+			ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{centerprotocol.ExecutorSubprotocol}})
 			if err != nil {
 				return err
 			}
@@ -51,8 +51,15 @@ func TestPushedJobStartsWithoutAcknowledgmentAndReceivesCancellation(t *testing.
 				return err
 			}
 			startBy := time.Now().Add(centerprotocol.ExecutorStartWindow)
+			signed, err := centertask.MarshalEnvelope(centertask.NewEnvelope(centertask.Payload{
+				JobID: "job", WorkerID: "worker", TargetID: "executor", Purpose: "content",
+				Permission: "content", Version: centertask.VersionShellV1, ExpiresAt: startBy,
+			}, []byte("test signature")))
+			if err != nil {
+				return err
+			}
 			offer := centerprotocol.ExecutorFrame{Type: "offer", JobID: "job", DispatchID: "dispatch", ContentRef: "content",
-				Signed: json.RawMessage(`{"signed":true}`), Sealed: json.RawMessage(`{"sealed":true}`), StartBy: &startBy}
+				Signed: signed, Sealed: json.RawMessage(`{"sealed":true}`), StartBy: &startBy}
 			if err := write(offer); err != nil {
 				return err
 			}
@@ -75,19 +82,16 @@ func TestPushedJobStartsWithoutAcknowledgmentAndReceivesCancellation(t *testing.
 	}))
 	defer server.Close()
 	client := &Client{
-		Push: true, HTTP: server.Client(), BaseURL: server.URL,
+		HTTP: server.Client(), BaseURL: server.URL,
 		Recover: func(context.Context, func(Offer, int, string) error) error { return nil },
 		Verify:  func(centertask.Payload, []byte) error { return nil },
-		Launch: func(_ context.Context, offer Offer) (centertask.Payload, []byte, error) {
-			if offer.Pushed == nil || string(offer.Pushed.Signed) != `{"signed":true}` || string(offer.Pushed.Sealed) != `{"sealed":true}` {
-				return centertask.Payload{}, nil, errors.New("dispatch did not carry both objects")
-			}
-			return centertask.Payload{JobID: offer.JobID, ExpiresAt: offer.Pushed.StartBy}, nil, nil
-		},
 		Execute: func(ctx context.Context, offer Offer, _ centertask.Payload) (int, string, error) {
+			if string(offer.Sealed) != `{"sealed":true}` {
+				return 0, "", errors.New("missing sealed input")
+			}
 			close(executing)
 			select {
-			case <-offer.Pushed.Cancelled:
+			case <-offer.Cancelled:
 				return 130, "logs", nil
 			case <-ctx.Done():
 				return 0, "", ctx.Err()

@@ -25,6 +25,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centernotifyunix"
 	"github.com/akzj/zeroloop/internal/centerservicetls"
 	storeimpl "github.com/akzj/zeroloop/internal/store"
+	"github.com/akzj/zeroloop/internal/store/storetest"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
@@ -91,7 +92,7 @@ func TestRestrictedNetworkServices(t *testing.T) {
 	if _, err := b.Attach(ctx, "node-a", "a"); !errors.Is(err, storeprotocol.ErrFenced) {
 		t.Fatalf("false Center ID: %v", err)
 	}
-	if _, err := b.PendingFor(ctx, session, 1); !errors.Is(err, storeprotocol.ErrFenced) {
+	if _, err := b.PrepareDispatch(ctx, storeprotocol.DispatchRequest{Session: session, DispatchID: "dispatch"}); !errors.Is(err, storeprotocol.ErrFenced) {
 		t.Fatalf("foreign session: %v", err)
 	}
 	if err := b.Detach(ctx, session); !errors.Is(err, storeprotocol.ErrFenced) {
@@ -113,14 +114,14 @@ func TestRestrictedNetworkServices(t *testing.T) {
 			t.Fatalf("%s = %d, want %d", path, resp.StatusCode, want)
 		}
 	}
-	for _, path := range []string{"register", "revoke", "deregister", "audit", "lookup", "resolve", "replace-policy", "execution-policy", "change-policy-grant", "change-policy-delegation", "agent-executor-access", "set-agent-executor-access", "create-invite", "redeem-invite", "publish-certificate", "create-workspace", "list-workspaces", "create-agent", "list-agents", "append-message", "list-messages", "register-worker", "revoke-worker", "lookup-worker", "put-envelope", "get-envelope", "put-sealed", "get-sealed", "list-jobs-for-user"} {
+	for _, path := range []string{"register", "revoke", "deregister", "audit", "lookup", "resolve", "replace-policy", "execution-policy", "change-policy-grant", "change-policy-delegation", "agent-executor-access", "set-agent-executor-access", "create-invite", "redeem-invite", "publish-certificate", "create-workspace", "list-workspaces", "create-agent", "list-agents", "append-message", "list-messages", "register-worker", "revoke-worker", "lookup-worker", "put-envelope", "get-envelope", "submit", "pending", "claim", "check-offer", "put-sealed", "get-sealed", "list-jobs-for-user"} {
 		post(aHTTP, ss.URL, "/v1/"+path, `{"ID":"node-a","Actor":"operator"}`, http.StatusNotFound)
 	}
 	post(aHTTP, ss.URL, "/v1/auth/session-replace", `{}`, http.StatusNotFound)
-	if _, err := b.Submit(ctx, storeprotocol.JobSpec{ID: "one", ExecutorID: "node-a", ContentRef: "opaque"}); err != nil {
+	if _, err := store.SubmitSealedJob(ctx, storetest.Submission(storeprotocol.JobSpec{ID: "one", ExecutorID: "node-a", ContentRef: "opaque", Authorization: storetest.Grant(t, store, "node-a")})); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Claim(ctx, session, "one", "dispatch"); err != nil {
+	if _, err := a.PrepareDispatch(ctx, storeprotocol.DispatchRequest{Session: session, DispatchID: "dispatch"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := b.Finish(ctx, session, "one", "dispatch", storeprotocol.Result{}); !errors.Is(err, storeprotocol.ErrFenced) {

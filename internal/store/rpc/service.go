@@ -81,7 +81,7 @@ func centerOperation(path string) bool {
 	case "handoff-workspace", "node-binding", "lookup", "evaluate-execution", "worker-sign-key",
 		"create-workspace", "list-workspaces", "create-agent", "list-agents", "append-message", "list-messages",
 		"execution-policy", "change-policy-grant", "change-policy-delegation", "agent-executor-access", "set-agent-executor-access",
-		"record-tool-call", "list-tool-calls", "get-envelope", "submit-sealed-job", "put-sealed", "get-sealed",
+		"record-tool-call", "list-tool-calls", "submit-sealed-job", "put-sealed", "get-sealed",
 		"list-jobs-for-user", "jobs-for-agent", "executors-for-agent", "publish-job-output", "read-agent-job",
 		"cancel-agent-job", "next-inbox", "acknowledge-inbox", "resolve-agent-scope", "resolve-workspace-context", "resolve-agent-owner":
 		return true
@@ -98,8 +98,8 @@ func RuntimeHandler(local http.Handler) http.Handler {
 			return
 		}
 		switch r.URL.Path {
-		case "/v1/attach", "/v1/detach", "/v1/expire", "/v1/submit", "/v1/pending", "/v1/claim",
-			"/v1/prepare-dispatch", "/v1/check-offer", "/v1/acknowledge", "/v1/mark-unknown", "/v1/finish":
+		case "/v1/attach", "/v1/detach", "/v1/expire",
+			"/v1/prepare-dispatch", "/v1/acknowledge", "/v1/mark-unknown", "/v1/finish":
 			local.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)

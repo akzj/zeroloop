@@ -8,6 +8,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
+	"github.com/akzj/zeroloop/internal/store/storetest"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
@@ -47,7 +48,7 @@ func TestAgentJobToolsKeepScopeAndPersistState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Claim(ctx, session, "job", "dispatch"); err != nil {
+	if _, err := store.PrepareDispatch(ctx, storeprotocol.DispatchRequest{Session: session, DispatchID: "dispatch"}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Acknowledge(ctx, session, "job", "dispatch"); err != nil {
@@ -178,12 +179,19 @@ func TestJobsPagesKeepUserAndAgentScope(t *testing.T) {
 	}
 	owner := centerpolicy.Subject{Issuer: "https://idp.fixture", ID: "owner"}
 	auth := centerpolicy.Request{User: owner, WorkspaceID: "ws", AgentID: "agent", ExecutorID: "node", Operation: "shell"}
+	for _, subject := range []centerpolicy.Subject{owner, {Issuer: owner.Issuer, ID: "other"}} {
+		r := auth
+		r.User = subject
+		if _, err := s.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: storeprotocol.Grant{Request: r, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	for i := range 52 {
 		request := auth
 		if i == 0 {
 			request.User.ID = "other"
 		}
-		if _, err := s.Submit(ctx, storeprotocol.JobSpec{ID: fmt.Sprintf("job-%02d", i), ExecutorID: "node", ContentRef: "fixture", Authorization: request}); err != nil {
+		if _, err := s.SubmitSealedJob(ctx, storetest.Submission(storeprotocol.JobSpec{ID: fmt.Sprintf("job-%02d", i), ExecutorID: "node", ContentRef: fmt.Sprintf("fixture-%02d", i), Authorization: request})); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -139,15 +139,7 @@ func Handler(s Store) http.Handler {
 			return ws.WorkerSignKey(ctx, q.Key)
 		})
 	}
-	if envelopes, ok := s.(storeprotocol.Envelopes); ok {
-		// Opaque job envelopes: Unix / trusted Center only; never on NetworkHandler.
-		bindLarge(m, "put-envelope", func(ctx context.Context, q storeprotocol.EnvelopePutRequest) (struct{}, error) {
-			return struct{}{}, envelopes.PutEnvelope(ctx, q.JobID, q.Raw)
-		})
-		bindLarge(m, "get-envelope", func(ctx context.Context, q storeprotocol.LookupRequest) ([]byte, error) {
-			return envelopes.GetEnvelope(ctx, q.Key)
-		})
-	}
+
 	if submit, ok := s.(storeprotocol.SealedJobSubmitter); ok {
 		bindLarge(m, "submit-sealed-job", submit.SubmitSealedJob)
 	}
@@ -228,24 +220,10 @@ func dispatchRoutes(s storeprotocol.Dispatch) *http.ServeMux {
 		return struct{}{}, s.Detach(ctx, q)
 	})
 	bind(m, "expire", func(ctx context.Context, q struct{}) (int, error) { return s.Expire(ctx) })
-	bind(m, "submit", s.Submit)
 	bind(m, "job", func(ctx context.Context, q storeprotocol.LookupRequest) (storeprotocol.Job, error) {
 		return s.Job(ctx, q.Key)
 	})
-	bind(m, "pending", func(ctx context.Context, q storeprotocol.PendingRequest) ([]storeprotocol.Job, error) {
-		return s.PendingFor(ctx, q.Session, q.Limit)
-	})
-	bind(m, "claim", func(ctx context.Context, q storeprotocol.DispatchRequest) (storeprotocol.Job, error) {
-		return s.Claim(ctx, q.Session, q.JobID, q.DispatchID)
-	})
-	if push, ok := s.(interface {
-		PrepareDispatch(context.Context, storeprotocol.DispatchRequest) (storeprotocol.PreparedDispatch, error)
-	}); ok {
-		bind(m, "prepare-dispatch", push.PrepareDispatch)
-	}
-	bind(m, "check-offer", func(ctx context.Context, q storeprotocol.DispatchRequest) (struct{}, error) {
-		return struct{}{}, s.CheckOffer(ctx, q.Session, q.JobID, q.DispatchID)
-	})
+	bind(m, "prepare-dispatch", s.PrepareDispatch)
 	bind(m, "acknowledge", func(ctx context.Context, q storeprotocol.DispatchRequest) (storeprotocol.Job, error) {
 		return s.Acknowledge(ctx, q.Session, q.JobID, q.DispatchID)
 	})
@@ -304,8 +282,6 @@ func owns(center string, q any) bool {
 		return x.Center == center
 	case storeprotocol.Session:
 		return x.CenterID == center
-	case storeprotocol.PendingRequest:
-		return x.Session.CenterID == center
 	case storeprotocol.DispatchRequest:
 		return x.Session.CenterID == center
 	case storeprotocol.JobSpec, storeprotocol.LookupRequest, struct{}:

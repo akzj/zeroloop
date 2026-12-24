@@ -11,14 +11,9 @@ import (
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
-type pushStore interface {
-	PrepareDispatch(context.Context, storeprotocol.DispatchRequest) (storeprotocol.PreparedDispatch, error)
-}
-
-func (c *Connection) PushNext(ctx context.Context, interval time.Duration, hints <-chan centerprotocol.DispatchHint, write func(centerprotocol.ExecutorFrame) error) error {
-	store, ok := c.store.(pushStore)
-	if !ok {
-		return storeprotocol.ErrUnavailable
+func (c *Connection) SendNext(ctx context.Context, interval time.Duration, hints <-chan centerprotocol.DispatchHint, write func(centerprotocol.ExecutorFrame) error) error {
+	if interval <= 0 {
+		return storeprotocol.ErrInvalid
 	}
 	tick := time.NewTicker(interval)
 	defer tick.Stop()
@@ -28,7 +23,7 @@ func (c *Connection) PushNext(ctx context.Context, interval time.Duration, hints
 			return err
 		}
 		dispatchID := hex.EncodeToString(random[:])
-		prepared, err := store.PrepareDispatch(ctx, storeprotocol.DispatchRequest{Session: c.session, DispatchID: dispatchID})
+		prepared, err := c.store.PrepareDispatch(ctx, storeprotocol.DispatchRequest{Session: c.session, DispatchID: dispatchID})
 		if err == nil {
 			job := prepared.Job
 			frame := centerprotocol.ExecutorFrame{
@@ -36,7 +31,7 @@ func (c *Connection) PushNext(ctx context.Context, interval time.Duration, hints
 				Signed: prepared.Signed, Sealed: prepared.Sealed, StartBy: &job.StartBy,
 			}
 			if err := write(frame); err != nil {
-				return c.uncertain(ctx, Offer{JobID: frame.JobID, DispatchID: dispatchID}, err)
+				return c.uncertain(ctx, frame.JobID, dispatchID, err)
 			}
 			return nil
 		}

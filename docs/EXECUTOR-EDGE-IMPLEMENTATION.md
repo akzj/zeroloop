@@ -4,7 +4,7 @@
 
 1. 独立签发服务管理节点邀请、TLS 证书、节点吊销和 HPKE 声明。Center 移除 Enrollment CA 私钥配置及内建节点邀请接口。Center 管理页转到独立签发服务，注册入口保持地址并改为 TCP 透传。
 2. Center 支持历史 Transit 信封和新 HPKE 信封。Worker 签署完整的新输入信封摘要。Executor 和 Worker 保留加密待发记录以应对重试，Worker 重用已登记过的信封，Executor 重用同一份最终输出密文。
-3. Executor WebSocket v3 在推送前由 Store 原子检查权限、取消、当前节点状态与会话，一次领取任务、持久化启动截止时间并返回签名信封和密文。Executor 本地验签、校验密文、防重放并执行。Center 发送运行中取消通知，Executor 回报结果。v2 与 v3 在接收新任务前补报已执行的 Dispatch，并共用 Store 的幂等完成规则。已经确认的报告可安全重试。不可调和的冲突保留为 `.conflict`，供运维检查。
+3. Executor 使用 `zeroloop.executor` WebSocket 子协议。推送前由 Store 原子检查权限、取消、当前节点状态与会话，一次领取任务、持久化启动截止时间并返回签名信封和密文。Executor 本地验签、校验密文、防重放并执行。Center 发送运行中取消通知，Executor 回报结果。Executor 在接收新任务前补报已执行的 Dispatch，并共用 Store 的幂等完成规则。已经确认的报告可安全重试。不可调和的冲突保留为 `.conflict`，供运维检查。
 4. Key Service 接受来自独立签发服务的审批中继身份，仅开放申请与领取。Viewer 和 Worker 保持单独的服务凭据。新密钥配置使用 Key Service 私有目录中的版本化 X25519 私钥。历史读取继续使用 Vault Transit。
 
 ## 部署和轮换

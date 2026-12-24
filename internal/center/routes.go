@@ -12,7 +12,6 @@ import (
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/storeclient"
-	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/gin-gonic/gin"
 )
 
@@ -77,8 +76,8 @@ func newExecutorRouter(identity *centeridentity.Authenticator, issuer *edgeauth.
 	router := newRouter()
 	router.GET(centerprotocol.ExecutorPath, serveHTTP(executor))
 	jobs := router.Group("/v1/jobs/:id")
-	mountExecutorJobs(jobs, identity, store, store, store)
-	jobs.POST("/:action", serveHTTP(executorJobToolHandler(identity, store)))
+	jobs.PUT("/logs", serveHTTP(jobLogsHandler(identity, store, store)))
+	jobs.POST("/output", serveHTTP(executorJobOutputHandler(identity, store)))
 	getHTTP(router, "/v1/workers/:id/sign-pub", executorSignPubHandler(identity, store))
 
 	edge := edgeHandler(identity, issuer)
@@ -87,12 +86,6 @@ func newExecutorRouter(identity *centeridentity.Authenticator, issuer *edgeauth.
 		router.POST(path, serveHTTP(edge))
 	}
 	return router
-}
-
-func mountExecutorJobs(jobs *gin.RouterGroup, identity *centeridentity.Authenticator, store storeprotocol.Dispatch, envelopes envelopeStore, sealed sealedStore) {
-	getHTTP(jobs, "/signed", jobSignedHandler(identity, store, envelopes))
-	getHTTP(jobs, "/sealed", jobSealedHandler(identity, store, sealed))
-	jobs.PUT("/logs", serveHTTP(jobLogsHandler(identity, store, sealed)))
 }
 
 func newRouter() *gin.Engine {

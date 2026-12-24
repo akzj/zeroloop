@@ -23,6 +23,7 @@ import (
 	"github.com/akzj/zeroloop/internal/center/centerschedule"
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	storeimpl "github.com/akzj/zeroloop/internal/store"
+	"github.com/akzj/zeroloop/internal/store/storetest"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/coder/websocket"
 )
@@ -101,17 +102,16 @@ func TestExecutorWSSAdmitsOnlyRepliesAndDisconnectsAfterRevocation(t *testing.T)
 		return f
 	}
 	aConn := connect(certA)
-	if _, err := scheduler.Submit(ctx, storeprotocol.JobSpec{ID: "job-a", ExecutorID: "node-a", ContentRef: "opaque-a"}); err != nil {
+	write(aConn, `{"type":"ready"}`)
+	auth := storetest.Grant(t, s, "node-a")
+	if _, err := s.SubmitSealedJob(ctx, storetest.Submission(storeprotocol.JobSpec{ID: "job-a", ExecutorID: "node-a", ContentRef: "opaque-a", Authorization: auth})); err != nil {
 		t.Fatal(err)
 	}
 	offer := read(aConn)
 	if offer.Type != "offer" || offer.JobID != "job-a" || offer.ContentRef != "opaque-a" {
 		t.Fatalf("offer: %+v", offer)
 	}
-	write(aConn, `{"type":"accept","job_id":"job-a","dispatch_id":"`+offer.DispatchID+`"}`)
-	if ack := read(aConn); ack.Type != "accept_ack" || ack.State != storeprotocol.Accepted {
-		t.Fatalf("accept: %+v", ack)
-	}
+	write(aConn, `{"type":"received","job_id":"job-a","dispatch_id":"`+offer.DispatchID+`"}`)
 	write(aConn, `{"type":"result","job_id":"job-a","dispatch_id":"`+offer.DispatchID+`","result":{"exit_code":7}}`)
 	if ack := read(aConn); ack.Type != "result_ack" || ack.State != storeprotocol.Finished {
 		t.Fatalf("result: %+v", ack)

@@ -56,7 +56,7 @@ func TestOutboxRetriesSameCiphertextAfterRestart(t *testing.T) {
 	reported := false
 	err = reopened.recover(t.Context(), func(got centerexecutor.Offer, code int, ref string) error {
 		reported = true
-		if got != offer || code != 0 || ref != "job-logs" {
+		if got.JobID != offer.JobID || got.DispatchID != offer.DispatchID || got.ContentRef != offer.ContentRef || code != 0 || ref != "job-logs" {
 			return errors.New("invalid resumed result")
 		}
 		return nil

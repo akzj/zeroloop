@@ -14,15 +14,13 @@ import (
 	"github.com/coder/websocket"
 )
 
-// Client is the Center-facing Executor adapter for zeroloop.executor.v1.
 var ErrResultConflict = errors.New("Executor result conflicts with committed dispatch")
 
+// Client receives complete jobs over the Center Executor WebSocket.
 type Client struct {
-	Push    bool
 	HTTP    *http.Client
 	BaseURL string // https://loopback-or-private/host:port
 	Verify  func(centertask.Payload, []byte) error
-	Launch  func(context.Context, Offer) (centertask.Payload, []byte, error)
 	Execute func(context.Context, Offer, centertask.Payload) (int, string, error)
 	// Replay rejects relaunch of the same job ID. Nil defaults to an in-memory guard.
 	Replay      centertask.ReplayGuard
@@ -34,57 +32,42 @@ type Offer struct {
 	JobID      string
 	DispatchID string
 	ContentRef string
-	Pushed     *PushedOffer `json:"-"`
+	Sealed     json.RawMessage `json:"-"`
+	StartBy    time.Time       `json:"-"`
+	Cancelled  <-chan struct{} `json:"-"`
 }
 
 func (c *Client) Run(ctx context.Context) error {
-	if c.HTTP == nil || c.BaseURL == "" || c.Verify == nil || c.Launch == nil || c.Execute == nil {
+	if c.HTTP == nil || c.BaseURL == "" || c.Verify == nil || c.Execute == nil {
 		return errors.New("incomplete executor client")
 	}
 	if c.Replay == nil {
 		c.Replay = centertask.NewMemoryReplay()
 	}
-	protocol := centerprotocol.ExecutorSubprotocol
-	if c.Recover != nil {
-		protocol = centerprotocol.ExecutorRecoverySubprotocol
-	}
-	protocols := []string{protocol}
-	if c.Push && c.Recover != nil {
-		protocols = append([]string{centerprotocol.ExecutorPushSubprotocol}, protocols...)
-	}
 	conn, _, err := websocket.Dial(ctx, c.BaseURL+centerprotocol.ExecutorPath, &websocket.DialOptions{
-		HTTPClient:   c.HTTP,
-		Subprotocols: protocols,
+		HTTPClient: c.HTTP, Subprotocols: []string{centerprotocol.ExecutorSubprotocol},
 	})
 	if err != nil {
 		return err
 	}
 	defer conn.CloseNow()
-	conn.SetReadLimit(8192)
-	push := c.Push && conn.Subprotocol() == centerprotocol.ExecutorPushSubprotocol
-	if push {
-		conn.SetReadLimit(centerprotocol.ExecutorPushFrameLimit)
-	}
-	if !push && conn.Subprotocol() != protocol {
+	if conn.Subprotocol() != centerprotocol.ExecutorSubprotocol {
 		return errors.New("Executor protocol mismatch")
 	}
+	conn.SetReadLimit(centerprotocol.ExecutorFrameLimit)
 	if c.Recover != nil {
 		if err := c.Recover(ctx, func(offer Offer, code int, ref string) error {
 			return c.finish(ctx, conn, conn.Read, offer, code, ref)
 		}); err != nil {
 			return err
 		}
-		if err := c.write(ctx, conn, map[string]string{"type": "ready"}); err != nil {
-			return err
-		}
 	}
-	read := conn.Read
-	var received *pushReader
-	if push {
-		received = newPushReader(ctx, conn)
-		defer received.close()
-		read = received.read
+	if err := c.write(ctx, conn, map[string]string{"type": "ready"}); err != nil {
+		return err
 	}
+	received := newOfferReader(ctx, conn)
+	defer received.close()
+	read := received.read
 	for {
 		kind, data, err := read(ctx)
 		if err != nil {
@@ -97,33 +80,29 @@ func (c *Client) Run(ctx context.Context) error {
 		if json.Unmarshal(data, &frame) != nil || frame.Type != "offer" || frame.JobID == "" || frame.DispatchID == "" {
 			return errors.New("invalid offer")
 		}
-		offer := Offer{JobID: frame.JobID, DispatchID: frame.DispatchID, ContentRef: frame.ContentRef}
-		if push {
-			if len(frame.Signed) == 0 || len(frame.Sealed) == 0 || frame.StartBy == nil ||
-				frame.StartBy.After(time.Now().Add(centerprotocol.ExecutorStartWindow+time.Second)) {
-				return errors.New("invalid pushed offer")
-			}
-			offer.Pushed = &PushedOffer{Signed: frame.Signed, Sealed: frame.Sealed, StartBy: *frame.StartBy,
-				Cancelled: received.cancellation(frame.JobID, frame.DispatchID)}
-			if !time.Now().Before(offer.Pushed.StartBy) {
-				if err := c.finish(ctx, conn, read, offer, 125, ""); err != nil {
-					return err
-				}
-				continue
-			}
-		} else {
-			if err := c.write(ctx, conn, map[string]string{"type": "accept", "job_id": offer.JobID, "dispatch_id": offer.DispatchID}); err != nil {
-				return err
-			}
-			if _, err := c.readAck(ctx, read, "accept_ack", offer); err != nil {
-				return err
-			}
+		if frame.ContentRef == "" || len(frame.Signed) == 0 || len(frame.Sealed) == 0 || frame.StartBy == nil ||
+			frame.StartBy.After(time.Now().Add(centerprotocol.ExecutorStartWindow+time.Second)) {
+			return errors.New("invalid Executor offer")
 		}
-		payload, sig, err := c.Launch(ctx, offer)
+		offer := Offer{
+			JobID: frame.JobID, DispatchID: frame.DispatchID, ContentRef: frame.ContentRef,
+			Sealed: frame.Sealed, StartBy: *frame.StartBy, Cancelled: received.cancellation(frame.JobID, frame.DispatchID),
+		}
+		if !time.Now().Before(offer.StartBy) {
+			if err := c.finish(ctx, conn, read, offer, 125, ""); err != nil {
+				return err
+			}
+			continue
+		}
+		envelope, err := centertask.UnmarshalEnvelope(frame.Signed)
 		if err != nil {
 			return err
 		}
-		if err := c.Verify(payload, sig); err != nil {
+		payload := envelope.Payload()
+		if payload.JobID != offer.JobID || payload.Permission != offer.ContentRef || payload.Purpose != offer.ContentRef {
+			return centertask.ErrInvalid
+		}
+		if err := c.Verify(payload, envelope.Signature); err != nil {
 			if !errors.Is(err, centertask.ErrInvalid) && !errors.Is(err, centertask.ErrExpired) {
 				return err
 			}
@@ -132,23 +111,14 @@ func (c *Client) Run(ctx context.Context) error {
 			}
 			continue
 		}
-		if push && payload.ExpiresAt.Before(offer.Pushed.StartBy) {
-			offer.Pushed.StartBy = payload.ExpiresAt
+		if payload.ExpiresAt.Before(offer.StartBy) {
+			offer.StartBy = payload.ExpiresAt
 		}
 		if err := c.Replay.Reserve(payload.JobID, payload.ExpiresAt); err != nil {
 			return err
 		}
-		if push {
-			if err := c.write(ctx, conn, map[string]string{"type": "received", "job_id": offer.JobID, "dispatch_id": offer.DispatchID}); err != nil {
-				return err
-			}
-		} else {
-			if err := c.write(ctx, conn, map[string]string{"type": "launch", "job_id": offer.JobID, "dispatch_id": offer.DispatchID}); err != nil {
-				return err
-			}
-			if _, err := c.readAck(ctx, read, "launch_ack", offer); err != nil {
-				return err
-			}
+		if err := c.write(ctx, conn, map[string]string{"type": "received", "job_id": offer.JobID, "dispatch_id": offer.DispatchID}); err != nil {
+			return err
 		}
 		code, logsRef, err := c.Execute(ctx, offer, payload)
 		if err != nil {

@@ -67,7 +67,7 @@ func (j *JSON) SubmitSealedJob(ctx context.Context, q storeprotocol.SealedJobSub
 	return job, nil
 }
 
-var _ storeprotocol.Envelopes = (*JSON)(nil)
+var _ storeprotocol.SealedJobSubmitter = (*JSON)(nil)
 
 func (s snapshot) validEnvelopes() bool {
 	for id := range s.Envelopes {
@@ -76,41 +76,4 @@ func (s snapshot) validEnvelopes() bool {
 		}
 	}
 	return true
-}
-
-func (j *JSON) PutEnvelope(ctx context.Context, jobID string, raw []byte) error {
-	if !validID.MatchString(jobID) || len(raw) == 0 || len(raw) > maxEnvelopeBytes {
-		return storeprotocol.ErrInvalid
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if err := j.check(ctx); err != nil {
-		return err
-	}
-	if existing, ok := j.state.Envelopes[jobID]; ok {
-		if !bytes.Equal(existing, raw) {
-			return storeprotocol.ErrConflict
-		}
-		return nil
-	}
-	next := j.state
-	next.Envelopes = cloneMap(next.Envelopes)
-	next.Envelopes[jobID] = append(json.RawMessage(nil), raw...)
-	return j.publish(next)
-}
-
-func (j *JSON) GetEnvelope(ctx context.Context, jobID string) ([]byte, error) {
-	if !validID.MatchString(jobID) {
-		return nil, storeprotocol.ErrInvalid
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if err := j.check(ctx); err != nil {
-		return nil, err
-	}
-	raw, ok := j.state.Envelopes[jobID]
-	if !ok {
-		return nil, storeprotocol.ErrNotFound
-	}
-	return append([]byte(nil), raw...), nil
 }

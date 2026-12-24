@@ -90,7 +90,6 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 	defer workerSrv.Close()
 
 	execMux := newRouter()
-	mountExecutorJobs(execMux.Group("/v1/jobs/:id"), execAuth, s, s, s)
 	execMux.GET(centerprotocol.ExecutorPath, serveHTTP(centerexecutor.Handler{Identity: execAuth, Scheduler: sched, ReconcileInterval: 10 * time.Millisecond}))
 	execSrv := httptest.NewUnstartedServer(execMux)
 	execSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
@@ -171,13 +170,13 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 			Verify: func(p centertask.Payload, sig []byte) error {
 				return centertask.Verify(signPub, p, sig, time.Now(), nil)
 			},
-			Launch: func(ctx context.Context, offer executorclient.Offer) (centertask.Payload, []byte, error) {
-				return loadSignedOffer(ctx, httpClient, execSrv.URL, offer)
-			},
 			Execute: func(ctx context.Context, offer executorclient.Offer, p centertask.Payload) (int, string, error) {
-				task, err := openSealedTask(ctx, httpClient, execSrv.URL, offer, p, dataKey)
-				if err != nil || task != "uptime" {
+				task, err := openSealedTask(offer, p, dataKey)
+				if err != nil {
 					return 0, "", err
+				}
+				if task != "uptime" {
+					return 0, "", errors.New("unexpected task input")
 				}
 				return 0, "local-logs", nil
 			},
@@ -223,7 +222,7 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 
 }
 
-func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
+func TestJobsPolicyDeniesUnauthorizedSubmission(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 	defer cancel()
 	s, err := storeimpl.OpenJSON(filepath.Join(t.TempDir(), "store.json"))
@@ -232,31 +231,16 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 	}
 	owner := centerpolicy.Subject{Issuer: "https://idp.fixture", ID: "user-a"}
 	workerCert, workerLeaf := testNodeCert(t, "worker", "worker-a")
-	execCert, execLeaf := testNodeCert(t, "executor", "node-a")
-	otherCert, otherLeaf := testNodeCert(t, "executor", "node-b")
 	if _, err := s.RegisterWorker(ctx, "worker-a", centeridentity.PublicKeyHash(workerLeaf)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.RegisterExecutor(ctx, "operator", "node-a", "node-a"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RegisterExecutor(ctx, "operator", "node-b", "node-b"); err != nil {
-		t.Fatal(err)
-	}
 	// No policy grant — submit must conflict.
 	workerRoots := x509.NewCertPool()
 	workerRoots.AddCert(workerLeaf)
-	execRoots := x509.NewCertPool()
-	execRoots.AddCert(execLeaf)
-	execRoots.AddCert(otherLeaf)
 	workerAuth, err := centeridentity.New(s, centeridentity.Worker, "edge.fixture")
-	if err != nil {
-		t.Fatal(err)
-	}
-	execAuth, err := centeridentity.New(jobsExecPins{s: s, pins: map[string][32]byte{
-		"node-a": centeridentity.PublicKeyHash(execLeaf),
-		"node-b": centeridentity.PublicKeyHash(otherLeaf),
-	}}, centeridentity.Executor, "edge.fixture")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,14 +254,6 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 	workerSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: workerRoots}
 	workerSrv.StartTLS()
 	defer workerSrv.Close()
-
-	execMux := newRouter()
-	mountExecutorJobs(execMux.Group("/v1/jobs/:id"), execAuth, s, s, s)
-	execSrv := httptest.NewUnstartedServer(execMux)
-	execSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
-	execSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: execRoots}
-	execSrv.StartTLS()
-	defer execSrv.Close()
 
 	_, signKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -299,53 +275,6 @@ func TestJobsPolicyDenyAndSignedForbidden(t *testing.T) {
 		t.Fatal("policy deny expected")
 	}
 
-	// Seed a job + envelope directly, then wrong executor must not fetch signed.
-	payload := centertask.Payload{
-		WorkerID: "worker-a", Purpose: "content-seed", Version: "v1", ContentHash: centertask.HashContent([]byte("cipher-seed")),
-		Permission: "content-seed", TargetID: "node-a", JobID: "job-seed",
-		ExpiresAt: time.Now().Add(time.Minute).UTC().Truncate(time.Second),
-	}
-	sig, err := centertask.Sign(signKey, payload)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Submit(ctx, storeprotocol.JobSpec{
-		ID: "job-seed", ExecutorID: "node-a", ContentRef: "content-seed",
-		Authorization: centerpolicy.Request{User: owner, WorkspaceID: "ws1", AgentID: "agent", ExecutorID: "node-a", Operation: "task"},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := centertask.MarshalEnvelope(centertask.NewEnvelope(payload, sig))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.PutEnvelope(ctx, "job-seed", raw); err != nil {
-		t.Fatal(err)
-	}
-
-	otherTr := execSrv.Client().Transport.(*http.Transport).Clone()
-	otherTr.TLSClientConfig.Certificates = []tls.Certificate{otherCert}
-	defer otherTr.CloseIdleConnections()
-	res, err := (&http.Client{Transport: otherTr}).Get(execSrv.URL + "/v1/jobs/job-seed/signed")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusForbidden {
-		t.Fatalf("wrong executor signed: %d", res.StatusCode)
-	}
-
-	targetTr := execSrv.Client().Transport.(*http.Transport).Clone()
-	targetTr.TLSClientConfig.Certificates = []tls.Certificate{execCert}
-	defer targetTr.CloseIdleConnections()
-	ok, err := (&http.Client{Transport: targetTr}).Get(execSrv.URL + "/v1/jobs/job-seed/signed")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ok.Body.Close()
-	if ok.StatusCode != http.StatusOK {
-		t.Fatalf("target signed: %d", ok.StatusCode)
-	}
 }
 
 func TestJobsRejectTamperedEnvelope(t *testing.T) {
@@ -437,57 +366,12 @@ func TestJobsRejectTamperedEnvelope(t *testing.T) {
 	}
 }
 
-// loadSignedOffer is duplicated from zeroloop-executor for Center-side fixtures.
-func loadSignedOffer(ctx context.Context, client *http.Client, httpsOrigin string, offer executorclient.Offer) (centertask.Payload, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, httpsOrigin+"/v1/jobs/"+offer.JobID+"/signed", nil)
-	if err != nil {
-		return centertask.Payload{}, nil, err
-	}
-	res, err := client.Do(req)
-	if err != nil {
-		return centertask.Payload{}, nil, err
-	}
-	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
-	if err != nil {
-		return centertask.Payload{}, nil, err
-	}
-	if res.StatusCode != http.StatusOK {
-		return centertask.Payload{}, nil, centertask.ErrInvalid
-	}
-	env, err := centertask.UnmarshalEnvelope(raw)
-	if err != nil {
-		return centertask.Payload{}, nil, err
-	}
-	p := env.Payload()
-	if p.JobID != offer.JobID || p.Permission != offer.ContentRef || p.Purpose != offer.ContentRef {
-		return centertask.Payload{}, nil, centertask.ErrInvalid
-	}
-	return p, append([]byte(nil), env.Signature...), nil
-}
-
-func openSealedTask(ctx context.Context, client *http.Client, httpsOrigin string, offer executorclient.Offer, p centertask.Payload, dataKey []byte) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, httpsOrigin+"/v1/jobs/"+offer.JobID+"/sealed", nil)
+func openSealedTask(offer executorclient.Offer, p centertask.Payload, dataKey []byte) (string, error) {
+	env, err := storeprotocol.DecodeSealed(offer.Sealed)
 	if err != nil {
 		return "", err
 	}
-	res, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
-	if err != nil {
-		return "", err
-	}
-	if res.StatusCode != http.StatusOK {
-		return "", centertask.ErrInvalid
-	}
-	env, err := storeprotocol.DecodeSealed(raw)
-	if err != nil {
-		return "", err
-	}
-	if p.ContentHash != centertask.HashContent(env.Ciphertext) {
+	if p.ContentHash != centertask.HashContent(env.SignedBytes()) {
 		return "", centertask.ErrInvalid
 	}
 	plain, err := centersecret.Decrypt(dataKey, env)

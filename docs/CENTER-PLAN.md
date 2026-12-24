@@ -68,9 +68,9 @@
 
 - 阶段 3b 专用 enroll 监听：`zeroloop-center` 增加第三个数值回环 TLS 地址，仅挂 `centerenroll.Issuer.RedemptionHandler`；开发用 `LocalCA` 签发适配器。宿主夹具验证 Web / Executor / Enrollment 三口不串路由；兑换只在 enroll 口成功。
 - 阶段 3b 管理员邀请与策略：策略使用 `GET /v1/admin/policy` 按范围和游标 `after` 查询。单条规则通过 `POST /v1/admin/policy/grant` 或 `POST /v1/admin/policy/delegation` 创建或删除。Grant 支持原键更新。更新和删除提交当前规则版本 `expected`。Store 管理 RPC 只对可信 Unix 客户端和配置为 Center 角色的服务开放。
-- 阶段 3b 启动前授权：`Connection.AuthorizeLaunch` + Executor WSS `launch`/`launch_ack`；撤销后策略复查 fail-closed。跨主机会话：`statewire.NetworkClient` 专用 HTTPS 共享短时会话，不进 dispatch。
+- Executor 派发授权由 Store 的 `PrepareDispatch` 在领取任务时校验。Center 通过 `zeroloop.executor` 推送完整任务，Executor 在启动截止时间内验签和执行。跨主机会话使用 `statewire.NetworkClient` 专用 HTTPS 共享短时会话。
 - 阶段 3b 开发宿主验收：`go test ./cmd/zeroloop-center ./internal/center...` 通过。阶段 3b 表项标为完成（开发宿主）；生产 IdP、公网入口与完整管理 UI 仍不开放。
-- 阶段 4 签名与 Center 客户端：`internal/centertask` Worker 签名/验签/重放；`internal/executor/centerexecutor.Client` 走 accept→launch→result；`zeroloop-executor center` 子命令与旧 Hub/SSH 分离。夹具验证篡改与重放拒绝、客户端完整收尾。直连推理组件仍独立；产品 Web UI/CLI 路由与隔离运行时生产接线未做。
+- Executor WebSocket 的执行顺序为补报已有结果、发送 `ready`、接收 `offer`、发送 `received`、执行、发送 `result` 并接收 `result_ack`。任务签名与防重放由 `internal/centertask` 提供。
 - 阶段 5 组件夹具：`internal/centersecret` 落盘信封加密（换接收公钥失败）；`internal/keyservice` 独立审批与同钥重试（Center 无代批路径）；`centerpolicy.IPPolicy` 未知地址默认告警而非撤销。告警/审批 UI 与生产 Key Service 部署未做。
 - 产品化推进（开发宿主范围）已完成：密封内容引用、会话落盘、审批 UI、Worker `redeem` CLI、告警 UI。Admin 一次性签发仍保留为开发路径。生产 IdP、公网拓扑、多副本 HA、独立 Key Service/Vault 未做；仍禁止接触生产。
 - 旧部署拆除：删除 `docs/REMOTE-WORKER.md`、`docs/DISTRIBUTED.md`、`zeroloop-inference`、`zeroloop-task`、`internal/workerhub`、`internal/inference`；`zeroloop-executor` 仅保留 `center`；`internal/executor/remoteexec` 保留任务注册表供 Executor 使用。
@@ -81,8 +81,8 @@
 - Worker 对话桥接：Center 第四口 Worker mTLS WSS；`ReplyHook` 转发 `user_turn` 并回写 assistant。`zeroloop-worker` 必填 `-url/-cert/-key/-ca/-config`，可选 `-state-dir` 落盘会话、`-sign-key` 签名任务；`TurnHandler` → `workeragent.Session.Turn`；Hub 回合超时 60s。
 - Admin RBAC：配置 `admins`（issuer/id）闸门所有 `/v1/admin/*`；非管理员 403。开发登记 `POST /v1/admin/workers` 签发叶并 `RegisterWorker` + `BindWorkerSignKey`，返回 `certificate_pem` / `key_pem` / `sign_key_pem`；`POST /v1/admin/worker/invites` 走 `InviteWorker`；Executor 邀请与 `replace-policy`、in-process `keysvc` submit/approve 同属 admin。节点口可配 `ip_rules`（reject 返回 403；默认空规则不拒绝）。
 - Jobs 只读 Web：`GET /v1/jobs` 支持 Workspace、Agent、Executor 筛选及 `after` 分页，`GET /v1/jobs/{id}`（owner 会话匹配）；SPA Jobs 页。Executor mTLS `GET /v1/workers/{id}/sign-pub` 取 Worker 签名公钥 PEM。Executor 可选 `-replay-file` 持久重放守卫。
-- 早期 Worker→Executor 任务路由竖切：受控工具 `run_registered_task` → Worker 签名信封 → Center `POST /v1/jobs` 策略检查后 `Submit`，信封写入 Store（非内存 stash）→ Executor `GET …/signed` 验签执行。工具回 `{job_id}`；结果只进 `Store.Job`。Executor 用 `-worker-trust` 中该 Worker 的配置密封 stdout，可用 `-seal-dir` 镜像密文；`-replay-file` 持久重放守卫。开发宿主闭环（范围 A）已接线：RBAC、Worker invite/sign-pub、Jobs SPA、会话落盘、IP 规则、in-process keysvc。生产 IdP、公网拓扑、多副本 HA、Vault 未做。
-- 早期密封内容引用入库：`centerstore.SealedObjects`（`PutSealed`/`GetSealed`）把 `centersecret.Envelope` 写入开发 JSON Store；Unix `put-sealed`/`get-sealed` 不进跨主机 NetworkHandler。Worker 提交时密封任务名，`content_ref` 为不透明 id，`ContentHash`/`Purpose`/`Permission` 绑定密文与该 id；Center 只存密文、不持 master、不 `Open`。Executor 通过 `-worker-trust` 为每个 Worker 配置密封材料，从 `GET /v1/jobs/{id}/sealed` 取内容并解封后执行；`PUT /v1/jobs/{id}/logs` 上传密封 stdout，`logs_ref` 指向 Store。可选 `-seal-dir` 仅本地镜像。验收：定向竞态与宿主夹具通过；重开 `store.json` 无明文任务名作 content_ref；错接收方 `ErrDenied`。
+- Worker 通过 Center `POST /v1/jobs` 提交签名信封和加密输入。Store 原子写入任务，Center 沿 Executor WebSocket 推送信封和密文。
+- `content_ref` 为加密输入的引用，Worker 的任务签名绑定此引用与密文。Executor 验签、解封后执行，通过 `PUT /v1/jobs/{id}/logs` 上传密封日志，并在 WebSocket 上回报退出码和日志引用。
 - 旧版审批 UI（现已移除）：`centerkeysvc` 持久化到 Store 同目录 `keysvc.json`；`Pending`/`RetryRelease`；Web `GET /v1/admin/keysvc/pending`、`POST …/approve`、`POST …/retry`（admin 闸门）。Submit 要求对应密封日志对象存在；Approve 发放 Store 中密封信封的 `wrapped_key`（不 `Open` 明文）。Admin SPA 队列展示 ticket/job/node/recipient 指纹与 Approve；响应无明文日志。仍为进程内 stand-in，非独立 Key Service / Vault。
 - Worker 邀请兑换 CLI：`zeroloop-worker redeem -enroll-url -ca -invite-id -token -out-dir` 生成 TLS 密钥/CSR 与 Ed25519 签名密钥，`POST` Enrollment `WorkerRedemptionPath`，落盘 `certificate.pem`/`key.pem`/`sign-key.pem`；同邀请换钥拒绝。Admin 一次性签发仍可用。
 - 告警 UI：`internal/center/centeralert` 持久化 `alerts.json`；IP 中间件对 reject/suspend 记账，有规则时对 unknown 记 alert，绝不因 IP 自动撤销；`GET /v1/admin/alerts` + SPA `/app/alerts`。suspend 仅记录，派发围栏仍走显式撤销。

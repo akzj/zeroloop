@@ -31,7 +31,7 @@ Agent 是 `(workspace_id, agent_id)` 标识的逻辑实体。一个 Worker 承�
 
 示例：Worker 在 Center A，Executor 在 Center B。A 先写 Store 再提醒 B；没有通知 B 也能补查。B 经条件更新取得派发权；连接属于 B，并不属于 Store。旧连接被取代后不能领取新任务。已可能投递但没有确认或执行结果的任务进入「结果未知」，不自动重派；只有已经明确未投递时才可考虑再次调度。重复结果须幂等，迟到结果只可在协议定义的原派发上对账，不能清出一个新的可执行任务。重放保护在 Executor 启动前登记，需覆盖签名的有效期和重启。副本状态读不到时不继续派发。
 
-Executor 优先协商 WSS v3。Store 按一次原子提交授权并领取任务，Center 推送 Worker 签名信封、加密输入和 3 秒启动截止时间。Executor 验证和防重放后直接启动，启动前无需等待公网响应。Store 时钟与 Executor 时钟需同步。取消在领取前由 Store 拦截，领取后 Center 定期从 Store 查询活跃派发并通过 WSS 推送取消。已发出的派发仍可能在启动截止时间前执行。连接中断后保留不可重复派发的任务状态，由 Executor 恢复上报。
+Executor 通过 WSS 使用单一子协议 `zeroloop.executor`。Store 按一次原子提交授权并领取任务，Center 推送 Worker 签名信封、加密输入和 3 秒启动截止时间。Executor 验证和防重放后直接启动，启动前无需等待公网响应。Store 时钟与 Executor 时钟需同步。取消在领取前由 Store 拦截，领取后 Center 定期从 Store 查询活跃派发并通过 WSS 推送取消。已发出的派发仍可能在启动截止时间前执行。连接中断后保留不可重复派发的任务状态，由 Executor 恢复上报。
 
 ### 开发版 Store 与任务转换
 

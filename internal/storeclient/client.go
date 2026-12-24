@@ -101,9 +101,6 @@ func (c *Client) AuditAfter(ctx context.Context, cursor uint64, limit int) ([]st
 func (c *Client) Attach(ctx context.Context, node, center string) (storeprotocol.Session, error) {
 	return call[storeprotocol.Session](ctx, c, "attach", storeprotocol.AttachRequest{Executor: node, Center: center})
 }
-func (c *Client) Submit(ctx context.Context, spec storeprotocol.JobSpec) (storeprotocol.Job, error) {
-	return call[storeprotocol.Job](ctx, c, "submit", spec)
-}
 func (c *Client) SubmitSealedJob(ctx context.Context, q storeprotocol.SealedJobSubmission) (storeprotocol.Job, error) {
 	return call[storeprotocol.Job](ctx, c, "submit-sealed-job", q)
 }
@@ -151,20 +148,10 @@ func (c *Client) ResolveAgentScope(ctx context.Context, q storeprotocol.ChatOrig
 	return call[storeprotocol.JobScope](ctx, c, "resolve-agent-scope", q)
 }
 
-func (c *Client) PendingFor(ctx context.Context, s storeprotocol.Session, limit int) ([]storeprotocol.Job, error) {
-	return call[[]storeprotocol.Job](ctx, c, "pending", storeprotocol.PendingRequest{Session: s, Limit: limit})
-}
-func (c *Client) Claim(ctx context.Context, s storeprotocol.Session, job, id string) (storeprotocol.Job, error) {
-	return call[storeprotocol.Job](ctx, c, "claim", storeprotocol.DispatchRequest{Session: s, JobID: job, DispatchID: id})
-}
 func (c *Client) PrepareDispatch(ctx context.Context, q storeprotocol.DispatchRequest) (storeprotocol.PreparedDispatch, error) {
 	return call[storeprotocol.PreparedDispatch](ctx, c, "prepare-dispatch", q)
 }
 
-func (c *Client) CheckOffer(ctx context.Context, s storeprotocol.Session, job, id string) error {
-	_, err := call[struct{}](ctx, c, "check-offer", storeprotocol.DispatchRequest{Session: s, JobID: job, DispatchID: id})
-	return err
-}
 func (c *Client) Acknowledge(ctx context.Context, s storeprotocol.Session, job, id string) (storeprotocol.Job, error) {
 	return call[storeprotocol.Job](ctx, c, "acknowledge", storeprotocol.DispatchRequest{Session: s, JobID: job, DispatchID: id})
 }
@@ -305,15 +292,6 @@ func (c *Client) BindWorkerSignKey(ctx context.Context, id string, signPub ed255
 func (c *Client) WorkerSignKey(ctx context.Context, id string) (ed25519.PublicKey, error) {
 	raw, err := call[[]byte](ctx, c, "worker-sign-key", storeprotocol.LookupRequest{Key: id})
 	return ed25519.PublicKey(raw), err
-}
-
-func (c *Client) PutEnvelope(ctx context.Context, jobID string, raw []byte) error {
-	_, err := call[struct{}](ctx, c, "put-envelope", storeprotocol.EnvelopePutRequest{JobID: jobID, Raw: raw})
-	return err
-}
-
-func (c *Client) GetEnvelope(ctx context.Context, jobID string) ([]byte, error) {
-	return call[[]byte](ctx, c, "get-envelope", storeprotocol.LookupRequest{Key: jobID})
 }
 
 func (c *Client) PutSealed(ctx context.Context, id string, env centersecret.Envelope) error {

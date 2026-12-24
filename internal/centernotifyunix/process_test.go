@@ -2,7 +2,6 @@ package centernotifyunix
 
 import (
 	"context"
-	"errors"
 	"net"
 	"net/http"
 	"os"
@@ -19,6 +18,7 @@ import (
 	"github.com/akzj/zeroloop/internal/serviceunix"
 	storeimpl "github.com/akzj/zeroloop/internal/store"
 	"github.com/akzj/zeroloop/internal/store/rpc"
+	"github.com/akzj/zeroloop/internal/store/storetest"
 	"github.com/akzj/zeroloop/internal/storeclient"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
@@ -91,10 +91,10 @@ func TestDriveRecoversWithoutSeparateNotifyProcess(t *testing.T) {
 	if _, err := a.RegisterExecutor(ctx, "admin", "node", "node"); err != nil {
 		t.Fatal(err)
 	}
-	issuer := centerschedule.Scheduler{CenterID: "a", Store: a, Notify: n}
+	auth := storetest.Grant(t, a, "node")
 	firstRead := &observeRead{Dispatch: b, seen: make(chan struct{})}
 	receiver := centerschedule.Scheduler{CenterID: "b", Store: firstRead}
-	conn, err := receiver.Attach(ctx, "node", 1)
+	conn, err := receiver.Attach(ctx, "node")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,25 +103,26 @@ func TestDriveRecoversWithoutSeparateNotifyProcess(t *testing.T) {
 	driveCtx, stopDrive := context.WithCancel(ctx)
 	defer stopDrive()
 	done := make(chan error, 1)
-	go func() { done <- conn.Drive(driveCtx, 15*time.Millisecond, hints) }()
+	offers := make(chan centerprotocol.ExecutorFrame, 1)
+	go func() {
+		done <- conn.SendNext(driveCtx, 15*time.Millisecond, hints, func(offer centerprotocol.ExecutorFrame) error {
+			offers <- offer
+			return nil
+		})
+	}()
 	select {
-	case <-firstRead.seen: // The startup pull has already found no pending work.
+	case <-firstRead.seen:
 	case <-ctx.Done():
 		t.Fatal("initial Store read did not complete", ctx.Err())
 	}
-	if _, err := issuer.Submit(ctx, storeprotocol.JobSpec{ID: "job", ExecutorID: "node", ContentRef: "opaque"}); err != nil {
+	if _, err := a.SubmitSealedJob(ctx, storetest.Submission(storeprotocol.JobSpec{ID: "job", ExecutorID: "node", ContentRef: "opaque", Authorization: auth})); err != nil {
 		t.Fatal(err)
 	}
-	var offer centerschedule.Offer
-	if err := conn.WriteNext(ctx, func(o centerschedule.Offer) error { offer = o; return nil }); err != nil {
+	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if offer.JobID != "job" {
+	if offer := <-offers; offer.JobID != "job" {
 		t.Fatalf("offer = %+v", offer)
-	}
-	stopDrive()
-	if err := <-done; !errors.Is(err, context.Canceled) {
-		t.Fatalf("drive ended with %v", err)
 	}
 }
 
@@ -165,8 +166,8 @@ type observeRead struct {
 	once sync.Once
 }
 
-func (s *observeRead) PendingFor(ctx context.Context, connection storeprotocol.Session, limit int) ([]storeprotocol.Job, error) {
-	jobs, err := s.Dispatch.PendingFor(ctx, connection, limit)
+func (s *observeRead) PrepareDispatch(ctx context.Context, q storeprotocol.DispatchRequest) (storeprotocol.PreparedDispatch, error) {
+	job, err := s.Dispatch.PrepareDispatch(ctx, q)
 	s.once.Do(func() { close(s.seen) })
-	return jobs, err
+	return job, err
 }

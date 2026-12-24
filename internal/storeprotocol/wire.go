@@ -17,10 +17,6 @@ type AuditPageRequest struct {
 	Limit  int
 }
 type AttachRequest struct{ Executor, Center string }
-type PendingRequest struct {
-	Session Session
-	Limit   int
-}
 type DispatchRequest struct {
 	Session           Session
 	JobID, DispatchID string
@@ -131,11 +127,6 @@ type WorkerCertPublishRequest struct {
 type WorkerSignBindRequest struct {
 	ID      string
 	SignPub ed25519.PublicKey
-}
-
-type EnvelopePutRequest struct {
-	JobID string
-	Raw   []byte
 }
 
 type SealedPutRequest struct {

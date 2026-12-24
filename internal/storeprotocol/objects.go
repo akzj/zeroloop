@@ -22,12 +22,6 @@ type JobTools interface {
 	ReadAgentJob(context.Context, JobReadRequest) (JobRead, error)
 }
 
-// Envelopes persists Worker-signed opaque job envelopes until Executor launch.
-type Envelopes interface {
-	PutEnvelope(ctx context.Context, jobID string, raw []byte) error
-	GetEnvelope(ctx context.Context, jobID string) ([]byte, error)
-}
-
 type SealedJobSubmission struct {
 	Spec     JobSpec
 	Envelope []byte

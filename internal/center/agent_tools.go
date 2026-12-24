@@ -112,7 +112,7 @@ func writeAgentToolError(w http.ResponseWriter, err error) {
 	}
 }
 
-func executorJobToolHandler(identity *centeridentity.Authenticator, st *storeclient.Client) http.Handler {
+func executorJobOutputHandler(identity *centeridentity.Authenticator, st *storeclient.Client) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -131,34 +131,11 @@ func executorJobToolHandler(identity *centeridentity.Authenticator, st *storecli
 		}
 		q.ExecutorID = p.Node().ID
 		q.JobID = r.PathValue("id")
-		ctx := r.Context()
-		action := r.PathValue("action")
-		if action == "output" {
-			result, err := st.PublishJobOutput(ctx, q)
-			if err != nil {
-				writeAgentToolError(w, err)
-				return
-			}
-			chatWriteJSON(w, result)
-			return
-		}
-		if action != "control" {
-			http.NotFound(w, r)
-			return
-		}
-		job, err := st.Job(ctx, q.JobID)
+		result, err := st.PublishJobOutput(r.Context(), q)
 		if err != nil {
 			writeAgentToolError(w, err)
 			return
 		}
-		if job.Spec.ExecutorID != q.ExecutorID || job.DispatchID != q.DispatchID {
-			http.NotFound(w, r)
-			return
-		}
-		if job.State != storeprotocol.Accepted {
-			writeAgentToolError(w, storeprotocol.ErrConflict)
-			return
-		}
-		chatWriteJSON(w, map[string]bool{"cancel_requested": job.CancelRequested})
+		chatWriteJSON(w, result)
 	})
 }

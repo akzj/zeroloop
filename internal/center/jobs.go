@@ -19,11 +19,6 @@ import (
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
-type envelopeStore interface {
-	PutEnvelope(ctx context.Context, jobID string, raw []byte) error
-	GetEnvelope(ctx context.Context, jobID string) ([]byte, error)
-}
-
 type sealedStore interface {
 	PutSealed(ctx context.Context, id string, env centersecret.Envelope) error
 	GetSealed(ctx context.Context, id string) (centersecret.Envelope, error)
@@ -123,99 +118,6 @@ func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedu
 
 		out.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(out).Encode(map[string]string{"id": job.Spec.ID, "state": string(job.State)})
-	})
-}
-
-func jobSignedHandler(identity *centeridentity.Authenticator, st storeprotocol.Dispatch, envelopes envelopeStore) http.Handler {
-	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
-		out.Header().Set("Cache-Control", "no-store")
-		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
-			http.Error(out, "HTTPS and a query-free URL required", http.StatusBadRequest)
-			return
-		}
-		principal, err := identity.Verify(r.Context(), *r.TLS)
-		if err != nil || principal.Node().Role != centeridentity.Executor {
-			http.Error(out, "node not admitted", http.StatusForbidden)
-			return
-		}
-		id := r.PathValue("id")
-		if id == "" {
-			http.NotFound(out, r)
-			return
-		}
-		job, err := st.Job(r.Context(), id)
-		if err != nil {
-			if errors.Is(err, storeprotocol.ErrNotFound) {
-				http.NotFound(out, r)
-				return
-			}
-			http.Error(out, "unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		if job.Spec.ExecutorID != principal.Node().ID {
-			http.Error(out, "forbidden", http.StatusForbidden)
-			return
-		}
-		raw, err := envelopes.GetEnvelope(r.Context(), id)
-		if err != nil {
-			if errors.Is(err, storeprotocol.ErrNotFound) {
-				http.NotFound(out, r)
-				return
-			}
-			http.Error(out, "unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		out.Header().Set("Content-Type", "application/json")
-		_, _ = out.Write(raw)
-	})
-}
-
-func jobSealedHandler(identity *centeridentity.Authenticator, st storeprotocol.Dispatch, sealed sealedStore) http.Handler {
-	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
-		out.Header().Set("Cache-Control", "no-store")
-		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
-			http.Error(out, "HTTPS and a query-free URL required", http.StatusBadRequest)
-			return
-		}
-		principal, err := identity.Verify(r.Context(), *r.TLS)
-		if err != nil || principal.Node().Role != centeridentity.Executor {
-			http.Error(out, "node not admitted", http.StatusForbidden)
-			return
-		}
-		id := r.PathValue("id")
-		if id == "" {
-			http.NotFound(out, r)
-			return
-		}
-		job, err := st.Job(r.Context(), id)
-		if err != nil {
-			if errors.Is(err, storeprotocol.ErrNotFound) {
-				http.NotFound(out, r)
-				return
-			}
-			http.Error(out, "unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		if job.Spec.ExecutorID != principal.Node().ID {
-			http.Error(out, "forbidden", http.StatusForbidden)
-			return
-		}
-		env, err := sealed.GetSealed(r.Context(), job.Spec.ContentRef)
-		if err != nil {
-			if errors.Is(err, storeprotocol.ErrNotFound) {
-				http.NotFound(out, r)
-				return
-			}
-			http.Error(out, "unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		raw, err := storeprotocol.EncodeSealed(env)
-		if err != nil {
-			http.Error(out, "unavailable", http.StatusServiceUnavailable)
-			return
-		}
-		out.Header().Set("Content-Type", "application/json")
-		_, _ = out.Write(raw)
 	})
 }
 

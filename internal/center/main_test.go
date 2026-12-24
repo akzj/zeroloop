@@ -30,9 +30,11 @@ import (
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centeroidc/statewire"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	storeimpl "github.com/akzj/zeroloop/internal/store"
 	"github.com/akzj/zeroloop/internal/store/rpc"
+	"github.com/akzj/zeroloop/internal/store/storetest"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/coder/websocket"
 )
@@ -279,7 +281,7 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	}
 	_ = nodePub
 
-	request := centerpolicy.Request{User: centerpolicy.Subject{Issuer: idp.URL, ID: "test-user"}, WorkspaceID: "test", AgentID: "diagnose", ExecutorID: "node-a", Operation: "diagnose"}
+	request := centerpolicy.Request{User: centerpolicy.Subject{Issuer: idp.URL, ID: "test-user"}, WorkspaceID: "ws1", AgentID: "agent", ExecutorID: "node-a", Operation: "diagnose"}
 	if _, err := store.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: storeprotocol.Grant{Request: request, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
 		t.Fatal(err)
 	}
@@ -289,6 +291,8 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	nodeClient := &http.Client{Transport: nodeTr, Timeout: time.Second}
 	get(nodeClient, "https://"+b+"/auth/login", 404)
 	get(nodeClient, "https://"+b+enrollmentprotocol.RedemptionPath, 404)
+	get(nodeClient, "https://"+b+"/v1/jobs/job/signed", 404)
+	get(nodeClient, "https://"+b+"/v1/jobs/job/sealed", 404)
 	recipient, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -313,12 +317,30 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	if err := edgeauth.Call(ctx, nodeClient, origin+edgeauth.BindPath, signed, &struct{}{}); err == nil {
 		t.Fatal("accepted replayed key registration")
 	}
-	conn, _, err := websocket.Dial(ctx, "wss://"+b+"/v1/executor", &websocket.DialOptions{HTTPClient: nodeClient, Subprotocols: []string{"zeroloop.executor.v1"}})
+	legacy, _, err := websocket.Dial(ctx, "wss://"+b+centerprotocol.ExecutorPath, &websocket.DialOptions{
+		HTTPClient: nodeClient, Subprotocols: []string{"zeroloop.executor.v3"},
+	})
+	if err == nil {
+		_, _, err = legacy.Read(ctx)
+		_ = legacy.CloseNow()
+		if websocket.CloseStatus(err) != websocket.StatusProtocolError {
+			t.Fatalf("old Executor protocol was not rejected: %v", err)
+		}
+	}
+	conn, _, err := websocket.Dial(ctx, "wss://"+b+"/v1/executor", &websocket.DialOptions{HTTPClient: nodeClient, Subprotocols: []string{centerprotocol.ExecutorSubprotocol}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.CloseNow()
-	if _, err := store.Submit(ctx, storeprotocol.JobSpec{ID: "job", ExecutorID: "node-a", ContentRef: "opaque", Authorization: request}); err != nil {
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"ready"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RegisterWorker(ctx, "worker-a", [32]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	seedJobOrigin(ctx, t, store, request.User)
+	job := storetest.Submission(storeprotocol.JobSpec{ID: "job", ExecutorID: "node-a", ContentRef: "opaque", Authorization: request, WorkerID: "worker-a"})
+	if _, err := store.SubmitSealedJob(ctx, job); err != nil {
 		t.Fatal(err)
 	}
 	_, payload, err := conn.Read(ctx)
@@ -332,21 +354,11 @@ func TestDevelopmentHostSeparatesBrowserExecutorAndEnrollment(t *testing.T) {
 	if json.Unmarshal(payload, &offer) != nil || offer.JobID == "" {
 		t.Fatalf("offer decode: %s", payload)
 	}
-	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"accept","job_id":"`+offer.JobID+`","dispatch_id":"`+offer.DispatchID+`"}`)); err != nil {
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"received","job_id":"`+offer.JobID+`","dispatch_id":"`+offer.DispatchID+`"}`)); err != nil {
 		t.Fatal(err)
-	}
-	if _, _, err := conn.Read(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"launch","job_id":"`+offer.JobID+`","dispatch_id":"`+offer.DispatchID+`"}`)); err != nil {
-		t.Fatal(err)
-	}
-	_, launchAck, err := conn.Read(ctx)
-	if err != nil || !strings.Contains(string(launchAck), `"type":"launch_ack"`) {
-		t.Fatalf("launch ack missing: %s %v", launchAck, err)
 	}
 	_ = conn.CloseNow()
-	conn, _, err = websocket.Dial(ctx, "wss://"+b+"/v1/executor", &websocket.DialOptions{HTTPClient: nodeClient, Subprotocols: []string{"zeroloop.executor.v2"}})
+	conn, _, err = websocket.Dial(ctx, "wss://"+b+"/v1/executor", &websocket.DialOptions{HTTPClient: nodeClient, Subprotocols: []string{centerprotocol.ExecutorSubprotocol}})
 	if err != nil {
 		t.Fatal(err)
 	}

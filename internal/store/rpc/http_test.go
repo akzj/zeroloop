@@ -15,7 +15,9 @@ import (
 	"github.com/akzj/zeroloop/internal/storeclient"
 
 	"github.com/akzj/zeroloop/internal/center/centerschedule"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	storeimpl "github.com/akzj/zeroloop/internal/store"
+	"github.com/akzj/zeroloop/internal/store/storetest"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
@@ -69,27 +71,24 @@ func TestSeparateClientsShareStoreOverSocket(t *testing.T) {
 	}
 	centerA := centerschedule.Scheduler{CenterID: "a", Store: a}
 	centerB := centerschedule.Scheduler{CenterID: "b", Store: b}
-	previous, err := centerA.Attach(ctx, "node-a", 1)
+	previous, err := centerA.Attach(ctx, "node-a")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer previous.Close()
-	if _, err := centerA.Submit(ctx, storeprotocol.JobSpec{ID: "job", ExecutorID: "node-a", ContentRef: "opaque-ref"}); err != nil {
+	if _, err := a.SubmitSealedJob(ctx, storetest.Submission(storeprotocol.JobSpec{ID: "job", ExecutorID: "node-a", ContentRef: "opaque-ref", Authorization: storetest.Grant(t, a, "node-a")})); err != nil {
 		t.Fatal(err)
 	}
-	current, err := centerB.Attach(ctx, "node-a", 1)
+	current, err := centerB.Attach(ctx, "node-a")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer current.Close()
-	if _, err := previous.ReconcileOne(ctx); !errors.Is(err, storeprotocol.ErrFenced) {
+	if err := previous.SendNext(ctx, time.Millisecond, nil, func(centerprotocol.ExecutorFrame) error { t.Error("stale offer"); return nil }); !errors.Is(err, storeprotocol.ErrFenced) {
 		t.Fatalf("old reconciliation = %v", err)
 	}
-	if found, err := current.ReconcileOne(ctx); !found || err != nil {
-		t.Fatalf("reconcile without hint = %t, %v", found, err)
-	}
-	var offer centerschedule.Offer
-	if err := current.WriteNext(ctx, func(x centerschedule.Offer) error { offer = x; return nil }); err != nil {
+	var offer centerprotocol.ExecutorFrame
+	if err := current.SendNext(ctx, time.Millisecond, nil, func(frame centerprotocol.ExecutorFrame) error { offer = frame; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if offer.JobID != "job" || offer.ContentRef != "opaque-ref" {
@@ -107,7 +106,7 @@ func TestSeparateClientsShareStoreOverSocket(t *testing.T) {
 	if _, err := a.RevokeExecutor(ctx, "operator", "node-a"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := current.ReconcileOne(ctx); !errors.Is(err, storeprotocol.ErrFenced) {
+	if err := current.SendNext(ctx, time.Millisecond, nil, func(centerprotocol.ExecutorFrame) error { t.Error("revoked offer"); return nil }); !errors.Is(err, storeprotocol.ErrFenced) {
 		t.Fatalf("reconcile after revoke = %v", err)
 	}
 	if events, err := b.AuditAfter(ctx, 0, 10); err != nil || len(events) != 2 || events[1].Action != storeprotocol.AccessRevoked {

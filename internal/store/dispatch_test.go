@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/store/storetest"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
@@ -21,10 +22,10 @@ func TestDispatchRecoveryPreservesClaimAndFences(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.Submit(ctx, storeprotocol.JobSpec{ID: "job", ExecutorID: "node", ContentRef: "opaque"}); err != nil {
+		if _, err := store.SubmitSealedJob(ctx, storetest.Submission(storeprotocol.JobSpec{ID: "job", ExecutorID: "node", ContentRef: "opaque", Authorization: storetest.Grant(t, store, "node")})); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := store.Claim(ctx, session, "job", "dispatch"); err != nil {
+		if _, err := store.PrepareDispatch(ctx, storeprotocol.DispatchRequest{Session: session, DispatchID: "dispatch"}); err != nil {
 			t.Fatal(err)
 		}
 		return session
@@ -35,10 +36,10 @@ func TestDispatchRecoveryPreservesClaimAndFences(t *testing.T) {
 	if err != nil || current.Epoch <= prior.Epoch {
 		t.Fatalf("reattach = %+v, %v", current, err)
 	}
-	if err := s.CheckOffer(ctx, prior, "job", "dispatch"); !errors.Is(err, storeprotocol.ErrFenced) {
+	if _, err := s.PrepareDispatch(ctx, storeprotocol.DispatchRequest{Session: prior, DispatchID: "old-dispatch"}); !errors.Is(err, storeprotocol.ErrFenced) {
 		t.Fatalf("stale offer = %v", err)
 	}
-	if _, err := s.Claim(ctx, current, "job", "replacement"); !errors.Is(err, storeprotocol.ErrConflict) {
+	if _, err := s.PrepareDispatch(ctx, storeprotocol.DispatchRequest{Session: current, DispatchID: "replacement"}); !errors.Is(err, storeprotocol.ErrNotFound) {
 		t.Fatalf("claim after recovery = %v", err)
 	}
 	if job, err := s.Job(ctx, "job"); err != nil || job.State != storeprotocol.ResultUnknown || job.DispatchID != "dispatch" {
@@ -59,11 +60,12 @@ func TestDeadlineSurvivesRestartWithoutReconnect(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	auth := storetest.Grant(t, s, "node")
 	for _, id := range []string{"accepted", "queued"} {
-		if _, err := s.Submit(ctx, storeprotocol.JobSpec{ID: id, ExecutorID: "node", ContentRef: "opaque"}); err != nil {
+		if _, err := s.SubmitSealedJob(ctx, storetest.Submission(storeprotocol.JobSpec{ID: id, ExecutorID: "node", ContentRef: id + "-content", Authorization: auth})); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Claim(ctx, session, id, "dispatch-"+id); err != nil {
+		if _, err := s.PrepareDispatch(ctx, storeprotocol.DispatchRequest{Session: session, DispatchID: "dispatch-" + id}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -72,9 +74,7 @@ func TestDeadlineSurvivesRestartWithoutReconnect(t *testing.T) {
 	}
 	s = openTestJSON(t, path)
 	s.now = func() time.Time { return start.Add(resultTimeout) }
-	if err := s.CheckOffer(ctx, session, "queued", "dispatch-queued"); !errors.Is(err, storeprotocol.ErrConflict) {
-		t.Fatalf("expired offer: %v", err)
-	}
+
 	if n, err := s.Expire(ctx); n != 2 || err != nil {
 		t.Fatalf("expired %d, %v", n, err)
 	}
@@ -85,7 +85,7 @@ func TestDeadlineSurvivesRestartWithoutReconnect(t *testing.T) {
 	if err != nil || got.State != storeprotocol.ResultUnknown {
 		t.Fatalf("expired job = %+v, %v", got, err)
 	}
-	if _, err := s.Claim(ctx, session, "accepted", "retry"); !errors.Is(err, storeprotocol.ErrConflict) {
+	if _, err := s.PrepareDispatch(ctx, storeprotocol.DispatchRequest{Session: session, DispatchID: "retry"}); !errors.Is(err, storeprotocol.ErrNotFound) {
 		t.Fatalf("claim after expiry: %v", err)
 	}
 }
@@ -108,17 +108,17 @@ func TestDetachFencesButStaleDetachDoesNotAffectReplacement(t *testing.T) {
 	if err := s.Detach(ctx, a); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Submit(ctx, storeprotocol.JobSpec{ID: "job", ExecutorID: "node", ContentRef: "opaque"}); err != nil {
+	if _, err := s.SubmitSealedJob(ctx, storetest.Submission(storeprotocol.JobSpec{ID: "job", ExecutorID: "node", ContentRef: "opaque", Authorization: storetest.Grant(t, s, "node")})); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Claim(ctx, b, "job", "claim"); err != nil {
+	if _, err := s.PrepareDispatch(ctx, storeprotocol.DispatchRequest{Session: b, DispatchID: "claim"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Detach(ctx, b); err != nil {
 		t.Fatal(err)
 	}
 	s = openTestJSON(t, path)
-	if _, err := s.PendingFor(ctx, b, 1); !errors.Is(err, storeprotocol.ErrFenced) {
+	if _, err := s.PrepareDispatch(ctx, storeprotocol.DispatchRequest{Session: b, DispatchID: "retry"}); !errors.Is(err, storeprotocol.ErrFenced) {
 		t.Fatalf("closed session = %v", err)
 	}
 	if got, err := s.Job(ctx, "job"); got.State != storeprotocol.ResultUnknown || err != nil {

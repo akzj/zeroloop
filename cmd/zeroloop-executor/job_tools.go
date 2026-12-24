@@ -29,14 +29,18 @@ type jobControl struct {
 	key    *ecdh.PublicKey
 }
 
-func (c jobControl) call(ctx context.Context, action string, size int, env centersecret.Envelope, result any) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	body, err := json.Marshal(centerprotocol.JobOutputUpdate{DispatchID: c.offer.DispatchID, Size: size, Envelope: env})
+func (c jobControl) publish(ctx context.Context, out string) error {
+	env, err := centersecret.SealEdge(centersecret.Scope{JobID: c.offer.JobID, Purpose: centersecret.Snapshot}, []byte(out), c.key)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.origin+"/v1/jobs/"+c.offer.JobID+"/"+action, bytes.NewReader(body))
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	body, err := json.Marshal(centerprotocol.JobOutputUpdate{DispatchID: c.offer.DispatchID, Size: len(out), Envelope: env})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.origin+"/v1/jobs/"+c.offer.JobID+"/output", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -47,26 +51,10 @@ func (c jobControl) call(ctx context.Context, action string, size int, env cente
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("executor job %s: HTTP %d", action, res.StatusCode)
-	}
-	return json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(result)
-}
-
-func (c jobControl) cancelled(ctx context.Context) (bool, error) {
-	var result struct {
-		CancelRequested bool `json:"cancel_requested"`
-	}
-	err := c.call(ctx, "control", 0, centersecret.Envelope{}, &result)
-	return result.CancelRequested, err
-}
-
-func (c jobControl) publish(ctx context.Context, out string) error {
-	env, err := centersecret.SealEdge(centersecret.Scope{JobID: c.offer.JobID, Purpose: centersecret.Snapshot}, []byte(out), c.key)
-	if err != nil {
-		return err
+		return fmt.Errorf("executor job output: HTTP %d", res.StatusCode)
 	}
 	var result struct{}
-	return c.call(ctx, "output", len(out), env, &result)
+	return json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&result)
 }
 
 type jobOutput struct {
@@ -95,25 +83,13 @@ type executionResult struct {
 // trackJob handles cancellation separately from task execution. The Executor
 // acknowledges completion only after its child process has stopped.
 func trackJob(ctx context.Context, control jobControl, run func(context.Context, *jobOutput) executionResult) (executionResult, error) {
-	var cancellation <-chan struct{}
-	if control.offer.Pushed == nil {
-		cancelled, err := control.cancelled(ctx)
-		if err != nil {
-			return executionResult{}, err
-		}
-		if cancelled {
-			return executionResult{code: 130}, nil
-		}
-	} else {
-		cancellation = control.offer.Pushed.Cancelled
-		select {
-		case <-cancellation:
-			return executionResult{code: 130}, nil
-		default:
-		}
-		if !time.Now().Before(control.offer.Pushed.StartBy) {
-			return executionResult{code: 125}, nil
-		}
+	select {
+	case <-control.offer.Cancelled:
+		return executionResult{code: 130}, nil
+	default:
+	}
+	if !time.Now().Before(control.offer.StartBy) {
+		return executionResult{code: 125}, nil
 	}
 	if err := ctx.Err(); err != nil {
 		return executionResult{}, err
@@ -135,24 +111,13 @@ func trackJob(ctx context.Context, control jobControl, run func(context.Context,
 			return executionResult{}, ctx.Err()
 		case result := <-done:
 			return result, nil
-		case <-cancellation:
+		case <-control.offer.Cancelled:
 			cancel()
 			result := <-done
 			result.code = 130
 			return result, nil
 		case <-ticker.C:
-			if control.offer.Pushed == nil {
-				stop, err := control.cancelled(ctx)
-				if err != nil || stop {
-					cancel()
-					result := <-done
-					if err != nil {
-						return executionResult{}, err
-					}
-					result.code = 130
-					return result, nil
-				}
-			}
+
 			snapshot := output.snapshot()
 			if len(snapshot) > published && time.Since(lastSnapshot) >= time.Second {
 				lastSnapshot = time.Now()

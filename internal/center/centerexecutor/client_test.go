@@ -22,6 +22,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centertask"
 	storeimpl "github.com/akzj/zeroloop/internal/store"
+	"github.com/akzj/zeroloop/internal/store/storetest"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
@@ -58,17 +59,30 @@ func TestCenterExecutorClientLaunchAndFinish(t *testing.T) {
 	server.StartTLS()
 	defer server.Close()
 	workers := map[string]string{"job-0": "untrusted-worker", "job-1": "worker-a", "job-2": "worker-b"}
-	signers := make(map[string]ed25519.PrivateKey)
 	trusted := make(map[string]ed25519.PublicKey)
 	for jobID, workerID := range workers {
-		if _, err := scheduler.Submit(ctx, storeprotocol.JobSpec{ID: jobID, ExecutorID: "node-a", ContentRef: "opaque", Authorization: req}); err != nil {
-			t.Fatal(err)
-		}
 		pub, key, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
 			t.Fatal(err)
 		}
-		signers[workerID] = key
+		ref := "content-" + jobID
+		q := storetest.Submission(storeprotocol.JobSpec{ID: jobID, ExecutorID: "node-a", ContentRef: ref, Authorization: req})
+		payload := centertask.Payload{
+			WorkerID: workerID, Purpose: ref, Permission: ref, Version: centertask.VersionTaskV1,
+			TargetID: "node-a", JobID: jobID, ExpiresAt: time.Now().Add(time.Minute),
+			ContentHash: centertask.HashContent(q.Content.SignedBytes()),
+		}
+		sig, err := centertask.Sign(key, payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q.Envelope, err = centertask.MarshalEnvelope(centertask.NewEnvelope(payload, sig))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.SubmitSealedJob(ctx, q); err != nil {
+			t.Fatal(err)
+		}
 		if jobID != "job-0" {
 			trusted[workerID] = pub
 		}
@@ -86,15 +100,6 @@ func TestCenterExecutorClientLaunchAndFinish(t *testing.T) {
 			BaseURL: "wss" + strings.TrimPrefix(server.URL, "https"),
 			Verify: func(p centertask.Payload, sig []byte) error {
 				return centertask.Verify(trusted[p.WorkerID], p, sig, time.Now(), nil)
-			},
-			Launch: func(_ context.Context, offer executorclient.Offer) (centertask.Payload, []byte, error) {
-				p := centertask.Payload{
-					WorkerID: workers[offer.JobID], Purpose: "uptime", Version: centertask.VersionTaskV1,
-					ContentHash: centertask.HashContent([]byte("uptime")), ParamsHash: centertask.HashContent(nil),
-					Permission: "uptime", TargetID: "node-a", JobID: offer.JobID, ExpiresAt: time.Now().Add(time.Minute),
-				}
-				sig, err := centertask.Sign(signers[p.WorkerID], p)
-				return p, sig, err
 			},
 			Execute: func(_ context.Context, offer executorclient.Offer, p centertask.Payload) (int, string, error) {
 				if offer.JobID == "job-0" || p.WorkerID != workers[offer.JobID] {

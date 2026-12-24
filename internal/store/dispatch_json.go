@@ -3,8 +3,6 @@ package store
 import (
 	"context"
 	"maps"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
@@ -156,27 +154,6 @@ func (s *snapshot) retireOffers(prior storeprotocol.Session) {
 	}
 }
 
-func (j *JSON) Submit(ctx context.Context, spec storeprotocol.JobSpec) (storeprotocol.Job, error) {
-	if !validJobSpec(spec) {
-		return storeprotocol.Job{}, storeprotocol.ErrInvalid
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if err := j.check(ctx); err != nil {
-		return storeprotocol.Job{}, err
-	}
-	if existing, ok := j.state.Jobs[spec.ID]; ok {
-		if existing.Spec != spec {
-			return storeprotocol.Job{}, storeprotocol.ErrConflict
-		}
-		return existing, nil
-	}
-	if j.state.Executors[spec.ExecutorID].State != storeprotocol.Active {
-		return storeprotocol.Job{}, storeprotocol.ErrFenced
-	}
-	return j.writeJob(storeprotocol.Job{Spec: spec, State: storeprotocol.Pending})
-}
-
 func (j *JSON) Job(ctx context.Context, id string) (storeprotocol.Job, error) {
 	if !validID.MatchString(id) {
 		return storeprotocol.Job{}, storeprotocol.ErrInvalid
@@ -191,53 +168,6 @@ func (j *JSON) Job(ctx context.Context, id string) (storeprotocol.Job, error) {
 		return storeprotocol.Job{}, storeprotocol.ErrNotFound
 	}
 	return job, nil
-}
-
-func (j *JSON) PendingFor(ctx context.Context, session storeprotocol.Session, limit int) ([]storeprotocol.Job, error) {
-	if limit < 1 || limit > 1000 {
-		return nil, storeprotocol.ErrInvalid
-	}
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	if err := j.checkSession(ctx, session); err != nil {
-		return nil, err
-	}
-	jobs := []storeprotocol.Job{}
-	for _, job := range j.state.Jobs {
-		if job.Spec.ExecutorID == session.ExecutorID && job.State == storeprotocol.Pending {
-			jobs = append(jobs, job)
-		}
-	}
-	slices.SortFunc(jobs, func(a, b storeprotocol.Job) int { return strings.Compare(a.Spec.ID, b.Spec.ID) })
-	return jobs[:min(len(jobs), limit)], nil
-}
-
-func (j *JSON) Claim(ctx context.Context, session storeprotocol.Session, jobID, dispatchID string) (storeprotocol.Job, error) {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	job, err := j.forSession(ctx, session, jobID, dispatchID)
-	if err != nil {
-		return storeprotocol.Job{}, err
-	}
-	if job.State != storeprotocol.Pending {
-		return storeprotocol.Job{}, storeprotocol.ErrConflict
-	}
-	job.State, job.IssuedTo, job.DispatchID = storeprotocol.Claimed, session, dispatchID
-	job.Deadline = j.now().Add(resultTimeout).UTC()
-	return j.writeJob(job)
-}
-
-func (j *JSON) CheckOffer(ctx context.Context, session storeprotocol.Session, jobID, dispatchID string) error {
-	j.mu.Lock()
-	defer j.mu.Unlock()
-	job, err := j.forSession(ctx, session, jobID, dispatchID)
-	if err != nil {
-		return err
-	}
-	if job.State != storeprotocol.Claimed || job.IssuedTo != session || deadlinePassed(job, j.now()) {
-		return storeprotocol.ErrConflict
-	}
-	return nil
 }
 
 func (j *JSON) Acknowledge(ctx context.Context, session storeprotocol.Session, jobID, dispatchID string) (storeprotocol.Job, error) {

@@ -47,19 +47,19 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "node not admitted", http.StatusForbidden)
 		return
 	}
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{centerprotocol.ExecutorPushSubprotocol, centerprotocol.ExecutorRecoverySubprotocol, centerprotocol.ExecutorSubprotocol}})
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{centerprotocol.ExecutorSubprotocol}})
 	if err != nil {
 		return
 	}
 	defer ws.CloseNow()
-	push := ws.Subprotocol() == centerprotocol.ExecutorPushSubprotocol
-	if !push && ws.Subprotocol() != centerprotocol.ExecutorSubprotocol && ws.Subprotocol() != centerprotocol.ExecutorRecoverySubprotocol {
+	if ws.Subprotocol() != centerprotocol.ExecutorSubprotocol {
+		_ = ws.Close(websocket.StatusProtocolError, "Executor protocol required")
 		return
 	}
 	ws.SetReadLimit(2048)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	c, err := h.Scheduler.Attach(ctx, principal.Node().ID, 8)
+	c, err := h.Scheduler.Attach(ctx, principal.Node().ID)
 	if err != nil {
 		return
 	}
@@ -84,40 +84,27 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer done()
 		return ws.Write(writeCtx, websocket.MessageText, body)
 	}
-	if push || ws.Subprotocol() == centerprotocol.ExecutorRecoverySubprotocol {
-		if err := recoverResults(ctx, ws, c, check, write); err != nil {
-			return
-		}
+	if err := recoverResults(ctx, ws, c, check, write); err != nil {
+		return
 	}
-	done := make(chan error, 4)
+	done := make(chan error, 2)
 	resultWritten := make(chan struct{}, 1)
 	var hints <-chan centerprotocol.DispatchHint
 	if h.WatchHints != nil {
 		hints = h.WatchHints(ctx)
 	}
-	next := func() error {
-		return c.WriteNext(ctx, func(offer centerschedule.Offer) error {
-			return write(centerprotocol.ExecutorFrame{Type: "offer", JobID: offer.JobID, DispatchID: offer.DispatchID, ContentRef: offer.ContentRef})
-		})
-	}
-	var pushed centerprotocol.ExecutorFrame
-	if push {
-		next = func() error {
-			return c.PushNext(ctx, h.ReconcileInterval, hints, func(frame centerprotocol.ExecutorFrame) error {
-				pushed = centerprotocol.ExecutorFrame{Type: "cancel", JobID: frame.JobID, DispatchID: frame.DispatchID}
-				return write(frame)
-			})
-		}
-	} else {
-		go func() { done <- c.Drive(ctx, h.ReconcileInterval, hints) }()
-	}
 	go func() {
 		for ctx.Err() == nil {
-			if err := next(); err != nil {
+			var cancellation centerprotocol.ExecutorFrame
+			err := c.SendNext(ctx, h.ReconcileInterval, hints, func(frame centerprotocol.ExecutorFrame) error {
+				cancellation = centerprotocol.ExecutorFrame{Type: "cancel", JobID: frame.JobID, DispatchID: frame.DispatchID}
+				return write(frame)
+			})
+			if err != nil {
 				done <- err
 				return
 			}
-			if err := waitForResult(ctx, c, resultWritten, pushed, write); err != nil {
+			if err := waitForResult(ctx, c, resultWritten, cancellation, write); err != nil {
 				done <- err
 				return
 			}
@@ -140,51 +127,26 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				done <- err
 				return
 			}
-			var stored storeprotocol.Job
-			var revision uint64
-			switch frame.Type {
-			case "received":
-				if !push {
-					done <- errors.New("unexpected pushed task acknowledgment")
-					return
-				}
+			if frame.Type == "received" {
 				if _, err := c.Acknowledge(ctx, frame.JobID, frame.DispatchID); err != nil {
 					done <- err
 					return
 				}
 				continue
-			case "accept":
-				if push {
-					err = errors.New("unexpected accept on pushed dispatch")
-				} else {
-					stored, err = c.Acknowledge(ctx, frame.JobID, frame.DispatchID)
-				}
-			case "launch":
-				if push {
-					err = errors.New("unexpected launch on pushed dispatch")
-				} else {
-					revision, err = c.AuthorizeLaunch(ctx, frame.JobID, frame.DispatchID)
-				}
-			case "result":
-				stored, err = c.Finish(ctx, frame.JobID, frame.DispatchID, storeprotocol.Result{ExitCode: *frame.Result.ExitCode, LogsRef: frame.Result.LogsRef})
-			default:
-				err = errors.New("unsupported executor reply")
 			}
+			stored, err := c.Finish(ctx, frame.JobID, frame.DispatchID, storeprotocol.Result{ExitCode: *frame.Result.ExitCode, LogsRef: frame.Result.LogsRef})
 			if err != nil {
 				done <- err
 				return
 			}
-			ack := centerprotocol.ExecutorFrame{Type: frame.Type + "_ack", JobID: frame.JobID, DispatchID: frame.DispatchID, State: stored.State, Revision: revision}
-			if err := write(ack); err != nil {
+			if err := write(centerprotocol.ExecutorFrame{Type: "result_ack", JobID: frame.JobID, DispatchID: frame.DispatchID, State: stored.State}); err != nil {
 				done <- err
 				return
 			}
-			if frame.Type == "result" {
-				select {
-				case resultWritten <- struct{}{}:
-				case <-ctx.Done():
-					return
-				}
+			select {
+			case resultWritten <- struct{}{}:
+			case <-ctx.Done():
+				return
 			}
 		}
 		done <- ctx.Err()
@@ -208,12 +170,9 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Only the active pushed job needs cancellation checks. The result reader
 // can still acknowledge completion while the writer is waiting here.
 func waitForResult(ctx context.Context, c *centerschedule.Connection, result <-chan struct{}, cancel centerprotocol.ExecutorFrame, write func(centerprotocol.ExecutorFrame) error) error {
-	var next <-chan time.Time
-	if cancel.JobID != "" {
-		tick := time.NewTicker(350 * time.Millisecond)
-		defer tick.Stop()
-		next = tick.C
-	}
+	tick := time.NewTicker(350 * time.Millisecond)
+	defer tick.Stop()
+	next := tick.C
 	for {
 		select {
 		case <-ctx.Done():
@@ -246,7 +205,7 @@ func decodeReply(kind websocket.MessageType, data []byte) (centerprotocol.Execut
 	if err := d.Decode(&f); err != nil || d.Decode(new(any)) != io.EOF || f.JobID == "" || f.DispatchID == "" {
 		return f, bad
 	}
-	if (f.Type == "accept" || f.Type == "launch" || f.Type == "received") && f.Result == nil {
+	if f.Type == "received" && f.Result == nil {
 		return f, nil
 	}
 	if f.Type == "result" && f.Result != nil && f.Result.ExitCode != nil {

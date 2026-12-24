@@ -101,7 +101,7 @@ func TestPushedJobNeverStartsAfterDeadlineOrCancellation(t *testing.T) {
 			if scenario.cancelled {
 				close(stop)
 			}
-			offer := centerexecutor.Offer{Pushed: &centerexecutor.PushedOffer{StartBy: scenario.startBy, Cancelled: stop}}
+			offer := centerexecutor.Offer{StartBy: scenario.startBy, Cancelled: stop}
 			result, err := trackJob(t.Context(), jobControl{offer: offer}, func(context.Context, *jobOutput) executionResult {
 				t.Error("started a task after cancellation or expiration")
 				return executionResult{}

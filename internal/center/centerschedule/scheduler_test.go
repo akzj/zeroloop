@@ -5,64 +5,42 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
-	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	storeimpl "github.com/akzj/zeroloop/internal/store"
+	"github.com/akzj/zeroloop/internal/store/storetest"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
-
-type dropHints struct{}
-
-func (dropHints) Hint(centerprotocol.DispatchHint) {}
 
 func TestTwoCentersReconcileLostHintAndFenceOldConnection(t *testing.T) {
 	ctx := t.Context()
 	s := testStore(t)
-	lost := dropHints{}
-	a := Scheduler{CenterID: "center-a", Store: s, Notify: lost}
+	auth := storetest.Grant(t, s, "executor-a")
+	a := Scheduler{CenterID: "center-a", Store: s}
 	b := Scheduler{CenterID: "center-b", Store: s}
 	aOld := attach(t, a, "executor-a")
 
 	// Nobody was subscribed when the only notification was sent.
-	submit(t, a, "job-first")
-	reconcile(t, aOld, true)
+	first := storetest.Submission(storeprotocol.JobSpec{ID: "job-first", ExecutorID: "executor-a", ContentRef: "opaque-job-first", Authorization: auth})
+	if _, err := s.SubmitSealedJob(ctx, first); err != nil {
+		t.Fatal(err)
+	}
+	take(t, aOld)
 	bCurrent := attach(t, b, "executor-a")
-	if err := aOld.WriteNext(ctx, func(Offer) error { t.Error("stale connection wrote offer"); return nil }); !errors.Is(err, storeprotocol.ErrFenced) {
-		t.Fatalf("stale write error = %v", err)
+	if err := aOld.SendNext(ctx, time.Millisecond, nil, func(centerprotocol.ExecutorFrame) error {
+		t.Error("stale connection wrote offer")
+		return nil
+	}); !errors.Is(err, storeprotocol.ErrFenced) {
+		t.Fatalf("stale send: %v", err)
 	}
 	if got, err := s.Job(ctx, "job-first"); err != nil || got.State != storeprotocol.ResultUnknown {
 		t.Fatalf("old claim = %+v, %v", got, err)
 	}
-	reconcile(t, bCurrent, false)
-
-	submit(t, a, "job-next")
-	start := make(chan struct{})
-	type attempt struct {
-		ok  bool
-		err error
-	}
-	attempts := make(chan attempt, 12)
-	for range cap(attempts) {
-		go func() {
-			<-start
-			ok, err := bCurrent.ReconcileOne(ctx)
-			attempts <- attempt{ok, err}
-		}()
-	}
-	close(start)
-	var count int
-	for range cap(attempts) {
-		attempt := <-attempts
-		if attempt.err != nil {
-			t.Fatal(attempt.err)
-		}
-		if attempt.ok {
-			count++
-		}
-	}
-	if count != 1 {
-		t.Fatalf("successful reservations = %d", count)
+	none(t, bCurrent)
+	second := storetest.Submission(storeprotocol.JobSpec{ID: "job-next", ExecutorID: "executor-a", ContentRef: "opaque-job-next", Authorization: auth})
+	if _, err := s.SubmitSealedJob(ctx, second); err != nil {
+		t.Fatal(err)
 	}
 	offer := take(t, bCurrent)
 	if offer.JobID != "job-next" || offer.ContentRef != "opaque-job-next" {
@@ -92,15 +70,15 @@ func TestTwoCentersReconcileLostHintAndFenceOldConnection(t *testing.T) {
 	if _, err := newOnA.Finish(ctx, offer.JobID, offer.DispatchID, storeprotocol.Result{ExitCode: 9}); !errors.Is(err, storeprotocol.ErrConflict) {
 		t.Fatalf("changed duplicate result = %v", err)
 	}
-	reconcile(t, newOnA, false)
+	none(t, newOnA)
 }
 
-func TestRevokeAfterEnqueueBlocksWriteAndReply(t *testing.T) {
+func TestRevokeBlocksFurtherDispatchAndReply(t *testing.T) {
 	s := testStore(t)
 	a := Scheduler{CenterID: "center-a", Store: s}
 	c := attach(t, a, "executor-a")
-	submit(t, a, "job-one")
-	reconcile(t, c, true)
+	submit(t, s, "job-one")
+	take(t, c)
 	job, err := s.Job(t.Context(), "job-one")
 	if err != nil || job.DispatchID == "" {
 		t.Fatalf("claimed job = %+v, %v", job, err)
@@ -108,13 +86,13 @@ func TestRevokeAfterEnqueueBlocksWriteAndReply(t *testing.T) {
 	if _, err := s.RevokeExecutor(t.Context(), "admin", "executor-a"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.WriteNext(t.Context(), func(Offer) error { t.Error("wrote after revoke"); return nil }); !errors.Is(err, storeprotocol.ErrFenced) {
+	if err := c.SendNext(t.Context(), time.Millisecond, nil, func(centerprotocol.ExecutorFrame) error { t.Error("wrote after revoke"); return nil }); !errors.Is(err, storeprotocol.ErrFenced) {
 		t.Fatalf("write after revoke = %v", err)
 	}
 	if _, err := c.Acknowledge(t.Context(), "job-one", job.DispatchID); !errors.Is(err, storeprotocol.ErrFenced) {
 		t.Fatalf("ack after revoke = %v", err)
 	}
-	if _, err := a.Attach(t.Context(), "executor-a", 1); !errors.Is(err, storeprotocol.ErrFenced) {
+	if _, err := a.Attach(t.Context(), "executor-a"); !errors.Is(err, storeprotocol.ErrFenced) {
 		t.Fatalf("attach after revoke = %v", err)
 	}
 	if job, err := s.Job(t.Context(), "job-one"); err != nil || job.State != storeprotocol.ResultUnknown {
@@ -126,18 +104,20 @@ func TestWriteFailureDoesNotReturnToPending(t *testing.T) {
 	s := testStore(t)
 	a := Scheduler{CenterID: "center-a", Store: s}
 	c := attach(t, a, "executor-a")
-	submit(t, a, "job-one")
-	reconcile(t, c, true)
+	q := submit(t, s, "job-one")
 	failure := errors.New("write outcome unknown")
-	if err := c.WriteNext(t.Context(), func(Offer) error { return failure }); !errors.Is(err, failure) {
+	if err := c.SendNext(t.Context(), time.Millisecond, nil, func(centerprotocol.ExecutorFrame) error { return failure }); !errors.Is(err, failure) {
 		t.Fatalf("write failure = %v", err)
 	}
 	if job, err := s.Job(t.Context(), "job-one"); err != nil || job.State != storeprotocol.ResultUnknown {
 		t.Fatalf("ambiguous job = %+v, %v", job, err)
 	}
-	submit(t, a, "job-one") // Exact submission retry does not reset state.
-	reconcile(t, c, false)
-	if _, err := a.Submit(t.Context(), storeprotocol.JobSpec{ID: "job-one", ExecutorID: "executor-a", ContentRef: "different"}); !errors.Is(err, storeprotocol.ErrConflict) {
+	if _, err := s.SubmitSealedJob(t.Context(), q); err != nil {
+		t.Fatal(err)
+	}
+	none(t, c)
+	q.Spec.ContentRef = "different"
+	if _, err := s.SubmitSealedJob(t.Context(), q); !errors.Is(err, storeprotocol.ErrConflict) {
 		t.Fatalf("conflicting submission = %v", err)
 	}
 }
@@ -156,16 +136,19 @@ func testStore(t *testing.T) *storeimpl.JSON {
 	return s
 }
 
-func submit(t *testing.T, s Scheduler, id string) {
+func submit(t *testing.T, s *storeimpl.JSON, id string) storeprotocol.SealedJobSubmission {
 	t.Helper()
-	if _, err := s.Submit(t.Context(), storeprotocol.JobSpec{ID: id, ExecutorID: "executor-a", ContentRef: "opaque-" + id}); err != nil {
+	auth := storetest.Grant(t, s, "executor-a")
+	q := storetest.Submission(storeprotocol.JobSpec{ID: id, ExecutorID: "executor-a", ContentRef: "opaque-" + id, Authorization: auth})
+	if _, err := s.SubmitSealedJob(t.Context(), q); err != nil {
 		t.Fatal(err)
 	}
+	return q
 }
 
 func attach(t *testing.T, s Scheduler, id string) *Connection {
 	t.Helper()
-	c, err := s.Attach(t.Context(), id, 1)
+	c, err := s.Attach(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,49 +156,25 @@ func attach(t *testing.T, s Scheduler, id string) *Connection {
 	return c
 }
 
-func reconcile(t *testing.T, c *Connection, want bool) {
+func take(t *testing.T, c *Connection) centerprotocol.ExecutorFrame {
 	t.Helper()
-	if got, err := c.ReconcileOne(t.Context()); err != nil || got != want {
-		t.Fatalf("reconcile = %v, %v; want %v", got, err, want)
-	}
-}
-
-func take(t *testing.T, c *Connection) Offer {
-	t.Helper()
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
-	var offer Offer
-	if err := c.WriteNext(ctx, func(m Offer) error { offer = m; return nil }); err != nil {
+	var offer centerprotocol.ExecutorFrame
+	if err := c.SendNext(ctx, time.Millisecond, nil, func(frame centerprotocol.ExecutorFrame) error { offer = frame; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	return offer
 }
 
-func TestRevokedUserGrantCannotWriteQueuedOffer(t *testing.T) {
-	ctx := t.Context()
-	store := testStore(t)
-	request := centerpolicy.Request{User: centerpolicy.Subject{Issuer: "https://idp.fixture", ID: "user-1"}, WorkspaceID: "test", AgentID: "agent-a", ExecutorID: "executor-a", Operation: "diagnose"}
-	grant := storeprotocol.Grant{Request: request, UserAllows: true, AgentAllows: true, ExecutorAllows: true}
-	revision, err := store.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: grant})
-	if err != nil {
-		t.Fatal(err)
+func none(t *testing.T, c *Connection) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Millisecond)
+	defer cancel()
+	if err := c.SendNext(ctx, time.Millisecond, nil, func(centerprotocol.ExecutorFrame) error {
+		t.Error("unexpected repeated offer")
+		return nil
+	}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected no pending work: %v", err)
 	}
-	s := Scheduler{CenterID: "center-a", Store: store, Authority: store}
-	connection := attach(t, s, "executor-a")
-	job := storeprotocol.JobSpec{ID: "job-policy", ExecutorID: "executor-a", ContentRef: "opaque", Authorization: request}
-	if _, err := s.Submit(ctx, job); err != nil {
-		t.Fatal(err)
-	}
-	reconcile(t, connection, true)
-	if _, err := store.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyDelete, Expected: revision, Grant: grant}); err != nil {
-		t.Fatal(err)
-	}
-	if err := connection.WriteNext(ctx, func(Offer) error { t.Error("wrote after user revoke"); return nil }); !errors.Is(err, centerpolicy.ErrDenied) {
-		t.Fatalf("write error = %v", err)
-	}
-	job.ID = "job-next-policy"
-	if _, err := s.Submit(ctx, job); !errors.Is(err, centerpolicy.ErrDenied) {
-		t.Fatalf("submit after user revoke = %v", err)
-	}
-	reconcile(t, connection, false)
 }

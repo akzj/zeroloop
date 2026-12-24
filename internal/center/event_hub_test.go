@@ -41,3 +41,23 @@ func TestAgentHubScopeCoalescingAndReconnect(t *testing.T) {
 		t.Fatal("leaked subscriptions")
 	}
 }
+
+func TestExecutorOverlapAndUnsubscribe(t *testing.T) {
+	h := newEventHub(nil)
+	old, stop := h.subscribeExecutor("node")
+	current, finish := h.subscribeExecutor("node")
+	defer finish()
+	e := event.Event{Type: event.JobAvailable, ExecutorID: "node"}
+	h.notify(e)
+	h.notify(e)
+	if len(old) != 1 || len(current) != 1 {
+		t.Fatal("missing or duplicate wakeup")
+	}
+	<-old
+	<-current
+	stop()
+	h.notify(e)
+	if len(old) != 0 || len(current) != 1 {
+		t.Fatal("old session still registered or replacement lost")
+	}
+}

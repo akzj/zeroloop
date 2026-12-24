@@ -321,7 +321,7 @@ def run(state, dex):
             reject(404, peer, "store", "/v1/events")
             reject(404, peer, "store", "/v1/list-ready-executors", {"center_id": "center"})
         reject(403, "center", "store", "/v1/list-ready-executors", {"center_id": "stream-center"})
-        reject(405, "center", "store", "/v1/events", {})
+        reject(404, "center", "store", "/v1/events", {})
         reject(404, "key-service", "store", "/v1/append-message", {})
         for peer in ("center", "key-service", "worker"):
             for operation in ("enroll-node", "revoke-node", "apply-node-route"):

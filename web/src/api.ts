@@ -145,6 +145,7 @@ export type ToolCall = {
   recipient?: string
   job_state?: string
   job_exit_code?: number
+  job_output_bytes?: number
 }
 
 export function listToolCalls(workspaceId: string, agentId: string, signal?: AbortSignal): Promise<ToolCall[]> {
@@ -202,6 +203,7 @@ export type OwnerJobDetails = {
   content_ref?: string
   logs_ref?: string
   exit_code?: number
+  snapshot_bytes?: number
   preview_viewer_url?: string
   input_viewer_url?: string
   viewer_url?: string

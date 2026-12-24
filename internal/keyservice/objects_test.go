@@ -17,7 +17,7 @@ import (
 
 func TestTaskInputAndSnapshotRolesAndBinding(t *testing.T) {
 	owner := centerpolicy.Subject{Issuer: "https://issuer.example", ID: "owner"}
-	store := memoryStore{sealed: map[string]centersecret.Envelope{}, jobs: map[string]centerprotocol.Job{}}
+	store := memoryStore{sealed: map[string]centersecret.Envelope{}, jobs: map[string]centerprotocol.Job{}, jobReads: map[string]centerprotocol.JobRead{}}
 	s, err := Open(filepath.Join(t.TempDir(), "state.json"), "key", testWorkspaces{
 		"ws": {WorkerID: "worker-a", Owner: owner},
 	}, map[string]bool{"exec-a": true, "exec-b": true}, testTransit{}, store)
@@ -116,4 +116,46 @@ func TestTaskInputAndSnapshotRolesAndBinding(t *testing.T) {
 	wrongKind := openOutput
 	wrongKind.Envelope = sealedScript
 	call("worker", "open-snapshot", wrongKind, http.StatusForbidden)
+
+	view := centerprotocol.JobRead{Job: store.jobs[job.ID]}
+	view.Job.State = centerprotocol.Accepted
+	store.jobReads[job.ID] = view
+	assertOutput := func(kind OwnerOutputKind, state centerprotocol.JobState, data string) {
+		t.Helper()
+		got := call("viewer", "read-owner-output", wsInput, http.StatusOK).OwnerOutput
+		if got == nil || got.Kind != kind || got.State != state || string(got.Data) != data {
+			t.Fatalf("owner output = %+v, want %s %s %q", got, kind, state, data)
+		}
+	}
+	assertOutput(OutputNone, centerprotocol.Accepted, "")
+	view.Job.OutputBytes = len(output)
+	view.Output = &sealedOutput
+	store.jobReads[job.ID] = view
+	assertOutput(OutputSnapshot, centerprotocol.Accepted, string(output))
+	call("worker", "read-owner-output", wsInput, http.StatusForbidden)
+	call("executor", "read-owner-output", wsInput, http.StatusForbidden)
+	wrong := wsInput
+	wrong.User.Issuer = "https://other-issuer.example"
+	call("viewer", "read-owner-output", wrong, http.StatusForbidden)
+	wrong = wsInput
+	wrong.Job.Agent = "another-agent"
+	call("viewer", "read-owner-output", wrong, http.StatusForbidden)
+	wrong = wsInput
+	wrong.Job.Workspace = "wrong-workspace"
+	call("viewer", "read-owner-output", wrong, http.StatusForbidden)
+
+	result := call("executor", "seal", apiRequest{Job: Job{ID: job.ID}, Output: []byte("finished")}, http.StatusOK).Envelope
+	store.sealed[job.ID+"-logs"] = result
+	view.Job.State = centerprotocol.ResultUnknown
+	store.jobReads[job.ID] = view
+	assertOutput(OutputSnapshot, centerprotocol.ResultUnknown, string(output))
+	view.Job.State = centerprotocol.Finished
+	view.Job.Result.LogsRef = job.ID + "-logs"
+	store.jobReads[job.ID] = view
+	assertOutput(OutputFinal, centerprotocol.Finished, "finished")
+	delete(store.sealed, job.ID+"-logs")
+	assertOutput(OutputSnapshot, centerprotocol.Finished, string(output))
+	view.Job.OutputBytes++
+	store.jobReads[job.ID] = view
+	call("viewer", "read-owner-output", wsInput, http.StatusServiceUnavailable)
 }

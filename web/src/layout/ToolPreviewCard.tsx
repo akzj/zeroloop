@@ -19,7 +19,7 @@ type Props = {
 export function ToolPreviewCard({ id, anchor, cardRef, call, workspace, agent, state, onEnter, onLeave, onClose }: Props) {
   const [job, setJob] = useState<OwnerJobDetails | null>(null)
   const [error, setError] = useState(false)
-  const [frameVersion, setFrameVersion] = useState(0)
+  const [reload, setReload] = useState(0)
   const jobId = call.job_id
 
   useEffect(() => {
@@ -34,11 +34,11 @@ export function ToolPreviewCard({ id, anchor, cardRef, call, workspace, agent, s
       if (!controller.signal.aborted) setError(true)
     })
     return () => controller.abort()
-  }, [workspace, agent, jobId, call.job_state])
+  }, [workspace, agent, jobId, call.job_state, call.job_output_bytes, reload])
 
   useEffect(() => {
     function onVisible() {
-      if (document.visibilityState === 'visible') setFrameVersion(current => current + 1)
+      if (document.visibilityState === 'visible') setReload(current => current + 1)
     }
     document.addEventListener('visibilitychange', onVisible)
     return () => document.removeEventListener('visibilitychange', onVisible)
@@ -85,16 +85,19 @@ export function ToolPreviewCard({ id, anchor, cardRef, call, workspace, agent, s
       {call.intent && <p>{call.intent}</p>}
       <div className={styles.previewMeta}>
         <span>Started <time dateTime={call.at}>{new Date(call.at).toLocaleString()}</time></span>
-        {call.finished_at && <span>Finished <time dateTime={call.finished_at}>{new Date(call.finished_at).toLocaleString()}</time></span>}
+        {call.finished_at && <span>Tool returned <time dateTime={call.finished_at}>{new Date(call.finished_at).toLocaleString()}</time></span>}
         {call.executor_id && <span>Executor <code>{call.executor_id}</code></span>}
         {call.recipient && <span>Recipient <code>{call.recipient}</code></span>}
         {jobId && <span>Job <code>{jobId}</code></span>}
       </div>
-      {job?.preview_viewer_url ? (
-        <iframe key={frameVersion} className={styles.previewFrame} title="Decrypted tool input and output"
+      {call.job_state === 'result_unknown' && (
+        <p role="status">No final result was confirmed for this execution.</p>
+      )}
+      {error ? <p role="status">Could not load tool content. <button type="button" onClick={() => setReload(current => current + 1)}>Retry</button></p> : job?.preview_viewer_url ? (
+        <iframe key={`${jobId}:${job.state}:${job.snapshot_bytes ?? 0}:${reload}`} className={styles.previewFrame} title="Decrypted tool input and output"
           src={job.preview_viewer_url} referrerPolicy="no-referrer"
           sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" />
-      ) : jobId && <p role="status">{error ? 'Could not load tool content.' : job ? 'Tool content unavailable.' : 'Loading tool content…'}</p>}
+      ) : jobId && <p role="status">{job ? 'Tool content unavailable.' : 'Loading tool content…'}</p>}
     </div>,
     document.body,
   )

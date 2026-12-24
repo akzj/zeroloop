@@ -32,13 +32,18 @@ class Fixture(BaseHTTPRequestHandler):
 
         number = next(COUNTER)
         output = []
-        markers = re.findall(r"ZL_EDGE_(RUN|READ)_([a-zA-Z0-9]+)", inputs)
+        markers = re.findall(r"ZL_EDGE_(PROGRESS|RUN|READ)_([a-zA-Z0-9]+)", inputs)
         for action, value in reversed(markers):
             if (action, value) in REQUESTS:
                 continue
             REQUESTS.add((action, value))
-            if action == "RUN":
-                script = f"echo run >> {value}.count; echo snapshot-{value}; sleep 7; echo final-{value}"
+            if action in ("RUN", "PROGRESS"):
+                if action == "PROGRESS":
+                    script = (f"echo run >> {value}.count; "
+                              f'for step in {{1..11}}; do echo "progress-{value} step $step"; sleep 10; done; '
+                              f"echo final-{value}")
+                else:
+                    script = f"echo run >> {value}.count; echo snapshot-{value}; sleep 7; echo final-{value}"
                 output.append(tool(number, "exec_command", {"executor_id": "dev-executor", "shell": script,
                                                             "intent": "verify encrypted output delivery"}))
             else:

@@ -11,6 +11,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/keyservice"
 )
 
@@ -32,6 +33,8 @@ func TestJobPreviewUsesViewerSessionAndEscapesContent(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
+	output := keyservice.OwnerOutput{Kind: keyservice.OutputSnapshot, State: centerprotocol.ResultUnknown}
+	var outputErr error
 	reader := func(_ context.Context, principal centerpolicy.Subject, job keyservice.Job) ([]byte, error) {
 		calls++
 		if principal != user || job.ID != "job" || job.Workspace != "ws" || job.Agent != "agent" {
@@ -40,7 +43,17 @@ func TestJobPreviewUsesViewerSessionAndEscapesContent(t *testing.T) {
 		return []byte("<b>original content</b>"), nil
 	}
 	mux := http.NewServeMux()
-	mux.Handle("GET /preview/jobs/{workspace}/{agent}/{job}", previewJob(web, reader, reader, []string{parent}))
+	mux.Handle("GET /preview/jobs/{workspace}/{agent}/{job}", previewJob(web, reader, func(ctx context.Context, user centerpolicy.Subject, job keyservice.Job) (keyservice.OwnerOutput, error) {
+		data, err := reader(ctx, user, job)
+		if err != nil {
+			return keyservice.OwnerOutput{}, err
+		}
+		result := output
+		if result.Kind != keyservice.OutputNone {
+			result.Data = data
+		}
+		return result, outputErr
+	}, []string{parent}))
 	mux.HandleFunc("GET /approvals", func(http.ResponseWriter, *http.Request) {})
 	handler := viewerHeaders(mux)
 
@@ -56,11 +69,24 @@ func TestJobPreviewUsesViewerSessionAndEscapesContent(t *testing.T) {
 	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK || calls != 2 ||
 		strings.Count(response.Body.String(), "&lt;b&gt;original content&lt;/b&gt;") != 2 ||
-		strings.Contains(response.Body.String(), "<b>original content</b>") {
+		strings.Contains(response.Body.String(), "<b>original content</b>") ||
+		!strings.Contains(response.Body.String(), "Result unknown. Showing the last output received.") {
 		t.Fatalf("incorrect frame content: %s", response.Body.String())
 	}
 	if got := response.Header().Get("Content-Security-Policy"); !strings.HasSuffix(got, "frame-ancestors "+parent) {
 		t.Fatalf("incorrect frame scope: %s", got)
+	}
+	output = keyservice.OwnerOutput{Kind: keyservice.OutputNone, State: centerprotocol.Accepted}
+	noOutput := httptest.NewRecorder()
+	handler.ServeHTTP(noOutput, request)
+	if noOutput.Code != http.StatusOK || !strings.Contains(noOutput.Body.String(), "No output received yet.") {
+		t.Fatalf("incorrect empty output: %s", noOutput.Body.String())
+	}
+	outputErr = keyservice.ErrUnavailable
+	unavailable := httptest.NewRecorder()
+	handler.ServeHTTP(unavailable, request)
+	if unavailable.Code != http.StatusOK || !strings.Contains(unavailable.Body.String(), "Output temporarily unavailable.") {
+		t.Fatalf("incorrect output error: %s", unavailable.Body.String())
 	}
 	approvals := httptest.NewRecorder()
 	handler.ServeHTTP(approvals, httptest.NewRequest(http.MethodGet, origin+"/approvals", nil))

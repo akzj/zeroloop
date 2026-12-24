@@ -9,10 +9,13 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/keyservice"
 )
 
 type jobContentReader func(context.Context, centerpolicy.Subject, keyservice.Job) ([]byte, error)
+
+type jobOutputReader func(context.Context, centerpolicy.Subject, keyservice.Job) (keyservice.OwnerOutput, error)
 
 type previewContent struct {
 	Available bool
@@ -35,20 +38,25 @@ a {color:#bccbff}
 {{else if .Denied}}<p>Tool content unavailable.</p>
 {{else}}
 <section><h2>Input</h2>{{if .Input.Available}}<pre>{{.Input.Text}}</pre>{{else}}<p>Input unavailable.</p>{{end}}</section>
-<section><h2>Final output</h2>{{if .Output.Available}}<pre>{{.Output.Text}}</pre>{{else}}<p>Final output unavailable.</p>{{end}}</section>
+<section><h2>{{.OutputTitle}}</h2>
+{{if .OutputMessage}}<p>{{.OutputMessage}}</p>{{end}}
+{{if .Output.Available}}<pre>{{.Output.Text}}</pre>{{end}}
+</section>
 {{end}}
 </body></html>`))
 
-func previewJob(web *centeroidc.Web, input, output jobContentReader, ancestors []string) http.Handler {
+func previewJob(web *centeroidc.Web, input jobContentReader, output jobOutputReader, ancestors []string) http.Handler {
 	policy := "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors " + strings.Join(ancestors, " ")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", policy)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		var page struct {
-			LoginURL string
-			Denied   bool
-			Input    previewContent
-			Output   previewContent
+			LoginURL      string
+			Denied        bool
+			Input         previewContent
+			Output        previewContent
+			OutputTitle   string
+			OutputMessage string
 		}
 		user, err := web.User(r)
 		if err != nil {
@@ -78,7 +86,28 @@ func previewJob(web *centeroidc.Web, input, output jobContentReader, ancestors [
 			page.Denied = true
 		}
 		page.Input = previewContent{inErr == nil, string(in)}
-		page.Output = previewContent{outErr == nil, string(out)}
+		page.OutputTitle = "Output"
+		switch {
+		case outErr != nil:
+			page.OutputMessage = "Output temporarily unavailable."
+		case out.Kind == keyservice.OutputFinal:
+			page.OutputTitle = "Final output"
+			page.Output = previewContent{true, string(out.Data)}
+		case out.Kind == keyservice.OutputSnapshot:
+			page.OutputTitle = "Latest output snapshot"
+			page.Output = previewContent{true, string(out.Data)}
+			if out.State == centerprotocol.ResultUnknown {
+				page.OutputMessage = "Result unknown. Showing the last output received."
+			} else if out.State == centerprotocol.Finished {
+				page.OutputMessage = "Final output unavailable. Showing the last output received."
+			}
+		case out.State == centerprotocol.Pending || out.State == centerprotocol.Claimed || out.State == centerprotocol.Accepted:
+			page.OutputMessage = "No output received yet."
+		case out.State == centerprotocol.ResultUnknown:
+			page.OutputMessage = "Result unknown. No output snapshot was saved."
+		default:
+			page.OutputMessage = "No output available."
+		}
 		_ = previewPage.Execute(w, page)
 	})
 }

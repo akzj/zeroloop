@@ -44,17 +44,18 @@ def openssl(*args):
 
 
 class PKI:
-    def __init__(self, path, name):
+    def __init__(self, path, name, key_algorithm="ed25519"):
         self.path = path
+        self.key_algorithm = key_algorithm
         self.cert = path / f"{name}-ca.pem"
         self.key = path / f"{name}-ca-key.pem"
-        openssl("req", "-x509", "-newkey", "ed25519", "-nodes", "-keyout", self.key, "-out", self.cert,
+        openssl("req", "-x509", "-newkey", self.key_algorithm, "-nodes", "-keyout", self.key, "-out", self.cert,
                 "-subj", f"/CN={name}", "-days", 1, "-addext", "keyUsage=critical,keyCertSign,cRLSign")
 
     def leaf(self, name, san, usage):
         cert, key = self.path / f"{name}.pem", self.path / f"{name}-key.pem"
         csr, ext = self.path / f"{name}.csr", self.path / f"{name}.ext"
-        openssl("req", "-new", "-newkey", "ed25519", "-nodes", "-keyout", key, "-out", csr, "-subj", f"/CN={name}")
+        openssl("req", "-new", "-newkey", self.key_algorithm, "-nodes", "-keyout", key, "-out", csr, "-subj", f"/CN={name}")
         ext.write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
                        f"extendedKeyUsage={usage}\nsubjectAltName={san}\n")
         openssl("x509", "-req", "-in", csr, "-CA", self.cert, "-CAkey", self.key,
@@ -128,7 +129,7 @@ def run(state, dex):
             return subprocess.run([str(binary(name)), *map(str, args)], input=stdin, text=True,
                                   capture_output=True, check=check, timeout=25)
 
-        public_pki = PKI(cfg, "web")
+        public_pki = PKI(cfg, "web", key_algorithm="rsa:2048")
         services_pki = PKI(cfg, "services")
         enrollment_pki = PKI(cfg, "nodes")
         public_hosts = {name: f"127.0.0.{i}" for i, name in enumerate(("center", "viewer", "admin", "dex", "model"), 1)}
@@ -247,7 +248,7 @@ def run(state, dex):
         center = start("center", center_args, center_env)
         start("viewer", [binary("viewer"), "-listen", public["viewer"], "-origin", stack.viewer, "-tls-cert", cert,
               "-tls-key", key, "-oidc-issuer", stack.issuer, "-oidc-client-id", "viewer",
-              "-key-service-network-config", dial("viewer", "key-service")],
+              "-key-service-network-config", dial("viewer", "key-service"), "-embed-origin", stack.center],
               {**osenv, "ZEROLOOP_VIEWER_OIDC_SECRET": secrets_by_role["viewer"]})
         for address in (public["center"], public["viewer"], public["admin"], endpoints["key-service"]):
             wait_for(lambda: probe(address), address)
@@ -351,10 +352,11 @@ def run(state, dex):
                     "-key", dirs[name] / "key.pem", "-ca", public_pki.cert]
 
         old_certificate = age_executor_certificate(cfg, dirs["executor"], enrollment_pki)
-        executor = start("executor", [binary("executor"), *node_args("executor"), "-worker-trust", trust,
+        executor_args = [binary("executor"), *node_args("executor"), "-worker-trust", trust,
               "-renew-url", "https://" + ports["redeem"], "-renew-ca", public_pki.cert, "-node-ca", enrollment_pki.cert,
               "-binding-root", binding_pub, "-hpke-key", dirs["executor"] / "current.key",
-              "-outbox", dirs["executor"] / "outbox", "-config", tasks, "-shell-dir", dirs["executor"]], osenv)
+              "-outbox", dirs["executor"] / "outbox", "-config", tasks, "-shell-dir", dirs["executor"]]
+        executor = start("executor", executor_args, osenv)
         wait_for(lambda: (dirs["executor"] / "certificate.pem").read_bytes() != old_certificate,
                  "Executor certificate renewal through Center TCP passthrough")
         print("Executor renewed its certificate through Center TCP passthrough", flush=True)
@@ -374,8 +376,15 @@ def run(state, dex):
             message = json.loads(request(stack.center, agent + "/messages", {"text": "ZL_EDGE_RUN_" + marker}))
             discovery = {"workspace_id": WORKSPACE, "agent_id": AGENT, "EventID": message["id"], "WorkerID": WORKER}
             inactive = "worker" if active == "replacement" else "replacement"
-            with peer_request(active, "store", "/v1/worker-executors", discovery) as response:
-                assert any(row["id"] == EXECUTOR for row in json.load(response))
+            def worker_can_discover():
+                try:
+                    with peer_request(active, "store", "/v1/worker-executors", discovery) as response:
+                        return any(row["id"] == EXECUTOR for row in json.load(response))
+                except urllib.error.HTTPError as error:
+                    if error.code != 403:
+                        raise
+                    return False
+            wait_for(worker_can_discover, "Worker claimed Workspace before discovery", timeout=10)
             reject(403, inactive, "store", "/v1/worker-executors", discovery)
 
             if scenario == "cancel":
@@ -446,6 +455,63 @@ def run(state, dex):
         job(scenario="cancel")
         job(scenario="disconnect")
         print("Pushed execution cancellation and result recovery after Center restart verified", flush=True)
+
+        def owner_progress(disconnect=False):
+            nonlocal executor
+            marker = secrets.token_hex(5)
+            previous = {item["spec"]["id"] for item in json.loads(request(stack.center, "/v1/jobs"))["jobs"]}
+            request(stack.center, agent + "/messages", {"text": "ZL_EDGE_PROGRESS_" + marker})
+            def find_call():
+                return next((call for call in json.loads(request(stack.center, agent + "/tool-calls"))
+                             if call.get("job_id") and call["job_id"] not in previous
+                             and call.get("job_state") == "accepted" and call.get("job_output_bytes")), None)
+
+            call = wait_for(find_call, "running tool card with saved output", timeout=12)
+            job_id = call["job_id"]
+            preview_path = f"/preview/jobs/{WORKSPACE}/{AGENT}/{job_id}"
+            details_path = f"{agent}/jobs/{job_id}"
+            first_line = f"progress-{marker} step 1".encode()
+            details = json.loads(request(stack.center, details_path))
+            assert details["state"] == "accepted" and details["snapshot_bytes"] > 0
+            assert details["preview_viewer_url"] == stack.viewer + preview_path
+            for _ in range(2):
+                preview = request(stack.viewer, preview_path)
+                assert first_line in preview and b"Latest output snapshot" in preview, preview
+            for center_path in (agent + "/messages", agent + "/tool-calls", details_path):
+                assert first_line not in request(stack.center, center_path)
+            reject(403, "viewer", "key-service", "/v1/read-owner-output", {
+                "User": {**owner, "ID": "different-owner"},
+                "Job": {"ID": job_id, "Workspace": WORKSPACE, "Agent": AGENT},
+            })
+            for workspace, agent_id in (("wrong-workspace", AGENT), (WORKSPACE, "wrong-agent")):
+                try:
+                    request(stack.viewer, f"/preview/jobs/{workspace}/{agent_id}/{job_id}")
+                    raise AssertionError("Viewer exposed output for the wrong scope")
+                except urllib.error.HTTPError as error:
+                    assert error.code == 404, error
+            if disconnect:
+                stop(executor)
+                wait_for(lambda: json.loads(request(stack.center, details_path))["state"] == "result_unknown",
+                         "unknown job after Executor disconnect")
+                previous_preview = request(stack.viewer, preview_path)
+                assert first_line in previous_preview and b"Result unknown" in previous_preview
+                executor = start("executor-after-progress-disconnect", executor_args, osenv)
+                # A different job proves the Executor reconnected and can receive work.
+                job()
+                assert json.loads(request(stack.center, details_path))["state"] == "result_unknown"
+                assert request(stack.viewer, preview_path) == previous_preview
+            else:
+                wait_for(lambda: f"progress-{marker} step 2".encode() in request(stack.viewer, preview_path),
+                         "new output snapshot after refresh")
+                wait_for(lambda: json.loads(request(stack.center, details_path))["state"] == "finished",
+                         "two-minute progress job", timeout=125)
+                preview = request(stack.viewer, preview_path)
+                assert b"Final output" in preview and f"final-{marker}".encode() in preview
+            assert (dirs["executor"] / (marker + ".count")).read_text() == "run\n"
+
+        owner_progress()
+        owner_progress(disconnect=True)
+        print("Viewer progress, refresh, disconnect and single execution verified", flush=True)
 
         stop(notify)
         job()

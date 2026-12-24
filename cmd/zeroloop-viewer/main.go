@@ -71,7 +71,7 @@ func main() {
 	mux.Handle("/auth/", web.Routes())
 	mountViewer(mux, web, keyClient, *origin)
 	if keyClient != nil && len(ancestors) != 0 {
-		mux.Handle("GET /preview/jobs/{workspace}/{agent}/{job}", previewJob(web, keyClient.ReadInput, keyClient.Read, ancestors))
+		mux.Handle("GET /preview/jobs/{workspace}/{agent}/{job}", previewJob(web, keyClient.ReadInput, keyClient.ReadOwnerOutput, ancestors))
 	}
 	mux.HandleFunc("GET /v1/session", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")

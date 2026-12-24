@@ -45,12 +45,13 @@ type apiRequest struct {
 }
 
 type apiResponse struct {
-	WrappedKey []byte `json:",omitempty"`
-	Output     []byte
-	Envelope   centersecret.Envelope
-	Tickets    []Ticket
-	Ticket     Ticket
-	Release    Release
+	OwnerOutput *OwnerOutput `json:",omitempty"`
+	WrappedKey  []byte       `json:",omitempty"`
+	Output      []byte
+	Envelope    centersecret.Envelope
+	Tickets     []Ticket
+	Ticket      Ticket
+	Release     Release
 }
 
 func (s *Service) Routes(callers []Caller) (http.Handler, error) {
@@ -119,7 +120,7 @@ func (s *Service) routes(authenticate func(*http.Request) Identity) http.Handler
 		case "create-workspace-state-key", "open-workspace-state-key":
 			slog.InfoContext(r.Context(), "workspace state key access", "operation", operation,
 				"role", principal.Role, "node", principal.Node, "workspace", q.Workspace, "allowed", err == nil)
-		case "read", "read-input", "open-input", "open-snapshot", "submit", "collect", "decide":
+		case "read", "read-input", "read-owner-output", "open-input", "open-snapshot", "submit", "collect", "decide":
 			ticket, job := q.TicketID, q.Job.ID
 			node := principal.Node
 			if principal.Role == Authority {
@@ -171,6 +172,9 @@ func (s *Service) handle(ctx context.Context, principal Identity, operation stri
 		r.Envelope, err = s.Seal(ctx, principal.Node, q.Job.ID, q.Output)
 	case principal.Role == Worker && operation == "read":
 		r.Output, err = s.Read(ctx, principal.Node, centerpolicy.Subject{}, q.Job)
+	case principal.Role == Viewer && operation == "read-owner-output":
+		output, readErr := s.ReadOwnerOutput(ctx, q.User, q.Job)
+		r.OwnerOutput, err = &output, readErr
 	case principal.Role == Viewer && operation == "read-input":
 		r.Output, err = s.ReadInput(ctx, q.User, q.Job)
 	case principal.Role == Viewer && operation == "read":

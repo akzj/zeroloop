@@ -32,8 +32,17 @@ func (w testWorkspaces) WorkspaceAccess(_ context.Context, id string) (centerpro
 }
 
 type memoryStore struct {
-	sealed map[string]centersecret.Envelope
-	jobs   map[string]centerprotocol.Job
+	jobReads map[string]storeprotocol.JobRead
+	sealed   map[string]centersecret.Envelope
+	jobs     map[string]centerprotocol.Job
+}
+
+func (m memoryStore) ReadAgentJob(_ context.Context, q storeprotocol.JobReadRequest) (storeprotocol.JobRead, error) {
+	view, ok := m.jobReads[q.ID]
+	if !ok || !q.Scope.Owns(view.Job) {
+		return storeprotocol.JobRead{}, storeprotocol.ErrNotFound
+	}
+	return view, nil
 }
 
 func (m memoryStore) Job(_ context.Context, id string) (centerprotocol.Job, error) {

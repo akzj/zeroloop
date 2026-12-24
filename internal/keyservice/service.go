@@ -79,6 +79,7 @@ type wrapper interface {
 }
 
 type jobStore interface {
+	ReadAgentJob(context.Context, storeprotocol.JobReadRequest) (storeprotocol.JobRead, error)
 	Job(context.Context, string) (centerprotocol.Job, error)
 	GetSealed(context.Context, string) (centersecret.Envelope, error)
 }

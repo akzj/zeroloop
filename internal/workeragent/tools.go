@@ -90,6 +90,9 @@ func (c *toolClient) call(ctx context.Context, source, action string, q any, res
 
 func (t taskTools) handleTool(ctx context.Context, ref engine.AgentRef, delivery engine.Delivery) error {
 	call := summarizeToolCall(delivery)
+	if call.Name == centerprotocol.ToolExecCommand || call.Name == centerprotocol.ToolRunRegisteredTask {
+		call.JobID = deliveryJobID(string(ref.WorkspaceID), string(ref.AgentID), delivery.ID)
+	}
 	t.recordToolCall(ctx, ref, delivery.SourceEventID, call)
 	value, err := t.runTool(ctx, ref, delivery)
 	call.State = centerprotocol.ToolCompleted
@@ -112,9 +115,6 @@ func (t taskTools) handleTool(ctx context.Context, ref engine.AgentRef, delivery
 	}
 	if err := t.result(ctx, ref, delivery, value); err != nil {
 		return err
-	}
-	if call.State == centerprotocol.ToolCompleted && (call.Name == centerprotocol.ToolExecCommand || call.Name == centerprotocol.ToolRunRegisteredTask) {
-		call.JobID = deliveryJobID(string(ref.WorkspaceID), string(ref.AgentID), delivery.ID)
 	}
 	t.recordToolCall(ctx, ref, delivery.SourceEventID, call)
 	return nil

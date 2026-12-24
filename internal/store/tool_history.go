@@ -60,7 +60,10 @@ func (j *JSON) RecordToolCall(ctx context.Context, origin storeprotocol.ChatOrig
 	}
 	if q.State != storeprotocol.ToolRunning {
 		call := &agent.ToolCalls[i]
-		call.State, call.FinishedAt, call.JobID = q.State, now, q.JobID
+		call.State, call.FinishedAt = q.State, now
+		if q.JobID != "" {
+			call.JobID = q.JobID
+		}
 		if call.Intent == "" {
 			call.Intent = q.Intent
 		}
@@ -92,6 +95,9 @@ func (j *JSON) ListToolCalls(ctx context.Context, owner centerpolicy.Subject, re
 	for i, call := range agent.ToolCalls {
 		if job, ok := j.state.Jobs[call.JobID]; ok && scope.Owns(job) {
 			call.JobState, call.JobExitCode = job.State, jobExitCode(job)
+			call.JobOutputBytes = job.OutputBytes
+		} else {
+			call.JobID = ""
 		}
 		calls[len(calls)-1-i] = call
 	}

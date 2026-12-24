@@ -77,6 +77,7 @@ type ownerJobDetails struct {
 	ViewerURL        string                 `json:"viewer_url,omitempty"`
 	State            storeprotocol.JobState `json:"state"`
 	ContentRef       string                 `json:"content_ref,omitempty"`
+	SnapshotBytes    int                    `json:"snapshot_bytes,omitempty"`
 	LogsRef          string                 `json:"logs_ref,omitempty"`
 	ExitCode         *int                   `json:"exit_code,omitempty"`
 }
@@ -111,7 +112,7 @@ func serveOwnerJobDetails(out http.ResponseWriter, r *http.Request, owner center
 		http.Error(out, "store unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	details := ownerJobDetails{State: job.State, ContentRef: job.Spec.ContentRef, LogsRef: job.Result.LogsRef}
+	details := ownerJobDetails{State: job.State, ContentRef: job.Spec.ContentRef, LogsRef: job.Result.LogsRef, SnapshotBytes: job.OutputBytes}
 	if viewerOrigin != "" {
 		jobPath := "/jobs/" + url.PathEscape(scope.WorkspaceID) + "/" + url.PathEscape(scope.AgentID) + "/" + url.PathEscape(job.Spec.ID)
 		if details.ContentRef != "" && canView(r.Context(), details.ContentRef) {
@@ -120,7 +121,7 @@ func serveOwnerJobDetails(out http.ResponseWriter, r *http.Request, owner center
 		if details.LogsRef != "" && canView(r.Context(), details.LogsRef) {
 			details.ViewerURL = viewerOrigin + jobPath
 		}
-		if details.InputViewerURL != "" || details.ViewerURL != "" {
+		if details.InputViewerURL != "" || details.ViewerURL != "" || details.SnapshotBytes > 0 {
 			details.PreviewViewerURL = viewerOrigin + "/preview" + jobPath
 		}
 	}

@@ -119,6 +119,17 @@ func (c *Client) Seal(ctx context.Context, id string, output []byte) (centersecr
 	return r.Envelope, err
 }
 
+func (c *Client) ReadOwnerOutput(ctx context.Context, user centerpolicy.Subject, job Job) (OwnerOutput, error) {
+	r, err := c.call(ctx, "read-owner-output", apiRequest{User: user, Job: job})
+	if err != nil {
+		return OwnerOutput{}, err
+	}
+	if r.OwnerOutput == nil {
+		return OwnerOutput{}, ErrUnavailable
+	}
+	return *r.OwnerOutput, nil
+}
+
 func (c *Client) ReadInput(ctx context.Context, user centerpolicy.Subject, job Job) ([]byte, error) {
 	result, err := c.call(ctx, "read-input", apiRequest{User: user, Job: job})
 	return result.Output, err

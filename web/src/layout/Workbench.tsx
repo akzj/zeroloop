@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Link, Outlet, useMatch, useNavigate } from 'react-router-dom'
 import { listToolCalls, type Agent, type ToolCall } from '../api'
+import { toolCallProgress } from './toolCallProgress'
 import { loadCatalog, type Catalog, type WorkspaceRow } from './catalog'
 import { AgentStateBadge } from './AgentStateBadge'
 import { agentStateKey, useAgentStates, type AgentStates } from './useAgentStates'
@@ -251,11 +252,7 @@ function ToolHistory({ workspace, agent }: { workspace: string; agent: string })
       {!loading && !error && calls.length === 0 && <p className={styles.empty}>No tool calls yet.</p>}
       <ol className={styles.callList}>
         {calls.map(call => {
-          const failed = call.state === 'failed' || call.job_state === 'result_unknown' || (call.job_exit_code ?? 0) !== 0
-          const jobStates: Record<string, string> = { accepted: 'Running', claimed: 'Pending', finished: 'Completed', result_unknown: 'Outcome unknown' }
-          const state = call.job_state === 'result_unknown' ? jobStates.result_unknown : failed ? 'Failed' :
-            (jobStates[call.job_state ?? ''] ?? call.job_state ?? call.state)
-          const active = !failed && (call.state === 'running' || ['pending', 'claimed', 'accepted'].includes(call.job_state ?? ''))
+          const { state, failed, active } = toolCallProgress(call)
           const showing = preview?.id === call.id
           return (
             <li key={call.id}>

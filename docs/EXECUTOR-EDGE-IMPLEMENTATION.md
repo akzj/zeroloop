@@ -28,7 +28,7 @@ Store 是 Worker 和 Executor 运行身份的唯一权威来源，保存节点�
 
 1. 暂停新任务并排空在途任务。使用全新的 Store 和 Enrollment 状态目录，备份旧目录和配置信息。开发环境可使用全新的 Compose 项目。节点通过新邀请重新注册，工作区及执行规则用新版服务重新建立。
 2. 同机部署时，启动 Store 并配置 `-enrollment-socket /private/enrollment-store/store.sock`。将该专用 socket 目录仅开放给 Store 和 Enrollment，Enrollment 配置 `StoreSocket` 指向该路径。Center 和 Key Service 使用 Store 的运行时连接。跨主机部署时，Enrollment 配置 `StoreNetworkConfig`，Store 为对应 mTLS 身份配置 `enrollment` 角色。 [配置与角色表](CENTER-ARCHITECTURE.md#内部服务跨主机部署)
-3. 启动 Store、Notify、Enrollment、Key Service、Viewer 和 Center，验证邀请兑换、任务提交、历史读取、审批及吊销，再恢复任务派发。回滚时停止新版进程并用配套的旧版配置和备份状态恢复。
+3. 启动 Store、Enrollment、Key Service、Viewer 和 Center，验证邀请兑换、任务提交、历史读取、审批及吊销，再恢复任务派发。回滚时停止新版进程并用配套的旧版配置和备份状态恢复。
 4. 已登记且启用的节点可用 `zeroloop-enrollment -config FILE -issue-csr CSR.pem -role executor -node NODE_ID` 重签同一 TLS 公钥，Worker 使用 `-role worker`。签发前查询 Store，CSR 必须匹配已登记的 TLS 公钥，PEM 证书写入 stdout。
 
 分批升级派发协议时，先升级 Store，再升级 Center 和 Executor。Store 与 Executor 使用同步时钟，启动许可默认有效 3 秒。

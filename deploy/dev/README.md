@@ -12,7 +12,9 @@ python3 deploy/dev/network_e2e.py --dex /path/to/dex
 
 ## 旧版 Compose 开发入口
 
-使用 Docker Compose 在本机启动 Center、独立签发服务、Worker、Executor、Store、Notify、Key Service、Viewer、Dex 和 Vault。浏览器端口绑定在回环地址。Executor 位于独立 Docker 网络，只通过 Center 接入。
+Store 内置[业务事件总线](../../docs/STORE-EVENTS.md)，Center 通过现有 Store 连接配置订阅。升级时重新生成开发配置并移除旧通知服务参数，保留 Store 数据。事件流与调度恢复测试可用 `go test -v ./internal/center -run TestEvent` 单独运行。
+
+使用 Docker Compose 在本机启动 Center、独立签发服务、Worker、Executor、Store、Key Service、Viewer、Dex 和 Vault。浏览器端口绑定在回环地址。Executor 位于独立 Docker 网络，只通过 Center 接入。
 
 ### 启动
 

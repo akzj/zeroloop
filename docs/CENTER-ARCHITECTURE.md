@@ -21,15 +21,15 @@ Agent 是 `(workspace_id, agent_id)` 标识的逻辑实体。一个 Worker 承�
 - 连接方向不等于业务调用方向。Executor 必须先建立连接，但业务链路只能对自己已收到的派发进行协议规定的确认和结果回报。应答与稳定任务 ID、派发 ID、连接身份和当前状态关联；拒绝无对应派发、身份不合、类型或大小不合规的消息。心跳不携带业务内容。日志解密申请是单独受限接口，不走 Agent 消息路由。
 - `send_to` 不允许 Executor 收件人，工具与路由两处都拒绝；调度使用独立任务协议。任务结果是数据，不是聊天消息；原始输出不自动进入有执行权限的 Agent。日志分析环节只读，后续越权动作必须重新授权。Executor 认证或结果签名不保证结果真实。
 
-## Store、Notify 与密钥服务
+## Store、事件总线与密钥服务
 
 | 边界 | 权威保证 |
 |---|---|
 | Store | 同一存储域内的状态、版本、条件修改和幂等。业务接口表达动作及其不变量，不暴露 SQL、表、通用事务。开发以单进程 JSON 文件开始；一台 Store 可服务多个 Center，但不是 Store 高可用。未来后端跑同一套契约测试。 |
-| Notify | 只发状态变化的提示，携带必要的 ID/版本，不传敏感载荷。可重复、乱序或丢失；Center 启动、重连或定期从 Store 补查。PG NOTIFY、Redis 或其他传输可互换，不负责权威状态。 |
+| Store 事件总线 | 提交后发布只含类型和必要 ID 的提示，允许丢失、重复与乱序。每个 Center 共享一条订阅，按权限读取权威状态。详见[事件协议与恢复](STORE-EVENTS.md)。 |
 | Key Service | 独立部署和信任配置；Viewer 提供独立的 OIDC 会话和审批 UI，Key Service 负责授权和审计并持有任务输入和输出的 Vault Transit 权限。共享后端不等于共享写权限，Center 不能改审批记录。 |
 
-示例：Worker 在 Center A，Executor 在 Center B。A 先写 Store 再提醒 B；没有通知 B 也能补查。B 经条件更新取得派发权；连接属于 B，并不属于 Store。旧连接被取代后不能领取新任务。已可能投递但没有确认或执行结果的任务进入「结果未知」，不自动重派；只有已经明确未投递时才可考虑再次调度。重复结果须幂等，迟到结果只可在协议定义的原派发上对账，不能清出一个新的可执行任务。重放保护在 Executor 启动前登记，需覆盖签名的有效期和重启。副本状态读不到时不继续派发。
+示例：Worker 在 Center A，Executor 在 Center B。A 向 Store 提交任务，Store 提交成功后唤醒 B；没有通知 B 也能补查。B 经条件更新取得派发权；连接属于 B，并不属于 Store。旧连接被取代后不能领取新任务。已可能投递但没有确认或执行结果的任务进入「结果未知」，不自动重派；只有已经明确未投递时才可考虑再次调度。重复结果须幂等，迟到结果只可在协议定义的原派发上对账，不能清出一个新的可执行任务。重放保护在 Executor 启动前登记，需覆盖签名的有效期和重启。副本状态读不到时不继续派发。
 
 Executor 通过 WSS 使用单一子协议 `zeroloop.executor`。Store 按一次原子提交授权并领取任务，Center 推送 Worker 签名信封、加密输入和 3 秒启动截止时间。Executor 验证和防重放后直接启动，启动前无需等待公网响应。Store 时钟与 Executor 时钟需同步。取消在领取前由 Store 拦截，领取后 Center 定期从 Store 查询活跃派发并通过 WSS 推送取消。已发出的派发仍可能在启动截止时间前执行。连接中断后保留不可重复派发的任务状态，由 Executor 恢复上报。
 
@@ -45,11 +45,11 @@ Executor 通过 WSS 使用单一子协议 `zeroloop.executor`。Store 按一次�
 | 已确认 | 换连接、撤销或传输故障 | 结果未知 |
 | 已取得派发权／已确认／结果未知 | 同节点当前连接提交原派发结果 | 已完成；同结果可重试，冲突结果拒绝 |
 
-连接代次由 Store 裁决，排队后由实际写出方再检查；写前检查不能收回已写出的数据，不替代真实 Executor 启动前的授权。开发版仅存不透明内容引用和结果元数据，不保存脚本或输出。独立的开发版 `zeroloop-notify -dir <私有目录>` 通过 `notify.sock` 发送非持久的提示；调度组件支持周期补查和权威期限清扫，连接关闭会围栏旧连接，失去结果的派发超时进入「结果未知」。Store 和 Notify 默认不开放 TCP；跨主机 mTLS 身份组件与服务接线的进度分别见计划。此阶段验证的是不重派，不宣称端到端的脚本恰好执行一次。
+连接代次由 Store 裁决，排队后由实际写出方再检查；写前检查不能收回已写出的数据，不替代真实 Executor 启动前的授权。Store 保存任务元数据和密文。Center 收到 `job.available` 后按 Executor ID 唤醒本地调度器，调用 `PrepareDispatch` 认领。每个 Center 通过 `list-ready-executors` 分页补查，在线每 5 秒一轮，断流时每秒一轮。连接关闭会围栏旧连接，失去结果的派发超时进入「结果未知」。
 
 ### 可选私网服务适配器
 
-Store 和 Notify 默认只开 Unix socket。显式提供 `-network-config` 才另外开 TLS 1.3 监听，配置字段为 `address`（明确的环回或私有 IP 和端口）、`certificate`、`key`、`client_ca`、`peers`（证书 URI SAN → 唯一 Center ID）。两种服务分别配置准入和私有信任根；不信代理身份头。Store 的 `dispatch` 角色仅开放调度，带 `Session` 的操作绑定 TLS 对端对应的 Center ID。其他业务操作由下文的服务角色启用。已登记 Center 仍可为本机持有的 Executor 连接发起 `Attach`，所以该边界不替代 Executor 证书验证或 Worker 签名。Notify 的本机和网络入口共用消息总线，网络入口只收发提示，不授予调度或密钥权限。
+Store 默认只开 Unix socket。显式提供 `-network-config` 才另外开 TLS 1.3 监听，配置字段为 `address`（明确的环回或私有 IP 和端口）、`certificate`、`key`、`client_ca`、`peers`（证书 URI SAN → 唯一服务 ID）。身份来自 TLS 对端证书。Store 的 `dispatch` 角色仅开放调度，带 `Session` 的操作绑定 TLS 对端对应的 Center ID。其他业务操作由下文的服务角色启用。已登记 Center 仍可为本机持有的 Executor 连接发起 `Attach`，所以该边界不替代 Executor 证书验证或 Worker 签名。本地与网络入口共用事件总线，远程事件订阅仅对 `center` 角色开放。
 
 ## 登录、注册与授权
 
@@ -70,18 +70,16 @@ Store 和 Notify 默认只开 Unix socket。显式提供 `-network-config` 才�
 - 脚本、参数、异步 stdout/stderr 和产物在落盘前加密；主机日志、临时文件、交换文件和崩溃转储不能留下旁路。使用成熟库和每任务数据密钥，边缘只保留密文与封装后的密钥，断网缓存、补传不需要解密。加密/落盘失败不降级到明文；审计强制的工作无法正常记录则不启动。若要求 Center 也看不到内容，采用面向目标的端到端加密，Center 仅看到调度元数据；查看明文必须使用独立可信端。
 - **所有者查看（开发版已支持原始输入和最终输出）**：所有者按需查看自己 Agent 任务的指令、输入和输出，不需要逐任务人工审批。服务端必须基于认证身份和持久化任务记录校验 Workspace、Agent 与任务归属。受信查看端获取限定对象的授权并解密；Center 仍不持有主密钥，不转发执行明文到普通历史。此所有者路径不同于下述面向 Executor 的例外放钥。
 - 本机查看为例外：Executor 提交指定任务日志的受限申请，绑定临时公钥；用户在独立审批页确认接收方和范围。Key Service 独立验证节点状态、日志归属和用户权限，原子记录发放，将日志密钥封装给原申请公钥。重试只返回同一封装，不能换接收方。只读和向边缘放权是不同操作，疑似失陷节点不发密钥。批准范围不得小于密钥能解的范围；过期不能收回已交出的密钥或明文。
-- 审计记录注册、登录、来源变化、授权变化、派发拒绝、审批和发钥：操作者、对象、结果、原因、策略版本；不记录凭据、脚本或输出。关键状态变更与审计记录一起持久化，审计只能追加，攻击面需要时独立留存。Notify 提醒但不是审计存储。
+- 审计记录注册、登录、来源变化、授权变化、派发拒绝、审批和发钥：操作者、对象、结果、原因、策略版本；不记录凭据、脚本或输出。关键状态变更与审计记录一起持久化，审计只能追加，攻击面需要时独立留存。审计持久化独立于事件提示。
 - 来源 IP 取实际对端或受信代理；默认记录变化，生产可配置允许出口。动作分「仅告警」「拒绝本次连接」「暂停派发」；确认泄露再撤销身份。无效外部认证不能触发自动撤销，防止恶意误封。暂停与撤销都以权威状态为准，不依赖通知到达。
 
 ## WebUI 聊天实时更新
 
 聊天区和工具侧栏共用一条 `GET /v1/workspaces/{ws}/agents/{agent}/events` SSE 连接。浏览器接收完整消息、送达水位和工具进度。重连使用 `Last-Event-ID` 或 `after` 恢复消息位置与送达水位，并重新获取工具快照。工具明文仍由 Viewer 提供。
 
-1. Store 在提交成功后将业务提示投递到有界队列。后台任务通过 `POST /v1/agent-hints` 发布到 Notify。队列满或发送失败允许丢弃提示，写入无需等待网络。消息、工具、任务变化分别发送 `chat.message.created`、`tool.call.updated`、`job.state.changed`，仅附工作区与 Agent ID。送达水位属于工作区，`chat.receipt.updated` 只带工作区 ID。
-2. 每个 Center 通过 `GET /v1/agent-hints` 共享一条 NDJSON 订阅，按工作区与 Agent 唤醒本机 SSE 连接。每个连接先登记本地订阅再读取首屏。提示可以合并，重复和乱序由消息游标、送达水位和工具快照版本处理。原有 Executor 调度提示继续走 `/v1/hints`。
-3. Center 通过 `AgentEventSource.ReadAgentEvents` 按所有者与游标立即查询已提交数据，当前适配器调用 Store 的 `read-agent-events`。每次读取校验工作区归属，推送前复核登录会话。每 6 秒发送心跳并检查会话。Notify 在线时，空闲 30 秒补查一次。断开和重连立即补查，离线或未配置订阅时每秒补查。丢失提示后可以恢复消息和最新状态，短暂的工具中间状态可能被合并。
+Store 提交后通过 `GET /v1/events` 发送提示。每个 Center 共享一条 NDJSON 事件流，在本机按工作区和 Agent 唤醒 SSE 连接。送达水位属于整个工作区。每条 SSE 连接先登记本地订阅再读取首屏，使用消息游标、送达水位和工具快照版本合并重复提示。
 
-部署时先升级 Notify，再配置 Store 发布端，最后升级 Center 与内嵌 WebUI。同机为 Store 指定 `-notify-socket`，跨主机指定 `-notify-network-config`，与 Center 指向同一个 Notify 实例。跨主机时将 Store 的独立证书 URI 加入 Notify 的 `peers`，并在 `roles` 中赋予 `store` 角色，仅允许发布会话提示。Center 角色可用 `center` 或省略，允许订阅会话提示和收发调度提示。若仅配置订阅端，页面可能要等到 30 秒补查才更新。
+Center 通过 `AgentEventSource.ReadAgentEvents` 读取当前会话。每次读取校验工作区归属，推送前复核登录会话。每 6 秒发送心跳并检查会话。事件流在线时空闲 30 秒补查一次，断开和重连时立即核对，离线每秒补查。丢失提示后可以恢复消息和最新状态，短暂的工具中间状态可能被合并。升级步骤见[部署和验收](STORE-EVENTS.md#部署和验收)。
 
 用 Nginx 代理时，让 SSE 路径持续转发响应，关闭缓冲（`proxy_buffering off`），并将读取超时设为大于心跳间隔，例如 `proxy_read_timeout 60s`。
 
@@ -94,30 +92,28 @@ Store 的状态转换和 JSON 持久化位于 `internal/store`，RPC 服务端�
 | 接收服务 | 网络调用者 | 授权接口 | 所有的状态 |
 | --- | --- | --- | --- |
 | Enrollment | `center` | 读取公开 HPKE 声明和转发节点的签名请求 | 邀请、证书签发记录和 HPKE 声明 |
-| Store | `center` | 节点状态读取、调度、策略、聊天、任务密文和 OIDC 短时状态 | 节点身份、状态审计、调度、工作区和任务 JSON，短时登录会话驻留内存 |
+| Store | `center` | 节点状态读取、调度、批量补查、事件订阅、策略、聊天、任务密文和 OIDC 短时状态 | 节点身份、状态审计、调度、工作区和任务 JSON，短时登录会话驻留内存 |
 | Store | `key-service` | 只读 `/v1/job`、`/v1/get-sealed`、`/v1/workspace-access`、`/v1/node-binding` | 同上 |
 | Store | `enrollment` | 登记、吊销和读取节点绑定 | 同上 |
 | Store | `worker` | 读取该 Worker 所属工作区的可用 Executor | 同上 |
 | Key Service | `worker:<worker-id>` | 按当前 Workspace 归属读取已提交任务的快照与输出 | 审批、发放结果和本地解密密钥 |
 | Key Service | `viewer` | 代表已登录的工作区用户查看任务输入输出及处理审批 | 同上 |
 | Key Service | `authority` | Enrollment 验证节点签名后的审批申请和领取 | 同上 |
-| Notify | 已配置的 Center、Store | Center 收发调度提示并订阅会话提示，Store 发布会话提示 | 内存中的通知队列 |
 
 Store 网络对端须显式配置表中的角色，或使用仅支持派发的 `dispatch`。邀请签发从 Enrollment 的 OIDC 管理入口发起。同机部署用独立的 Enrollment 写入 socket，并通过文件系统或挂载隔离限制调用者。
 
-服务器使用现有 `-network-config` 文件（Store、Notify），或配置中的 `NetworkConfig` 文件路径（Enrollment、Key Service）。文件字段为 `address`、`certificate`、`key`、`client_ca`、`peers` 和可选的 `roles`。`peers` 和 `roles` 的键是客户端证书 URI SAN。`peers` 的值是唯一服务 ID，Center 连接 Store 时须与 `center_id` 一致。Store 的 `worker` 角色将对应的 `peers` 值绑定到已登记的 Worker 节点 ID。`roles` 的值使用上表角色。
+服务器使用现有 `-network-config` 文件（Store），或配置中的 `NetworkConfig` 文件路径（Enrollment、Key Service）。文件字段为 `address`、`certificate`、`key`、`client_ca`、`peers` 和可选的 `roles`。`peers` 和 `roles` 的键是客户端证书 URI SAN。`peers` 的值是唯一服务 ID，Center 连接 Store 时须与 `center_id` 一致。Store 的 `worker` 角色将对应的 `peers` 值绑定到已登记的 Worker 节点 ID。`roles` 的值使用上表角色。
 
 每个调用方使用自己的出站配置文件。配置字段为 `origin`、`server_name`、`server_ca`、`certificate` 和 `key`。服务端名称必须匹配证书 SAN，实际拨号目标由 `origin` 指定。每条链路选择一个 socket 或一个网络配置：
 
 | 调用方 | 私网网络配置路径 |
 | --- | --- |
-| Store | `-notify-network-config FILE`，用于发布会话变化。 |
-| Center | `store_network_config`、`enrollment_network_config`，可选 `notify_network_config`。使用远程 Store 时提供自己的绝对 `state_directory`。 |
+| Center | `store_network_config`、`enrollment_network_config`。使用远程 Store 时提供自己的绝对 `state_directory`。 |
 | Enrollment | `KeyServiceNetworkConfig`、`StoreNetworkConfig` |
 | Key Service | `StoreNetworkConfig` |
 | Worker、Viewer | `-key-service-network-config FILE`。Worker 可附加 `-store-network-config FILE` 用于 Executor 发现。 |
 
-每个服务进程可独立重启。Store 不可用时，依赖当前节点状态的授权拒绝请求。Enrollment 不可用时，已有节点仍可由 Store 校验，签发和 HPKE 声明查询受影响。Notify 中断时调度和会话推送继续周期补查。Store 重启后从本地 JSON 恢复任务和消息，Center 用户重新建立 OIDC 会话。每份 JSON 由一个服务实例写入。
+每个服务进程可独立重启。Store 不可用时，依赖当前节点状态的授权拒绝请求。Enrollment 不可用时，已有节点仍可由 Store 校验，签发和 HPKE 声明查询受影响。事件流单独中断时调度和会话推送继续周期补查。Store 重启后从本地 JSON 恢复任务和消息，Center 用户重新建立 OIDC 会话。每份 JSON 由一个服务实例写入。
 
 运行宿主机端到端测试：
 
@@ -125,7 +121,7 @@ Store 网络对端须显式配置表中的角色，或使用仅支持派发的 `
 python3 deploy/dev/network_e2e.py --dex /path/to/dex
 ```
 
-测试需要 Go、Python 3、Bash、OpenSSL 和支持本地密码登录的 Dex v2.46，使用临时目录、独立进程及多个回环地址上的真实 mTLS。测试使用确定性模型和新生成的节点、服务证书，覆盖越权接口拒绝、节点注册、任务派发、Viewer 解密、审批领取、Notify 中断、Store 重启、Enrollment 停机、Worker 直查、节点撤销和双 Worker 交接。测试不连接真实模型或 Vault。可用 `--keep-state` 保存测试日志和状态。验收实际网络路由、防火墙及跨机器时钟需在目标主机环境运行。
+测试需要 Go、Python 3、Bash、OpenSSL 和支持本地密码登录的 Dex v2.46，使用临时目录、独立进程及多个回环地址上的真实 mTLS。测试使用确定性模型和新生成的节点、服务证书，覆盖越权接口拒绝、节点注册、任务派发、Viewer 解密、审批领取、跨 Center 事件分发、Store 重启、Enrollment 停机、Worker 直查、节点撤销和双 Worker 交接。测试不连接真实模型或 Vault。可用 `--keep-state` 保存测试日志和状态。验收实际网络路由、防火墙及跨机器时钟需在目标主机环境运行。
 
 ### Workspace 和任务归属
 

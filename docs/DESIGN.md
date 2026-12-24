@@ -219,12 +219,14 @@ Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、�
 
 ## 宿主与部署面
 
+Engine 的邮箱事件携带运行输入，依靠邮箱序号和 checkpoint 保证恢复。宿主的 [Store 业务事件](STORE-EVENTS.md) 只提示已提交的状态发生变化，允许丢失和合并。Center 收到提示后按权限补读，提示本身不能推进 Engine 的消费游标或触发模型执行。
+
 过渡用的 `agent-cli`（本地 Bash CLI/Web UI）已拆除，不做会话或配置兼容。当前可运行入口：
 
 | 命令 | 作用 |
 |---|---|
 | `zeroloop-center` | Center 开发宿主（OIDC、同域 React SPA、Executor/Worker WSS、enrollment） |
-| `zeroloop-store` / `zeroloop-notify` | 权威状态与提示 |
+| `zeroloop-store` | 权威状态与进程内业务事件总线 |
 | `zeroloop-worker` | 接入 Center Worker 口；本进程直连模型并跑 Agent |
 | `zeroloop-executor` | 接入 Center Executor 口并跑预登记任务 |
 

@@ -38,7 +38,7 @@ func (j *JSON) PublishJobOutput(ctx context.Context, update storeprotocol.JobOut
 	next.Jobs = cloneMap(next.Jobs)
 	next.Sealed = cloneMap(next.Sealed)
 	job.OutputBytes = update.Size
-	next.Jobs[update.JobID] = job
+	next.setJob(job)
 	next.Sealed[update.JobID+"-output"] = cloneSealed(update.Envelope)
 	return struct{}{}, j.publish(next)
 }

@@ -27,9 +27,11 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centerenroll"
 	"github.com/akzj/zeroloop/internal/centeridentity"
+	"github.com/akzj/zeroloop/internal/centernotifyunix"
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centeroidc/statewire"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	storeimpl "github.com/akzj/zeroloop/internal/store"
 	"github.com/akzj/zeroloop/internal/store/rpc"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
@@ -64,6 +66,20 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	backend := &http.Server{Handler: mux, ReadHeaderTimeout: time.Second}
 	go backend.Serve(l)
 	defer backend.Close()
+
+	notifySocket := filepath.Join(dir, "notify.sock")
+	listener, err := rpc.Listen(notifySocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notifyServer := &http.Server{Handler: centernotifyunix.Handler(), ReadHeaderTimeout: time.Second}
+	go notifyServer.Serve(listener)
+	defer notifyServer.Close()
+	publisher := centernotifyunix.NewClient(notifySocket)
+	defer publisher.CloseIdleConnections()
+	hints := make(chan centerprotocol.AgentHint, 32)
+	store.SetAgentHints(hints)
+	go publisher.PublishAgents(ctx, hints)
 
 	idp := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/.well-known/openid-configuration" {
@@ -122,7 +138,7 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	cert, keyPath := write("server.pem", "CERTIFICATE", serverDER), write("server-key.pem", "PRIVATE KEY", keyDER)
 	caPath, caKeyPath := write("ca.pem", "CERTIFICATE", caDER), write("ca-key.pem", "PRIVATE KEY", caKeyDER)
 	cfg := config{
-		CenterID: "local-center", StoreSocket: path,
+		CenterID: "local-center", StoreSocket: path, NotifySocket: notifySocket,
 		Web: listenerConfig{ports[0], cert, keyPath}, Executor: listenerConfig{ports[1], cert, keyPath},
 		Enrollment: listenerConfig{ports[2], cert, keyPath}, Worker: listenerConfig{ports[3], cert, keyPath},
 		ExecutorCA: caPath, ExecutorDomain: "edge.fixture",
@@ -328,10 +344,69 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	}
 
 	chatURL := cfg.WebOrigin + "/v1/workspaces/ws1/agents/agent/messages"
+	eventsURL := cfg.WebOrigin + "/v1/workspaces/ws1/agents/agent/events"
+	doJSON(client, http.MethodGet, eventsURL, "", http.StatusUnauthorized)
+	doJSON(otherClient, http.MethodGet, eventsURL, "", http.StatusNotFound)
+	doJSON(ownerClient, http.MethodGet, eventsURL+"?after=invalid", "", http.StatusBadRequest)
+	if reset := doJSON(ownerClient, http.MethodGet, eventsURL+"?after=1:0", "", http.StatusOK); !bytes.Contains(reset, []byte("event: reset\n")) {
+		t.Fatalf("stale cursor event: %s", reset)
+	}
+	eventCtx, stopEvents := context.WithCancel(ctx)
+	defer stopEvents()
+	eventReq, err := http.NewRequestWithContext(eventCtx, http.MethodGet, eventsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The event stream is bounded by its context rather than the request client.
+	eventClient := *ownerClient
+	eventClient.Timeout = 0
+	events, err := eventClient.Do(eventReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer events.Body.Close()
+	if events.StatusCode != http.StatusOK || events.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("chat event stream: %d %s", events.StatusCode, events.Header.Get("Content-Type"))
+	}
+	eventReader := bufio.NewReader(events.Body)
+	readSSE := func(want string) (id, data string) {
+		t.Helper()
+		for {
+			line, err := eventReader.ReadString('\n')
+			if err != nil {
+				t.Fatal(err)
+			}
+			if line == "\n" || strings.HasPrefix(line, ":") {
+				continue
+			}
+			if strings.HasPrefix(line, "id: ") {
+				id = strings.TrimSpace(strings.TrimPrefix(line, "id: "))
+				continue
+			}
+			if line != "event: "+want+"\n" {
+				t.Fatalf("SSE event = %q, want %q", line, want)
+			}
+			line, err = eventReader.ReadString('\n')
+			if err != nil || !strings.HasPrefix(line, "data: ") {
+				t.Fatalf("SSE payload = %q, %v", line, err)
+			}
+			return id, strings.TrimSpace(strings.TrimPrefix(line, "data: "))
+		}
+	}
+	if id, data := readSSE("chat-page"); id != "0:0" || !strings.Contains(data, `"messages":[]`) {
+		t.Fatalf("empty chat event %s %s", id, data)
+	}
+	if _, data := readSSE("tool-calls"); data != "[]" {
+		t.Fatalf("empty tool event: %s", data)
+	}
+
 	raw := doJSON(ownerClient, http.MethodPost, chatURL, `{"id":"event-1","text":"hello"}`, http.StatusAccepted)
 	var queued storeprotocol.ChatMessage
 	if json.Unmarshal(raw, &queued) != nil || queued.ID != "event-1" || queued.Delivery != "pending" || queued.WorkspaceSeq != 1 || queued.AgentSeq != 1 {
 		t.Fatalf("receipt: %s", raw)
+	}
+	if id, data := readSSE("chat-page"); id != "1:0" || !strings.Contains(data, `"delivery":"pending"`) {
+		t.Fatalf("pending chat event %s %s", id, data)
 	}
 	var page storeprotocol.ChatPage
 	raw = doJSON(ownerClient, http.MethodGet, chatURL+"?after=latest", "", http.StatusOK)
@@ -348,6 +423,9 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		t.Fatal("pending event was not delivered")
 	}
 
+	if id, data := readSSE("chat-page"); id != "1:1" || !strings.Contains(data, `"messages":[]`) {
+		t.Fatalf("receipt-only chat event %s %s", id, data)
+	}
 	send, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+cfg.Worker.Address+"/v1/agent-tools/send_to",
 		strings.NewReader(`{"workspace_id":"ws1","agent_id":"agent","id":"user","message":"worker: hello","delivery_id":"1"}`))
 	if err != nil {
@@ -361,6 +439,9 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("send_to status: %d", res.StatusCode)
+	}
+	if id, data := readSSE("chat-page"); id != "2:1" || !strings.Contains(data, "worker: hello") {
+		t.Fatalf("assistant chat event %s %s", id, data)
 	}
 	raw = doJSON(ownerClient, http.MethodGet, chatURL, "", http.StatusOK)
 	var msgs []storeprotocol.ChatMessage
@@ -388,6 +469,7 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		t.Fatalf("empty tool history: %s", body)
 	}
 	traceURL := "https://" + cfg.Worker.Address + "/v1/agent-tools/history"
+	observedRunning := false
 	for _, attempt := range []struct {
 		state, origin string
 		status        int
@@ -410,6 +492,12 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		resp.Body.Close()
 		if resp.StatusCode != attempt.status {
 			t.Fatalf("record tool call: got %d want %d", resp.StatusCode, attempt.status)
+		}
+		if attempt.status == http.StatusOK && (attempt.state == "completed" || attempt.state == "running" && attempt.origin == queued.ID && !observedRunning) {
+			if _, data := readSSE("tool-calls"); !strings.Contains(data, `"state":"`+attempt.state+`"`) {
+				t.Fatalf("tool event: %s", data)
+			}
+			observedRunning = true
 		}
 	}
 	var calls []storeprotocol.ToolCall
@@ -470,6 +558,17 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	listed := doJSON(ownerClient, http.MethodGet, cfg.WebOrigin+"/v1/workspaces", "", http.StatusOK)
 	if !bytes.Contains(listed, []byte(`"id":"ws1"`)) {
 		t.Fatalf("list workspaces: %s", listed)
+	}
+	if err := sessions.Revoke(ctx, sha256.Sum256([]byte(secret))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AppendMessage(ctx, centerpolicy.Subject{Issuer: idp.URL, ID: "user-a"}, storeprotocol.ChatMessage{
+		WorkspaceID: "ws1", AgentID: "agent", Kind: storeprotocol.ChatAssistant, Text: "private after logout",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, data := readSSE("session-ended"); data != "{}" {
+		t.Fatalf("session ended: %s", data)
 	}
 }
 

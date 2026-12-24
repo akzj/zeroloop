@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import type { ChatMessage } from '../api'
-import { mergePage } from './transcript'
+import { mergePage, unseenPage } from './transcript'
 
 const receipt: ChatMessage = {
   workspace_id: 'ws', agent_id: 'a', id: 'sent', text: 'hello', at: '2026-01-01T00:00:00Z',
@@ -21,4 +21,14 @@ it('keeps idle polls stable and applies delivery acknowledgments without new mes
   expect(mergePage(current, { messages: [], next: 1, received_through: 4 })).toBe(current)
   const updated = mergePage(current, { messages: [], next: 1, received_through: 5 })
   expect(updated.messages[0].delivery).toBe('delivered')
+})
+
+
+it('trims replayed stream pages and detects a cursor gap', () => {
+  const reply: ChatMessage = { ...receipt, id: 'reply', kind: 'assistant' }
+  const page = { messages: [receipt, reply], next: 5, received_through: 6 }
+  expect(unseenPage(2, page)).toBeNull()
+  expect(unseenPage(3, page)).toEqual(page)
+  expect(unseenPage(4, page)?.messages).toEqual([reply])
+  expect(unseenPage(5, page)?.messages).toEqual([])
 })

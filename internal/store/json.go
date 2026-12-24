@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
@@ -26,6 +27,9 @@ var (
 )
 
 type snapshot struct {
+	// Transient invalidations for this commit only. Never persisted or carried
+	// into the next transaction.
+	changedAgents  map[centerprotocol.ChatRef]struct{}
 	AuthorityKeys  map[string][32]byte               `json:"authority_keys,omitempty"`
 	NodeEvents     []storeprotocol.NodeEvent         `json:"node_events,omitempty"`
 	Version        int                               `json:"version"`
@@ -55,6 +59,7 @@ type JSON struct {
 	state    snapshot
 	poisoned bool
 	now      func() time.Time
+	hints    chan<- centerprotocol.AgentHint
 }
 
 var _ storeprotocol.Registry = (*JSON)(nil)
@@ -218,6 +223,19 @@ func recordNode(next snapshot, node storeprotocol.Executor, actorID string, acti
 	return next
 }
 
+// setJob records the affected conversation without scanning unrelated jobs.
+func (s *snapshot) setJob(job storeprotocol.Job) {
+	s.Jobs[job.Spec.ID] = job
+	a := job.Spec.Authorization
+	if a.WorkspaceID == "" || a.AgentID == "" {
+		return
+	}
+	if s.changedAgents == nil {
+		s.changedAgents = make(map[centerprotocol.ChatRef]struct{})
+	}
+	s.changedAgents[centerprotocol.ChatRef{WorkspaceID: a.WorkspaceID, AgentID: a.AgentID}] = struct{}{}
+}
+
 // commit is called with mu held.
 func (j *JSON) commit(node storeprotocol.Executor, actorID string, action storeprotocol.AuditAction) (storeprotocol.Executor, error) {
 	next := recordNode(j.state, node, actorID, action, j.now())
@@ -235,6 +253,10 @@ func (j *JSON) publish(next snapshot) error {
 		j.poisoned = renamed
 		return fmt.Errorf("%w: persist center snapshot: %v", storeprotocol.ErrUnavailable, err)
 	}
+	for ref := range next.changedAgents {
+		j.hint(centerprotocol.JobUpdated, ref.WorkspaceID, ref.AgentID)
+	}
+	next.changedAgents = nil
 	j.state = next
 	return nil
 }

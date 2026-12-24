@@ -8,18 +8,21 @@ import (
 
 // localNotify is a development adapter. A full subscriber mailbox drops a hint
 // without blocking the producer. It does not connect processes or persist hints.
-type localNotify struct {
-	mu   sync.Mutex
-	subs map[chan centerprotocol.DispatchHint]struct{}
+type localNotify = bus[centerprotocol.DispatchHint]
+
+type bus[T any] struct {
+	buffer int
+	mu     sync.Mutex
+	subs   map[chan T]struct{}
 }
 
-func (n *localNotify) Subscribe() (<-chan centerprotocol.DispatchHint, func()) {
+func (n *bus[T]) Subscribe() (<-chan T, func()) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.subs == nil {
-		n.subs = map[chan centerprotocol.DispatchHint]struct{}{}
+		n.subs = map[chan T]struct{}{}
 	}
-	ch := make(chan centerprotocol.DispatchHint, 1)
+	ch := make(chan T, max(1, n.buffer))
 	n.subs[ch] = struct{}{}
 	return ch, func() {
 		n.mu.Lock()
@@ -31,7 +34,7 @@ func (n *localNotify) Subscribe() (<-chan centerprotocol.DispatchHint, func()) {
 	}
 }
 
-func (n *localNotify) Hint(hint centerprotocol.DispatchHint) {
+func (n *bus[T]) Hint(hint T) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	for ch := range n.subs {

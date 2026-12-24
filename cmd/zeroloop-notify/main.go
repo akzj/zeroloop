@@ -43,5 +43,5 @@ func run(ctx context.Context, dir, remote string) error {
 	if err != nil {
 		return err
 	}
-	return centerservicetls.Serve(ctx, l, local, cfg.Address, tlsConfig, centernotifyunix.Protect(local, cfg.PeerURIs()))
+	return centerservicetls.Serve(ctx, l, local, cfg.Address, tlsConfig, centernotifyunix.Protect(local, cfg))
 }

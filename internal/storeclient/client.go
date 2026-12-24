@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -25,6 +26,7 @@ type Client struct {
 }
 
 var _ storeprotocol.Dispatch = (*Client)(nil)
+var _ centerprotocol.AgentEventSource = (*Client)(nil)
 
 func NewClient(socket string) *Client {
 	return &Client{base: "http://store", http: &http.Client{
@@ -253,6 +255,19 @@ func (c *Client) ListAgents(ctx context.Context, owner centerpolicy.Subject, wor
 
 func (c *Client) AppendMessage(ctx context.Context, owner centerpolicy.Subject, msg storeprotocol.ChatMessage) (storeprotocol.ChatMessage, error) {
 	return call[storeprotocol.ChatMessage](ctx, c, "append-message", storeprotocol.ChatAppendRequest{Owner: owner, Message: msg})
+}
+
+func (c *Client) ReadAgentEvents(ctx context.Context, q centerprotocol.AgentEventsRequest) (centerprotocol.AgentEvents, error) {
+	events, err := call[centerprotocol.AgentEvents](ctx, c, "read-agent-events", q)
+	switch {
+	case errors.Is(err, storeprotocol.ErrInvalid):
+		err = centerprotocol.ErrAgentEventsInvalid
+	case errors.Is(err, storeprotocol.ErrNotFound):
+		err = centerprotocol.ErrAgentEventsNotFound
+	case errors.Is(err, storeprotocol.ErrConflict):
+		err = centerprotocol.ErrAgentEventsCursor
+	}
+	return events, err
 }
 
 func (c *Client) MessagePage(ctx context.Context, q storeprotocol.ChatMessageListRequest) (storeprotocol.ChatPage, error) {

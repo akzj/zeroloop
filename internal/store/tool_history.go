@@ -70,7 +70,7 @@ func (j *JSON) RecordToolCall(ctx context.Context, origin storeprotocol.ChatOrig
 	}
 	agent.ToolCalls = agent.ToolCalls[max(0, len(agent.ToolCalls)-toolHistoryLimit):]
 	ws.Agents[agent.ID] = agent
-	return struct{}{}, j.saveWorkspace(ws)
+	return struct{}{}, j.saveAgentChange(ws, centerprotocol.ToolUpdated, agent.ID)
 }
 
 func (j *JSON) ListToolCalls(ctx context.Context, owner centerpolicy.Subject, ref storeprotocol.ChatRef) ([]storeprotocol.ToolCall, error) {
@@ -90,8 +90,13 @@ func (j *JSON) ListToolCalls(ctx context.Context, owner centerpolicy.Subject, re
 	if err != nil {
 		return nil, err
 	}
+	return j.toolCalls(ws, agent), nil
+}
+
+// toolCalls is also the projection used by the WebUI event stream.
+func (j *JSON) toolCalls(ws workspaceChat, agent agentChat) []storeprotocol.ToolCall {
 	calls := make([]storeprotocol.ToolCall, len(agent.ToolCalls))
-	scope := storeprotocol.JobScope{User: owner, WorkspaceID: ref.WorkspaceID, AgentID: ref.AgentID}
+	scope := storeprotocol.JobScope{User: ws.Owner, WorkspaceID: ws.ID, AgentID: agent.ID}
 	for i, call := range agent.ToolCalls {
 		if job, ok := j.state.Jobs[call.JobID]; ok && scope.Owns(job) {
 			call.JobState, call.JobExitCode = job.State, jobExitCode(job)
@@ -101,5 +106,5 @@ func (j *JSON) ListToolCalls(ctx context.Context, owner centerpolicy.Subject, re
 		}
 		calls[len(calls)-1-i] = call
 	}
-	return calls, nil
+	return calls
 }

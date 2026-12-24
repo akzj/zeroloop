@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/jsonfile"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/protocol"
@@ -104,7 +105,7 @@ func (j *JSON) AcknowledgeInbox(ctx context.Context, q storeprotocol.InboxReceip
 	ws.Inbox = ws.Inbox[q.Through-ws.ReceivedThrough:]
 	ws.ReceivedThrough = q.Through
 	// NextInbox clears the ready marker after reconciling any new job notices.
-	return struct{}{}, j.saveWorkspace(ws)
+	return struct{}{}, j.saveAgentChange(ws, centerprotocol.ReceiptUpdated, "")
 }
 
 func (j *JSON) jobNoticeDir(workspace string) string {

@@ -58,7 +58,7 @@ func (j *JSON) SubmitSealedJob(ctx context.Context, q storeprotocol.SealedJobSub
 	next.Jobs = cloneMap(next.Jobs)
 	next.Envelopes = cloneMap(next.Envelopes)
 	next.Sealed = cloneMap(next.Sealed)
-	next.Jobs[q.Spec.ID] = job
+	next.setJob(job)
 	next.Envelopes[q.Spec.ID] = append(json.RawMessage(nil), q.Envelope...)
 	next.Sealed[q.Spec.ContentRef] = cloneSealed(q.Content)
 	if err := j.publish(next); err != nil {

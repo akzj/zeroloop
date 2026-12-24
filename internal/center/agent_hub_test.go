@@ -1,0 +1,42 @@
+package center
+
+import (
+	"testing"
+	"time"
+
+	"github.com/akzj/zeroloop/internal/centerprotocol"
+)
+
+func TestAgentHubScopeCoalescingAndReconnect(t *testing.T) {
+	h := new(agentHub)
+	h.connected(true)
+	a, stopA := h.subscribe(centerprotocol.ChatRef{WorkspaceID: "ws", AgentID: "a"})
+	b, stopB := h.subscribe(centerprotocol.ChatRef{WorkspaceID: "ws", AgentID: "b"})
+	other, stopOther := h.subscribe(centerprotocol.ChatRef{WorkspaceID: "other", AgentID: "a"})
+	hint := centerprotocol.AgentHint{Type: centerprotocol.MessageCreated, WorkspaceID: "ws", AgentID: "a"}
+	h.notify(hint)
+	h.notify(hint)
+	if len(a) != 1 || len(b) != 0 || len(other) != 0 {
+		t.Fatal("duplicate or unrelated wakeup")
+	}
+	<-a
+	h.notify(centerprotocol.AgentHint{Type: centerprotocol.ReceiptUpdated, WorkspaceID: "ws"})
+	if len(a) != 1 || len(b) != 1 || len(other) != 0 {
+		t.Fatal("receipt scope")
+	}
+	stopA()
+	stopB()
+	h.connected(false)
+	if len(other) != 1 || h.interval() != time.Second {
+		t.Fatal("missing fallback")
+	}
+	<-other
+	h.connected(true)
+	if len(other) != 1 || h.interval() != 30*time.Second {
+		t.Fatal("missing resync")
+	}
+	stopOther()
+	if len(h.subscribers) != 0 {
+		t.Fatal("leaked subscriptions")
+	}
+}

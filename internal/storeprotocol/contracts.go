@@ -13,6 +13,9 @@ type (
 	JobOutputUpdate   = centerprotocol.JobOutputUpdate
 	JobRead           = centerprotocol.JobRead
 	ChatRef           = centerprotocol.ChatRef
+	ChatKind          = centerprotocol.ChatKind
+	ChatMessage       = centerprotocol.ChatMessage
+	ChatPage          = centerprotocol.ChatPage
 	InboxDelivery     = centerprotocol.InboxDelivery
 	ToolCallState     = centerprotocol.ToolCallState
 	ToolCall          = centerprotocol.ToolCall
@@ -20,6 +23,8 @@ type (
 )
 
 const (
+	ChatUser      = centerprotocol.ChatUser
+	ChatAssistant = centerprotocol.ChatAssistant
 	Pending       = centerprotocol.Pending
 	Claimed       = centerprotocol.Claimed
 	Accepted      = centerprotocol.Accepted

@@ -30,6 +30,7 @@ const (
 func Handler() http.Handler {
 	bus := new(localNotify)
 	m := http.NewServeMux()
+	registerAgentHints(m)
 	m.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
 		h, err := readHint(http.MaxBytesReader(w, r.Body, 512))
 		if err != nil {
@@ -92,10 +93,11 @@ func NewClient(socket string) *Client {
 
 func (c *Client) CloseIdleConnections() { c.http.CloseIdleConnections() }
 
-func (c *Client) Hint(h centerprotocol.DispatchHint) {
+func (c *Client) Hint(h centerprotocol.DispatchHint) { c.post(context.Background(), path, h) }
+func (c *Client) post(parent context.Context, path string, h any) {
 	// A slow or unavailable hint service cannot make a stored mutation fail.
 	// Reconciliation is the recovery path, not retries of individual hints.
-	ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	ctx, cancel := context.WithTimeout(parent, 250*time.Millisecond)
 	defer cancel()
 	body, err := json.Marshal(h)
 	if err != nil {
@@ -160,15 +162,13 @@ func (c *Client) poll(ctx context.Context) (centerprotocol.DispatchHint, bool, e
 
 // Protect keeps the same lossy hint protocol, requiring a TLS-verified
 // identity explicitly enrolled for this service; never trust proxy headers.
-func Protect(h http.Handler, peers []string) http.Handler {
-	allowed := make(map[string]bool, len(peers))
-	for _, id := range peers {
-		if id != "" {
-			allowed[id] = true
-		}
-	}
+func Protect(h http.Handler, cfg centerservicetls.Config) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !allowed[centerservicetls.PeerID(r)] {
+		peer := centerservicetls.PeerID(r)
+		role := cfg.Roles[peer]
+		publish := r.URL.Path == agentPath && r.Method == http.MethodPost
+		allowed := (role == "store" && publish) || ((role == "" || role == "center") && !publish)
+		if cfg.Peers[peer] == "" || !allowed {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}

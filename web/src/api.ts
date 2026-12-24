@@ -49,8 +49,8 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T
 }
 
-export async function fetchSession(): Promise<Session> {
-  return api<Session>('/v1/session')
+export async function fetchSession(signal?: AbortSignal): Promise<Session> {
+  return api<Session>('/v1/session', { signal })
 }
 
 export async function logout(): Promise<void> {

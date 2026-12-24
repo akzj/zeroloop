@@ -15,7 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, workers *centerworker.Hub, broker *agentStateBroker, alerts *centeralert.Log, spa http.Handler) *gin.Engine {
+func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, events *agentHub, workers *centerworker.Hub, broker *agentStateBroker, alerts *centeralert.Log, spa http.Handler) *gin.Engine {
 	router := newRouter()
 	router.NoRoute(serveHTTP(spa))
 
@@ -43,6 +43,7 @@ func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, work
 	getHTTP(agents, "", chatListAgents(web, store))
 	agents.POST("", serveHTTP(chatCreateAgent(web, store)))
 	getHTTP(agents, "/:agent/messages", chatListMessages(web, store))
+	agents.GET("/:agent/events", serveHTTP(chatEvents(web, events)))
 	agents.POST("/:agent/messages", serveHTTP(chatPostMessage(web, store)))
 	getHTTP(agents, "/:agent/tool-calls", chatListToolCalls(web, store))
 	getHTTP(agents, "/:agent/executor-access", agentExecutorAccessHandler(web, store))

@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { MessageMarkdown } from './MessageMarkdown'
-import { listMessages, postMessage } from '../api'
-import { mergePage, type Transcript } from './transcript'
+import { postMessage } from '../api'
+import type { AgentEvents } from '../layout/useAgentEvents'
 import { useCatalog } from '../layout/catalog'
 import { AgentExecutorDialog } from '../layout/AgentExecutorDialog'
 import { AgentStateBadge } from '../layout/AgentStateBadge'
@@ -11,53 +11,25 @@ import styles from './Chat.module.css'
 
 export function Chat() {
   const { ws = '', agent = '' } = useParams<{ ws: string; agent: string }>()
-  const { rows, agentStates } = useCatalog()
+  const { rows, agentStates, events } = useCatalog()
   const name = rows.find(row => row.workspace.id === ws)?.agents.find(item => item.agent_id === agent)?.name ?? agent
-  return <Conversation key={JSON.stringify([ws, agent])} workspace={ws} agent={agent} name={name} state={agentStates[agentStateKey(ws, agent)]} />
+  return <Conversation key={JSON.stringify([ws, agent])} workspace={ws} agent={agent} name={name} state={agentStates[agentStateKey(ws, agent)]} events={events} />
 }
 
-function Conversation({ workspace, agent, name, state }: { workspace: string; agent: string; name: string; state?: AgentState }) {
+function Conversation({ workspace, agent, name, state, events }: {
+  workspace: string; agent: string; name: string; state?: AgentState; events: AgentEvents
+}) {
   const [showExecutorAccess, setShowExecutorAccess] = useState(false)
-  const [{ messages }, setTranscript] = useState<Transcript>({ messages: [], confirmed: 0 })
+  const { transcript: { messages }, loading, error: loadError, addReceipt } = events
   const [text, setText] = useState('')
-  const [loadError, setLoadError] = useState<string | null>(null)
   const [sendError, setSendError] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const sending = useRef<{ text: string; id: string } | null>(null)
   const sendRequest = useRef<AbortController | null>(null)
   const transcript = useRef<HTMLDivElement>(null)
   const keepBottom = useRef(true)
 
-  useEffect(() => {
-    const controller = new AbortController()
-    let pending = false
-    let after: number | 'latest' = 'latest'
-    async function refresh() {
-      if (pending) return
-      pending = true
-      try {
-        const page = await listMessages(workspace, agent, after, controller.signal)
-        if (!controller.signal.aborted) {
-          after = page.next
-          setTranscript(current => mergePage(current, page))
-          setLoadError(null)
-        }
-      } catch (err: unknown) {
-        if (!controller.signal.aborted) setLoadError(err instanceof Error ? err.message : 'Could not load chat.')
-      } finally {
-        if (!controller.signal.aborted) setLoading(false)
-        pending = false
-      }
-    }
-    void refresh()
-    const timer = window.setInterval(() => void refresh(), 2000)
-    return () => {
-      controller.abort()
-      sendRequest.current?.abort()
-      window.clearInterval(timer)
-    }
-  }, [workspace, agent])
+  useEffect(() => () => sendRequest.current?.abort(), [])
 
   useLayoutEffect(() => {
     const area = transcript.current
@@ -79,8 +51,7 @@ function Conversation({ workspace, agent, name, state }: { workspace: string; ag
       const next = await postMessage(workspace, agent, sending.current.id, body, controller.signal)
       if (controller.signal.aborted) return
       sending.current = null
-      setTranscript(current => current.messages.some(msg => msg.id === next.id)
-        ? current : { ...current, messages: [...current.messages, next] })
+      addReceipt(next)
       setText('')
     } catch (err: unknown) {
       if (!controller.signal.aborted) setSendError(err instanceof Error ? err.message : 'Could not send message.')

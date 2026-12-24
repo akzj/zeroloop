@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { Link, Outlet, useMatch, useNavigate } from 'react-router-dom'
-import { listToolCalls, type Agent, type ToolCall } from '../api'
+import { type Agent, type ToolCall } from '../api'
 import { toolCallProgress } from './toolCallProgress'
 import { loadCatalog, type Catalog, type WorkspaceRow } from './catalog'
 import { AgentStateBadge } from './AgentStateBadge'
@@ -9,6 +9,7 @@ import styles from './Workbench.module.css'
 import { CreateAgentDialog } from './CreateAgentDialog'
 import { ToolPreviewCard } from './ToolPreviewCard'
 import { AgentContextLink } from './AgentContext'
+import { useAgentEvents } from './useAgentEvents'
 import { useWorkspaceContext } from './useWorkspaceContext'
 
 type Pane = 'explorer' | 'chat' | 'tools'
@@ -29,6 +30,7 @@ export function Workbench() {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [pane, setPane] = useState<Pane>('chat')
   const agentStates = useAgentStates()
+  const events = useAgentEvents(ws, agent)
 
   async function reload() {
     setRows(await loadCatalog())
@@ -114,14 +116,14 @@ export function Workbench() {
       </aside>
 
       <div className={styles.center}>
-        <Outlet context={{ rows, error, reload, agentStates } satisfies Catalog} />
+        <Outlet context={{ rows, error, reload, agentStates, events } satisfies Catalog} />
       </div>
 
       <aside className={styles.tools} aria-label="Tool calls">
         <div className={styles.panelHeader}>
           <h2>Tool calls</h2>
         </div>
-        {ws && agent ? <ToolHistory key={JSON.stringify([ws, agent])} workspace={ws} agent={agent} /> :
+        {ws && agent ? <ToolHistory key={JSON.stringify([ws, agent])} workspace={ws} agent={agent} calls={events.calls} loading={events.loading} error={events.error} /> :
           <p className={styles.empty}>Open an Agent to see its tool calls.</p>}
       </aside>
       {createIn !== null && <CreateAgentDialog key={createIn} workspace={createIn}
@@ -160,8 +162,9 @@ function WorkspaceAgents({ workspace, agents, open, states, selectChat }: {
   )
 }
 
-function ToolHistory({ workspace, agent }: { workspace: string; agent: string }) {
-  const [calls, setCalls] = useState<ToolCall[]>([])
+function ToolHistory({ workspace, agent, calls, loading, error }: {
+  workspace: string; agent: string; calls: ToolCall[]; loading: boolean; error: string | null
+}) {
   const [preview, setPreview] = useState<{ id: string; anchor: HTMLElement } | null>(null)
   const previewId = useId()
   const cardRef = useRef<HTMLDivElement>(null)
@@ -195,36 +198,6 @@ function ToolHistory({ workspace, agent }: { workspace: string; agent: string })
       })
     }, 350)
   }
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    const controller = new AbortController()
-    let pending = false
-    async function refresh() {
-      if (pending) return
-      pending = true
-      try {
-        const calls = await listToolCalls(workspace, agent, controller.signal)
-        if (!controller.signal.aborted) {
-          setCalls(calls)
-          setError(null)
-        }
-      } catch (err: unknown) {
-        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Could not load tool history.')
-      } finally {
-        if (!controller.signal.aborted) setLoading(false)
-        pending = false
-      }
-    }
-    void refresh()
-    const timer = window.setInterval(() => void refresh(), 2000)
-    return () => {
-      controller.abort()
-      window.clearInterval(timer)
-    }
-  }, [workspace, agent])
-
   useEffect(() => () => window.clearTimeout(closeTimer.current), [])
 
   useEffect(() => {

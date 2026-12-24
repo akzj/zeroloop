@@ -76,6 +76,9 @@ func Handler(s Store) http.Handler {
 		bindLarge(m, "agent-executor-access", access.AgentExecutorAccess)
 		bind(m, "set-agent-executor-access", access.SetAgentExecutorAccess)
 	}
+	if events, ok := s.(centerprotocol.AgentEventSource); ok {
+		bindLarge(m, "read-agent-events", events.ReadAgentEvents)
+	}
 	if chat, ok := s.(storeprotocol.Chat); ok {
 		bindLarge(m, "message-page", chat.MessagePage)
 		// Product chat: Unix / trusted Center only; never on NetworkHandler.

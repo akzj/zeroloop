@@ -116,7 +116,7 @@ async def main(role):
         elif deployment.get("migrate_worker_state"):
             worker_mode = ["-migrate-workspace-state"]
         services = [
-            supervise("store", ["-dir", "/runtime/store", "-enrollment-socket", enrollment_store]),
+            supervise("store", ["-dir", "/runtime/store", "-enrollment-socket", enrollment_store, "-notify-socket", "/runtime/notify/notify.sock"]),
             supervise("notify", ["-dir", "/runtime/notify"]),
             supervise("enrollment", ["-config", STACK / "enrollment.json"],
                       ("ENROLLMENT_OIDC_SECRET", "KEY_SERVICE_AUTHORITY"), requires=(enrollment_store,)),

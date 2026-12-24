@@ -12,6 +12,7 @@ import (
 	"slices"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/jsonfile"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/protocol"
@@ -64,6 +65,14 @@ func (j *JSON) pendingPath(id string) string { return filepath.Join(j.pendingDir
 
 func (j *JSON) saveWorkspace(ws workspaceChat) error {
 	return jsonfile.Write(j.workspacePath(ws.ID), ws)
+}
+
+func (j *JSON) saveAgentChange(ws workspaceChat, kind, agent string) error {
+	if err := j.saveWorkspace(ws); err != nil {
+		return err
+	}
+	j.hint(kind, ws.ID, agent)
+	return nil
 }
 func readChat(path string, out any) error {
 	if err := jsonfile.Read(path, out); err != nil {
@@ -259,7 +268,7 @@ func (j *JSON) AppendMessage(ctx context.Context, owner centerpolicy.Subject, ms
 	}
 	a.Messages = append(a.Messages, msg)
 	ws.Agents[a.ID] = a
-	return msg, j.saveWorkspace(ws)
+	return msg, j.saveAgentChange(ws, centerprotocol.MessageCreated, msg.AgentID)
 }
 func (j *JSON) ListMessages(ctx context.Context, owner centerpolicy.Subject, workspaceID, agentID string, limit int) ([]storeprotocol.ChatMessage, error) {
 	page, err := j.MessagePage(ctx, storeprotocol.ChatMessageListRequest{Owner: owner, WorkspaceID: workspaceID, AgentID: agentID, Limit: limit})
@@ -295,13 +304,18 @@ func (j *JSON) MessagePage(ctx context.Context, q storeprotocol.ChatMessageListR
 			return page, storeprotocol.ErrConflict
 		}
 	}
-	page.Next = start + min(q.Limit, len(a.Messages)-start)
+	return ws.messagePage(a, start, q.Limit), nil
+}
+
+func (ws workspaceChat) messagePage(a agentChat, start, limit int) storeprotocol.ChatPage {
+	var page storeprotocol.ChatPage
+	page.Next = start + min(limit, len(a.Messages)-start)
 	page.ReceivedThrough = ws.ReceivedThrough
 	page.Messages = make([]storeprotocol.ChatMessage, 0, page.Next-start)
 	for _, message := range a.Messages[start:page.Next] {
 		page.Messages = append(page.Messages, ws.messageStatus(message))
 	}
-	return page, nil
+	return page
 }
 func newMessageID() (string, error) {
 	var id [16]byte

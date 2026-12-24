@@ -74,7 +74,7 @@ func TestRestrictedNetworkServices(t *testing.T) {
 	}
 	ss := start(hostStore, NetworkHandler(store, map[string]string{uriA: "a", uriB: "b"}))
 	// Notify has an independently narrower application allowlist than Store.
-	ns := start(hostNotify, centernotifyunix.Protect(centernotifyunix.Handler(), []string{uriA}))
+	ns := start(hostNotify, centernotifyunix.Protect(centernotifyunix.Handler(), centerservicetls.Config{Peers: map[string]string{uriA: "a"}}))
 	aHTTP := client(hostStore, aCert)
 	bHTTP := client(hostStore, bCert)
 	a, err := storeclient.NetworkClient(ss.URL, aHTTP)

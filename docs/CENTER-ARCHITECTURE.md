@@ -73,6 +73,18 @@ Store 和 Notify 默认只开 Unix socket。显式提供 `-network-config` 才�
 - 审计记录注册、登录、来源变化、授权变化、派发拒绝、审批和发钥：操作者、对象、结果、原因、策略版本；不记录凭据、脚本或输出。关键状态变更与审计记录一起持久化，审计只能追加，攻击面需要时独立留存。Notify 提醒但不是审计存储。
 - 来源 IP 取实际对端或受信代理；默认记录变化，生产可配置允许出口。动作分「仅告警」「拒绝本次连接」「暂停派发」；确认泄露再撤销身份。无效外部认证不能触发自动撤销，防止恶意误封。暂停与撤销都以权威状态为准，不依赖通知到达。
 
+## WebUI 聊天实时更新
+
+聊天区和工具侧栏共用一条 `GET /v1/workspaces/{ws}/agents/{agent}/events` SSE 连接。浏览器接收完整消息、送达水位和工具进度。重连使用 `Last-Event-ID` 或 `after` 恢复消息位置与送达水位，并重新获取工具快照。工具明文仍由 Viewer 提供。
+
+1. Store 在提交成功后将业务提示投递到有界队列。后台任务通过 `POST /v1/agent-hints` 发布到 Notify。队列满或发送失败允许丢弃提示，写入无需等待网络。消息、工具、任务变化分别发送 `chat.message.created`、`tool.call.updated`、`job.state.changed`，仅附工作区与 Agent ID。送达水位属于工作区，`chat.receipt.updated` 只带工作区 ID。
+2. 每个 Center 通过 `GET /v1/agent-hints` 共享一条 NDJSON 订阅，按工作区与 Agent 唤醒本机 SSE 连接。每个连接先登记本地订阅再读取首屏。提示可以合并，重复和乱序由消息游标、送达水位和工具快照版本处理。原有 Executor 调度提示继续走 `/v1/hints`。
+3. Center 通过 `AgentEventSource.ReadAgentEvents` 按所有者与游标立即查询已提交数据，当前适配器调用 Store 的 `read-agent-events`。每次读取校验工作区归属，推送前复核登录会话。每 6 秒发送心跳并检查会话。Notify 在线时，空闲 30 秒补查一次。断开和重连立即补查，离线或未配置订阅时每秒补查。丢失提示后可以恢复消息和最新状态，短暂的工具中间状态可能被合并。
+
+部署时先升级 Notify，再配置 Store 发布端，最后升级 Center 与内嵌 WebUI。同机为 Store 指定 `-notify-socket`，跨主机指定 `-notify-network-config`，与 Center 指向同一个 Notify 实例。跨主机时将 Store 的独立证书 URI 加入 Notify 的 `peers`，并在 `roles` 中赋予 `store` 角色，仅允许发布会话提示。Center 角色可用 `center` 或省略，允许订阅会话提示和收发调度提示。若仅配置订阅端，页面可能要等到 30 秒补查才更新。
+
+用 Nginx 代理时，让 SSE 路径持续转发响应，关闭缓冲（`proxy_buffering off`），并将读取超时设为大于心跳间隔，例如 `proxy_read_timeout 60s`。
+
 ## 内部服务跨主机部署
 
 同机部署使用私有 Unix socket。跨主机部署使用显式配置的私网 HTTPS 双向 TLS。两种传输共享版本化的业务请求和响应。服务用自己的证书标识调用者，接收端用接口权限表约束该身份。Worker、Executor 的节点凭据和浏览器的 OIDC 会话各自独立。节点运行入口可通过现有 TCP 层转发给 Center，TLS 会话由 Center 终止。
@@ -89,7 +101,7 @@ Store 的状态转换和 JSON 持久化位于 `internal/store`，RPC 服务端�
 | Key Service | `worker:<worker-id>` | 按当前 Workspace 归属读取已提交任务的快照与输出 | 审批、发放结果和本地解密密钥 |
 | Key Service | `viewer` | 代表已登录的工作区用户查看任务输入输出及处理审批 | 同上 |
 | Key Service | `authority` | Enrollment 验证节点签名后的审批申请和领取 | 同上 |
-| Notify | 已配置的 Center | 发送及接收易失调度提示 | 内存中的通知队列 |
+| Notify | 已配置的 Center、Store | Center 收发调度提示并订阅会话提示，Store 发布会话提示 | 内存中的通知队列 |
 
 Store 网络对端须显式配置表中的角色，或使用仅支持派发的 `dispatch`。邀请签发从 Enrollment 的 OIDC 管理入口发起。同机部署用独立的 Enrollment 写入 socket，并通过文件系统或挂载隔离限制调用者。
 
@@ -99,12 +111,13 @@ Store 网络对端须显式配置表中的角色，或使用仅支持派发的 `
 
 | 调用方 | 私网网络配置路径 |
 | --- | --- |
+| Store | `-notify-network-config FILE`，用于发布会话变化。 |
 | Center | `store_network_config`、`enrollment_network_config`，可选 `notify_network_config`。使用远程 Store 时提供自己的绝对 `state_directory`。 |
 | Enrollment | `KeyServiceNetworkConfig`、`StoreNetworkConfig` |
 | Key Service | `StoreNetworkConfig` |
 | Worker、Viewer | `-key-service-network-config FILE`。Worker 可附加 `-store-network-config FILE` 用于 Executor 发现。 |
 
-每个服务进程可独立重启。Store 不可用时，依赖当前节点状态的授权拒绝请求。Enrollment 不可用时，已有节点仍可由 Store 校验，签发和 HPKE 声明查询受影响。Notify 中断时调度继续周期补查。Store 重启后从本地 JSON 恢复任务和消息，Center 用户重新建立 OIDC 会话。每份 JSON 由一个服务实例写入。
+每个服务进程可独立重启。Store 不可用时，依赖当前节点状态的授权拒绝请求。Enrollment 不可用时，已有节点仍可由 Store 校验，签发和 HPKE 声明查询受影响。Notify 中断时调度和会话推送继续周期补查。Store 重启后从本地 JSON 恢复任务和消息，Center 用户重新建立 OIDC 会话。每份 JSON 由一个服务实例写入。
 
 运行宿主机端到端测试：
 

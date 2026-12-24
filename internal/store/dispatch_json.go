@@ -116,13 +116,13 @@ func (j *JSON) Expire(ctx context.Context) (int, error) {
 	var count int
 	now := j.now()
 	next := j.state
-	for id, job := range j.state.Jobs {
+	for _, job := range j.state.Jobs {
 		if (job.State == storeprotocol.Claimed || job.State == storeprotocol.Accepted) && deadlinePassed(job, now) {
 			if count == 0 {
 				next.Jobs = cloneMap(j.state.Jobs)
 			}
 			job.State = storeprotocol.ResultUnknown
-			next.Jobs[id] = job
+			next.setJob(job)
 			count++
 		}
 	}
@@ -146,10 +146,10 @@ func (s *snapshot) retireOffers(prior storeprotocol.Session) {
 		return
 	}
 	s.Jobs = cloneMap(s.Jobs)
-	for id, job := range s.Jobs {
+	for _, job := range s.Jobs {
 		if job.IssuedTo == prior && (job.State == storeprotocol.Claimed || job.State == storeprotocol.Accepted) {
 			job.State = storeprotocol.ResultUnknown
-			s.Jobs[id] = job
+			s.setJob(job)
 		}
 	}
 }
@@ -246,7 +246,7 @@ func (j *JSON) writeJob(job storeprotocol.Job) (storeprotocol.Job, error) {
 	}
 	next := j.state
 	next.Jobs = cloneMap(next.Jobs)
-	next.Jobs[job.Spec.ID] = job
+	next.setJob(job)
 	if err := j.publish(next); err != nil {
 		return storeprotocol.Job{}, err
 	}

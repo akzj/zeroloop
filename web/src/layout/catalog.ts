@@ -1,9 +1,10 @@
 import { useOutletContext } from 'react-router-dom'
 import { listAgents, listWorkspaces, type Agent, type Workspace } from '../api'
+import type { AgentEvents } from './useAgentEvents'
 import type { AgentStates } from './useAgentStates'
 
 export type WorkspaceRow = { workspace: Workspace; agents: Agent[] }
-export type Catalog = { rows: WorkspaceRow[]; reload: () => Promise<void>; error: string | null; agentStates: AgentStates }
+export type Catalog = { rows: WorkspaceRow[]; reload: () => Promise<void>; error: string | null; agentStates: AgentStates; events: AgentEvents }
 
 export function useCatalog() {
   return useOutletContext<Catalog>()

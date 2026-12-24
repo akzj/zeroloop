@@ -2,6 +2,8 @@
 
 ZeroLoop 提供事件驱动的 Go Agent Engine，以及由 Center、Worker 和 Executor 组成的运行环境。
 
+[长期战略与工程方法论](docs/strategy/README.md) 说明 ZeroLoop 如何在演化中沉淀系统设计、协议、接口与测试，以及何时值得引入更复杂的实现。
+
 | 目录 | 职责 |
 | --- | --- |
 | [pkg/engine](pkg/engine) | Agent Engine 的公开入口与运行实现，导入路径为 `github.com/akzj/zeroloop/pkg/engine`。 |

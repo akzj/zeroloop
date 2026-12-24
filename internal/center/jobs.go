@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -111,6 +112,7 @@ func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedu
 			return
 		}
 		out.Header().Set("Content-Type", "application/json")
+		slog.Info("job.submitted", "center_id", sched.CenterID, "source_event_id", job.Spec.SourceEventID, "worker_id", job.Spec.WorkerID, "executor_id", job.Spec.ExecutorID, "job_id", job.Spec.ID)
 		_ = json.NewEncoder(out).Encode(map[string]string{"id": job.Spec.ID, "state": string(job.State)})
 	})
 }

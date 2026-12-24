@@ -25,11 +25,13 @@ import (
 	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/servicehttp"
 	"github.com/akzj/zeroloop/internal/storeclient"
+	"github.com/akzj/zeroloop/internal/telemetry"
 	"github.com/akzj/zeroloop/internal/workeragent"
 	"github.com/akzj/zeroloop/internal/workeragent/centerworker"
 )
 
 func main() {
+	telemetry.Configure("worker")
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	os.Exit(run(ctx, os.Args[1:], os.Stderr))

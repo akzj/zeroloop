@@ -235,15 +235,18 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	scheduler := centerschedule.Scheduler{CenterID: c.CenterID, Store: st, Authority: st}
 	executor := centerexecutor.Handler{Identity: identity, ReconcileInterval: time.Second}
 	hub := newEventHub(st)
+	hub.monitor = centeridentity.NewMonitor(st)
+	executor.Monitor = hub.monitor
+	executor.SubscribeCancel = hub.subscribeCancel
 	executor.Subscribe = hub.subscribeExecutor
 	executor.Scheduler = scheduler
-	workers := &centerworker.Hub{Identity: workerIdentity}
+	workers := &centerworker.Hub{Identity: workerIdentity, Monitor: hub.monitor}
 	workers.Relay = func(connCtx context.Context, worker string) {
 		relayCtx, cancel := context.WithCancel(connCtx)
 		defer cancel()
 		stop := context.AfterFunc(ctx, cancel)
 		defer stop()
-		relayChat(relayCtx, st, workers, worker)
+		relayChat(relayCtx, st, workers, worker, hub)
 	}
 	stateBroker := &agentStateBroker{}
 	workerRoutes := newWorkerRouter(workerIdentity, issuer, st, scheduler, workers, stateBroker)
@@ -268,6 +271,7 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	}
 	watchCtx, stopWatch := context.WithCancel(ctx)
 	defer stopWatch()
+	go hub.monitor.Run(watchCtx)
 	go hub.reconcileJobs(watchCtx, st, c.CenterID)
 	go st.WatchEvents(watchCtx, hub.connected, hub.notify)
 	webRoutes := newWebRouter(c, web, st, hub, workers, stateBroker, alerts, spa)

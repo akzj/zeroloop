@@ -13,6 +13,10 @@ import (
 	"github.com/akzj/zeroloop/protocol"
 )
 
+func inboxAvailable(ws, worker string) event.Event {
+	return event.Event{Type: event.InboxAvailable, WorkspaceID: ws, WorkerID: worker}
+}
+
 func (ws *workspaceChat) appendInbox(event storeprotocol.InboxDelivery) storeprotocol.InboxDelivery {
 	agent := ws.Agents[event.AgentID]
 	agent.InboxThrough++

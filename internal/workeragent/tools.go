@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"slices"
@@ -94,7 +95,9 @@ func (t taskTools) handleTool(ctx context.Context, ref engine.AgentRef, delivery
 		call.JobID = deliveryJobID(string(ref.WorkspaceID), string(ref.AgentID), delivery.ID)
 	}
 	t.recordToolCall(ctx, ref, delivery.SourceEventID, call)
+	start := time.Now()
 	value, err := t.runTool(ctx, ref, delivery)
+	slog.Info("tool.executed", "workspace_id", ref.WorkspaceID, "agent_id", ref.AgentID, "source_event_id", delivery.SourceEventID, "tool_call_id", call.ID, "job_id", call.JobID, "duration_ms", time.Since(start).Milliseconds(), "success", err == nil)
 	call.State = centerprotocol.ToolCompleted
 	if err != nil {
 		var code toolHTTPError

@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go test -race ./internal/...
+      - run: go test -count=1 -v ./internal/center ./internal/centeridentity -run 'TestEventHubScale|TestMonitorScale'
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund --replace-registry-host=always
+      - run: npm test
+      - run: npm run lint
+      - run: npm run build:center
+      - run: git diff --exit-code -- ../internal/center/ui/dist
+
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Prepare isolated fixtures
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y apache2-utils
+          echo "127.0.0.1 enrollment.localhost" | sudo tee -a /etc/hosts
+          container=$(docker create ghcr.io/dexidp/dex:v2.46.1)
+          docker cp "$container:/usr/local/bin/dex" "$RUNNER_TEMP/dex"
+          docker rm "$container"
+          chmod +x "$RUNNER_TEMP/dex"
+      - run: python3 deploy/dev/network_e2e.py --dex "$RUNNER_TEMP/dex"
+      - run: python3 deploy/dev/e2e.py

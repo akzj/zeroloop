@@ -55,6 +55,16 @@ func TestJobEventsCommitRetryAndBatch(t *testing.T) {
 		must(err)
 		expect(event.JobStateChanged, id)
 	}
+	scope := storeprotocol.JobScope{User: auth.User, WorkspaceID: auth.WorkspaceID, AgentID: auth.AgentID, ExecutorID: "node"}
+	for range 2 {
+		_, err = s.CancelAgentJob(ctx, scope, "one")
+		must(err)
+	}
+	expect(event.JobStateChanged, "one")
+	expect(event.JobCancelRequested, "one")
+	if len(ch) != 0 {
+		t.Fatal("duplicate cancellation event")
+	}
 	s.now = func() time.Time { return time.Now().Add(2 * resultTimeout) }
 	n, err := s.Expire(ctx)
 	must(err)

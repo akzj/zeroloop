@@ -61,7 +61,7 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	}
 	mux := http.NewServeMux()
 	sessions := new(centeroidc.MemorySessions)
-	mux.Handle("GET /v1/events", rpc.Events(bus))
+	rpc.RegisterEvents(mux, bus)
 	mux.Handle(statewire.Prefix, statewire.Routes(new(centeroidc.MemoryFlows), sessions))
 	mux.Handle("/", rpc.Handler(store))
 	backend := &http.Server{Handler: mux, ReadHeaderTimeout: time.Second}
@@ -281,6 +281,13 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		return data
 	}
 
+	adminStatusURL := cfg.WebOrigin + "/v1/admin/status"
+	doJSON(client, http.MethodGet, adminStatusURL, "", http.StatusUnauthorized)
+	doJSON(otherClient, http.MethodGet, adminStatusURL, "", http.StatusForbidden)
+	status := doJSON(ownerClient, http.MethodGet, adminStatusURL, "", http.StatusOK)
+	if !bytes.Contains(status, []byte(`"event_bus"`)) || !bytes.Contains(status, []byte(`"store_rpc"`)) {
+		t.Fatalf("missing runtime metrics: %s", status)
+	}
 	doJSON(client, http.MethodGet, cfg.WebOrigin+"/v1/admin/enrollment", "", http.StatusUnauthorized)
 	doJSON(otherClient, http.MethodGet, cfg.WebOrigin+"/v1/admin/enrollment", "", http.StatusForbidden)
 	redirectClient := *ownerClient

@@ -56,6 +56,7 @@ func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, even
 	admin.POST("/policy/grant", serveHTTP(adminPolicyChange(web, c.WebOrigin, store.ChangePolicyGrant)))
 	admin.POST("/policy/delegation", serveHTTP(adminPolicyChange(web, c.WebOrigin, store.ChangePolicyDelegation)))
 	admin.POST("/workspace-handoff", serveHTTP(adminWorkspaceHandoff(c.WebOrigin, store)))
+	getHTTP(admin, "/status", runtimeStatus(store, events))
 	getHTTP(admin, "/alerts", adminAlertsHandler(web, alerts))
 	return router
 }

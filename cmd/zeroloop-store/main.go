@@ -19,9 +19,11 @@ import (
 	"github.com/akzj/zeroloop/internal/event"
 	storeimpl "github.com/akzj/zeroloop/internal/store"
 	"github.com/akzj/zeroloop/internal/store/rpc"
+	"github.com/akzj/zeroloop/internal/telemetry"
 )
 
 func main() {
+	telemetry.Configure("store")
 	dir := flag.String("dir", "", "required private Store directory (0700)")
 	enrollmentSocket := flag.String("enrollment-socket", "", "optional Enrollment-only Unix socket in a dedicated private directory")
 	remote := flag.String("network-config", "", "optional private mTLS dispatch configuration file")
@@ -48,7 +50,7 @@ func run(ctx context.Context, dir, remote, enrollmentSocket string) error {
 		return err
 	}
 	local := http.NewServeMux()
-	local.Handle("GET /v1/events", rpc.Events(bus))
+	rpc.RegisterEvents(local, bus)
 	local.Handle(statewire.Prefix, statewire.Routes(new(centeroidc.MemoryFlows), new(centeroidc.MemorySessions)))
 	local.Handle("/", rpc.Handler(store))
 	if enrollmentSocket != "" {

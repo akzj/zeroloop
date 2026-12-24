@@ -80,7 +80,7 @@ func (j *JSON) EnrollNode(ctx context.Context, q storeprotocol.EnrollNodeRequest
 	next.AuthorityKeys = cloneMap(next.AuthorityKeys)
 	next.AuthorityKeys[id] = q.TLSHash
 	next.addNodeEvent(q.Node, centeridentity.RouteActive, q.Actor, now)
-	return j.publish(next)
+	return j.publish(next, nodeChange(q.Node))
 }
 
 func (j *JSON) RevokeNode(ctx context.Context, q storeprotocol.RevokeNodeRequest) error {
@@ -125,7 +125,36 @@ func (j *JSON) RevokeNode(ctx context.Context, q storeprotocol.RevokeNodeRequest
 		return storeprotocol.ErrInvalid
 	}
 	next.addNodeEvent(q.Node, centeridentity.RouteRevoked, q.Actor, j.now())
-	return j.publish(next, changes...)
+	return j.publish(next, append(changes, nodeChange(q.Node))...)
+}
+
+func nodeChange(n centeridentity.Node) event.Event {
+	e := event.Event{Type: event.NodeStateChanged}
+	if n.Role == centeridentity.Executor {
+		e.ExecutorID = n.ID
+	} else {
+		e.WorkerID = n.ID
+	}
+	return e
+}
+
+func (j *JSON) Bindings(ctx context.Context, nodes []centeridentity.Node) ([]centeridentity.Binding, error) {
+	if len(nodes) == 0 || len(nodes) > centeridentity.MaxBatch {
+		return nil, storeprotocol.ErrInvalid
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.check(ctx); err != nil {
+		return nil, err
+	}
+	out := make([]centeridentity.Binding, len(nodes))
+	for i, n := range nodes {
+		if !centeridentity.ValidNodeID(n.ID) || (n.Role != centeridentity.Executor && n.Role != centeridentity.Worker) {
+			return nil, storeprotocol.ErrInvalid
+		}
+		out[i] = j.state.binding(n)
+	}
+	return out, nil
 }
 
 func (j *JSON) AuthoritativeBinding(ctx context.Context, node centeridentity.Node) (centeridentity.Binding, error) {
@@ -134,8 +163,12 @@ func (j *JSON) AuthoritativeBinding(ctx context.Context, node centeridentity.Nod
 	if err := j.check(ctx); err != nil {
 		return centeridentity.Binding{}, err
 	}
-	pin, ok := j.state.AuthorityKeys[node.ID]
-	return centeridentity.Binding{Node: node, PublicKeyHash: pin, Enabled: ok && j.state.nodeActive(node)}, nil
+	return j.state.binding(node), nil
+}
+
+func (s snapshot) binding(node centeridentity.Node) centeridentity.Binding {
+	pin, ok := s.AuthorityKeys[node.ID]
+	return centeridentity.Binding{Node: node, PublicKeyHash: pin, Enabled: ok && s.nodeActive(node)}
 }
 
 func (s snapshot) nodeActive(node centeridentity.Node) bool {

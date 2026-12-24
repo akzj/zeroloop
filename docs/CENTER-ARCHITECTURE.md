@@ -23,6 +23,8 @@ Agent 是 `(workspace_id, agent_id)` 标识的逻辑实体。一个 Worker 承�
 
 ## Store、事件总线与密钥服务
 
+Center 的 EventHub 复用一条 Store 订阅。任务调度按 Executor 路由，取消按任务路由，收件箱按 Worker 路由，SSE 按工作区和 Agent 路由。节点状态提示唤醒共享身份监控器。周期复查分批执行，单次任务收发继续执行原有鉴权。事件流断开时，普通 RPC 仍能独立补查。管理员可在[运行状态接口](OPERATIONS.md)查看连接、事件及 RPC 计数。
+
 | 边界 | 权威保证 |
 |---|---|
 | Store | 同一存储域内的状态、版本、条件修改和幂等。业务接口表达动作及其不变量，不暴露 SQL、表、通用事务。开发以单进程 JSON 文件开始；一台 Store 可服务多个 Center，但不是 Store 高可用。未来后端跑同一套契约测试。 |

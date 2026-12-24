@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -243,6 +244,7 @@ func chatPostMessage(web *centeroidc.Web, st *storeclient.Client) http.HandlerFu
 			return
 		}
 		out.Header().Set("Content-Type", "application/json")
+		slog.Info("chat.accepted", "workspace_id", wsID, "agent_id", aid, "message_id", user.ID)
 		out.WriteHeader(http.StatusAccepted)
 		_ = json.NewEncoder(out).Encode(user)
 	}

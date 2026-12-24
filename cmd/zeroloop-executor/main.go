@@ -14,6 +14,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,18 +24,19 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerprotocol"
-
 	"github.com/akzj/zeroloop/internal/centeridentity"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centertask"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/executor/centerexecutor"
 	"github.com/akzj/zeroloop/internal/executor/remoteexec"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
+	"github.com/akzj/zeroloop/internal/telemetry"
 )
 
 func main() {
+	telemetry.Configure("executor")
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	os.Exit(run(ctx, os.Args[1:], os.Stderr))
@@ -214,6 +216,8 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 				return 1, "", err
 			}
 			control := jobControl{client: httpClient, origin: origin, offer: offer, key: outputKey}
+			started := time.Now()
+			slog.Info("job.started", "job_id", offer.JobID, "dispatch_id", offer.DispatchID)
 			result, err := trackJob(ctx, control, func(runCtx context.Context, out *jobOutput) executionResult {
 				if p.Version == centertask.VersionShellV1 {
 					if err := centerprotocol.ValidateShell(input); err != nil {
@@ -233,6 +237,7 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 			if err != nil {
 				return 1, "", err
 			}
+			slog.Info("job.executed", "job_id", offer.JobID, "dispatch_id", offer.DispatchID, "exit_code", result.code, "duration_ms", time.Since(started).Milliseconds())
 			if len(result.output) > centerprotocol.MaxJobOutput {
 				result.output = result.output[:centerprotocol.MaxJobOutput]
 			}

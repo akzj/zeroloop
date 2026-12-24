@@ -251,7 +251,14 @@ func (j *JSON) writeJob(job storeprotocol.Job) (storeprotocol.Job, error) {
 	next := j.state
 	next.Jobs = cloneMap(next.Jobs)
 	next.Jobs[job.Spec.ID] = job
-	if err := j.publish(next, jobChange(job, event.JobStateChanged)); err != nil {
+	changes := []event.Event{jobChange(job, event.JobStateChanged)}
+	if job.CancelRequested && !j.state.Jobs[job.Spec.ID].CancelRequested {
+		changes = append(changes, jobChange(job, event.JobCancelRequested))
+	}
+	if hasJobCompletion(job) {
+		changes = append(changes, inboxAvailable(job.Spec.Authorization.WorkspaceID, job.Spec.WorkerID))
+	}
+	if err := j.publish(next, changes...); err != nil {
 		return storeprotocol.Job{}, err
 	}
 	return job, nil

@@ -278,7 +278,13 @@ func (j *JSON) AppendMessage(ctx context.Context, owner centerpolicy.Subject, ms
 	}
 	a.Messages = append(a.Messages, msg)
 	ws.Agents[a.ID] = a
-	return msg, j.saveAgentChange(ws, event.ChatMessageCreated, msg.AgentID)
+	if err := j.saveAgentChange(ws, event.ChatMessageCreated, msg.AgentID); err != nil {
+		return msg, err
+	}
+	if msg.Kind == storeprotocol.ChatUser {
+		j.emit(inboxAvailable(ws.ID, ws.WorkerID))
+	}
+	return msg, nil
 }
 
 func (j *JSON) ListMessages(ctx context.Context, owner centerpolicy.Subject, workspaceID, agentID string, limit int) ([]storeprotocol.ChatMessage, error) {

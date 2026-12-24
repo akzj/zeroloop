@@ -113,10 +113,14 @@ func (a *Authenticator) Recheck(ctx context.Context, p Principal) error {
 	if err != nil {
 		return ErrUnavailable
 	}
-	if !b.Enabled || b.Node != p.node || b.PublicKeyHash != p.hash {
+	if !p.matches(b, time.Now()) {
 		return ErrDenied
 	}
 	return nil
+}
+
+func (p Principal) matches(b Binding, now time.Time) bool {
+	return p.issuer != nil && !now.Before(p.notBefore) && now.Before(p.notAfter) && b.Enabled && b.Node == p.node && b.PublicKeyHash == p.hash
 }
 
 func PublicKeyHash(leaf *x509.Certificate) [sha256.Size]byte {

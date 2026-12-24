@@ -1,0 +1,29 @@
+# 运行与排障
+
+## 从状态接口判断影响范围
+
+使用 Center 管理员的 OIDC 会话访问 `GET /v1/admin/status`。响应为禁止缓存的 JSON。未登录返回 401，普通用户返回 403，读取总线状态失败返回 503。接口本身依赖 Store，不适合作为进程存活探针。
+
+| 字段 | 范围与读法 |
+| --- | --- |
+| `center` | 当前副本的 `stream_online`、累计建流次数 `stream_connections` 和接收提示数 `events_received`。当前订阅数分为 `executor_connections`、`worker_relays`、`chat_streams`、`active_dispatches`。同一节点的新旧连接可能短暂重叠。 |
+| `store_rpc` | 当前 Center 的 Store 客户端按操作累计 `calls`、`errors`、`not_found`、`total_us`、`max_us`。空收件箱等未找到结果单独计数。查询本接口也会增加 `event-stats` 调用次数。 |
+| `event_bus` | Store 进程的发布次数 `published`、按订阅计的丢弃次数 `dropped`、当前订阅数 `subscribers`。多个 Center 看到同一组 Store 计数。 |
+
+计数随对应进程重启清零。排查时固定访问同一副本，对比两次采样。若建流次数持续上升，先查 Center 的 `store.stream` 日志。若丢弃增多，检查消费速度和 RPC 耗时。若多个节点同时掉线，检查 `node-bindings` 的错误数、耗时与 Store 版本。详见[补查周期和升级顺序](STORE-EVENTS.md)。
+
+## 追踪一条任务
+
+Center、Store、Worker 和 Executor 使用标准库 slog 向标准错误输出 JSON，按 `service` 和 `msg` 检索。保留各副本日志，避免只看到提交或执行的一端。
+
+1. 从 `chat.accepted` 取得 `message_id`。用工作区和 `inbox.acknowledged` 的批首 ID、水位核对投递。批次可以包含多条消息。
+2. 查看 Worker 的 `tool.executed` 和 Center 的 `job.submitted`，用 `source_event_id` 及 `job_id` 关联。模型调用 `model.response` 记录工作区、Agent、耗时和可用的 token 用量。
+3. 按 `job_id` 找到 `job.dispatched`，用同一个 `dispatch_id` 核对 `job.started`、`job.executed` 和 `job.result_saved`。取消请求确认可查 `job.cancel_confirmed`。最终状态以 Store 为准。
+
+关联日志仅记录标识和运行信息。不要添加对话正文、命令、执行输出、凭据或密钥。日志访问权限由部署方控制。
+
+## 持续集成
+
+[CI 工作流](../.github/workflows/ci.yml) 在 main 推送、拉取请求或手动运行时分别检查 Go、前端与集成环境。前端从锁文件安装并比对内嵌构建产物。集成任务运行[私网 mTLS 与独立 Compose 测试](../deploy/dev/README.md)。
+
+本地运行 `go test -count=1 -v ./internal/center ./internal/centeridentity -run 'TestEventHubScale|TestMonitorScale'`。身份复查测试模拟单个 Center 的 5,000 个不同节点，每轮 10 次批量调用。事件分发测试另行模拟多副本和浏览器订阅。两者都不包含真实公网、TLS 握手与 Store 持久化成本。

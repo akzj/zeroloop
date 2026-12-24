@@ -19,6 +19,7 @@ import (
 var ErrNoWorker = errors.New("no worker attached")
 
 type Hub struct {
+	Monitor  *centeridentity.Monitor
 	Identity *centeridentity.Authenticator
 	Relay    func(context.Context, string)
 	mu       sync.Mutex
@@ -92,8 +93,17 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if h.Relay != nil {
 		go h.Relay(ctx, id)
 	}
-	recheck := time.NewTicker(time.Second)
-	defer recheck.Stop()
+	var invalid <-chan struct{}
+	var recheck <-chan time.Time
+	if h.Monitor != nil {
+		revoked, stop := h.Monitor.Watch(principal)
+		defer stop()
+		invalid = revoked
+	} else {
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		recheck = tick.C
+	}
 	receipts := make(chan centerprotocol.WorkerReceipt)
 	go func() {
 		defer close(receipts)
@@ -130,7 +140,9 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-recheck.C:
+		case <-invalid:
+			return
+		case <-recheck:
 			if err := h.Identity.Recheck(ctx, principal); err != nil {
 				return
 			}

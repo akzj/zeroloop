@@ -43,5 +43,9 @@ func (j *JSON) HandoffWorkspace(ctx context.Context, q centerprotocol.WorkspaceH
 		return struct{}{}, storeprotocol.ErrConflict
 	}
 	ws.WorkerID = q.Worker
-	return struct{}{}, j.saveWorkspace(ws)
+	if err := j.saveWorkspace(ws); err != nil {
+		return struct{}{}, err
+	}
+	j.emit(inboxAvailable(ws.ID, ws.WorkerID))
+	return struct{}{}, nil
 }

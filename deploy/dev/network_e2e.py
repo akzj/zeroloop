@@ -318,6 +318,8 @@ def run(state, dex):
                 assert error.code == status, (error.code, status, path)
 
         for peer in ("dispatch", "worker", "key-service", "enrollment"):
+            reject(404, peer, "store", "/v1/node-bindings", [])
+            reject(404, peer, "store", "/v1/event-stats", {})
             reject(404, peer, "store", "/v1/events")
             reject(404, peer, "store", "/v1/list-ready-executors", {"center_id": "center"})
         reject(403, "center", "store", "/v1/list-ready-executors", {"center_id": "stream-center"})
@@ -490,7 +492,7 @@ def run(state, dex):
                 assert first.readline() == second.readline() == b"\n"
                 job_id, viewer_path, output = job(stream=live)
                 for events in (first, second):
-                    missing = {"chat.message.created", "chat.receipt.updated", "tool.call.updated",
+                    missing = {"inbox.available", "chat.message.created", "chat.receipt.updated", "tool.call.updated",
                                "job.available", "job.state.changed", "job.output.updated"}
                     deadline = time.monotonic() + 12
                     while missing and time.monotonic() < deadline:
@@ -498,7 +500,7 @@ def run(state, dex):
                         assert line, "Store stream closed"
                         if line.strip():
                             event = json.loads(line)
-                            assert set(event) <= {"type", "workspace_id", "agent_id", "executor_id", "job_id"}
+                            assert set(event) <= {"type", "workspace_id", "agent_id", "executor_id", "worker_id", "job_id"}
                             assert event["workspace_id"] == WORKSPACE and event.get("agent_id", AGENT) == AGENT
                             if event["type"].startswith("job."):
                                 assert event["job_id"] == job_id and event["executor_id"] == EXECUTOR
@@ -510,6 +512,25 @@ def run(state, dex):
             kind, _, page = next_event(resumed)
             assert kind == "chat-page" and page["messages"] and page["received_through"] > 0
         print("Cross-Center SSE delivered chat, receipt and tool progress and caught up after reconnect", flush=True)
+        status = json.loads(request(stack.center, "/v1/admin/status"))
+        assert status["center"]["stream_online"] and status["center"]["worker_relays"] == 1
+        assert status["store_rpc"]["node-bindings"]["calls"] > 0
+        assert status["event_bus"]["published"] > 0 and status["event_bus"]["subscribers"] >= 2
+        def job_log(process, message):
+            for line in (logs / f"{process}.log").read_text().splitlines():
+                if not line.startswith("{"):
+                    continue
+                record = json.loads(line)
+                if record.get("msg") == message and record.get("job_id") == job_id:
+                    assert record["service"] == ("executor" if process == "executor" else "center")
+                    assert not any(key in record for key in ("input", "output", "command", "token"))
+                    return record
+            raise AssertionError((process, message, job_id))
+
+        assert job_log("center", "job.submitted")["source_event_id"]
+        dispatch = job_log("stream-center", "job.dispatched")["dispatch_id"]
+        assert dispatch and job_log("executor", "job.executed")["dispatch_id"] == dispatch
+        assert job_log("stream-center", "job.result_saved")["dispatch_id"] == dispatch
         ticket = "network-test"
         release_key = dirs["executor"] / "release.key"
 
@@ -531,7 +552,17 @@ def run(state, dex):
 
         stop(executor)
         executor = start("executor-on-primary", executor_args, osenv)
-        job(scenario="cancel")
+        with peer_request("center", "store", "/v1/events") as events:
+            assert events.readline() == b"\n"
+            job(scenario="cancel")
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                line = events.readline()
+                assert line
+                if line.strip() and json.loads(line)["type"] == "job.cancel.requested":
+                    break
+            else:
+                raise AssertionError("missing cancellation event")
         job(scenario="disconnect")
         print("Pushed execution cancellation and result recovery after Center restart verified", flush=True)
 
@@ -650,7 +681,17 @@ def run(state, dex):
         persisted = json.loads((dirs["key-service"] / "state.json").read_text())
         assert not persisted.get("Jobs"), "edge jobs were registered outside the Store commit"
         print("Workspace checkpoint and output access moved to the replacement Worker", flush=True)
-        admin("/revoke", role="executor", node=EXECUTOR)
+        with peer_request("center", "store", "/v1/events") as events:
+            assert events.readline() == b"\n"
+            admin("/revoke", role="executor", node=EXECUTOR)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                line = events.readline()
+                assert line
+                if line.strip() and json.loads(line) == {"type": "node.state.changed", "executor_id": EXECUTOR}:
+                    break
+            else:
+                raise AssertionError("missing Executor revocation event")
 
         def executor_revoked():
             with peer_request("center", "store", "/v1/lookup", {"Key": EXECUTOR}) as response:

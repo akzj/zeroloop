@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -170,7 +171,13 @@ type guardedModel struct {
 }
 
 func (m *guardedModel) Generate(ctx context.Context, in engine.ModelInput) (engine.ModelOutput, error) {
+	start := time.Now()
 	out, err := m.Model.Generate(ctx, in)
+	attrs := []any{"workspace_id", in.Agent.WorkspaceID, "agent_id", in.Agent.AgentID, "duration_ms", time.Since(start).Milliseconds(), "success", err == nil}
+	if out.Usage != nil {
+		attrs = append(attrs, "input_tokens", out.Usage.InputTokens, "output_tokens", out.Usage.OutputTokens)
+	}
+	slog.Info("model.response", attrs...)
 	if err != nil {
 		return engine.ModelOutput{}, errors.New("model request failed")
 	}

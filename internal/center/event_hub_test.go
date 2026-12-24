@@ -61,3 +61,36 @@ func TestExecutorOverlapAndUnsubscribe(t *testing.T) {
 		t.Fatal("old session still registered or replacement lost")
 	}
 }
+
+func TestInboxAndCancelRouting(t *testing.T) {
+	h := newEventHub(nil)
+	a, stopA := h.subscribeID(h.workers, "a")
+	b, stopB := h.subscribeID(h.workers, "b")
+	c, stopC := h.subscribeCancel("job")
+	d, stopD := h.subscribeCancel("other")
+	h.notify(event.Event{Type: event.InboxAvailable, WorkerID: "b"})
+	if len(a) != 0 || len(b) != 1 {
+		t.Fatal("bound inbox routing")
+	}
+	<-b
+	h.notify(event.Event{Type: event.InboxAvailable})
+	if len(a) != 1 || len(b) != 1 {
+		t.Fatal("unassigned workspace not offered")
+	}
+	h.notify(event.Event{Type: event.JobCancelRequested, JobID: "job"})
+	if len(c) != 1 || len(d) != 0 {
+		t.Fatal("wrong job notified")
+	}
+	<-c
+	h.connected(false)
+	if len(c) != 1 || len(d) != 1 {
+		t.Fatal("missing cancel reconciliation")
+	}
+	stopA()
+	stopB()
+	stopC()
+	stopD()
+	if len(h.cancellations)+len(h.workers) != 0 {
+		t.Fatal("subscriptions leaked")
+	}
+}

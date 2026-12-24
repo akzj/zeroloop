@@ -21,8 +21,9 @@ import (
 )
 
 type Client struct {
-	http *http.Client
-	base string
+	metrics rpcMetrics
+	http    *http.Client
+	base    string
 }
 
 var _ storeprotocol.Dispatch = (*Client)(nil)
@@ -42,8 +43,9 @@ func NewClient(socket string) *Client {
 
 func (c *Client) CloseIdleConnections() { c.http.CloseIdleConnections() }
 
-func call[R, Q any](ctx context.Context, c *Client, op string, q Q) (R, error) {
-	var out R
+func call[R, Q any](ctx context.Context, c *Client, op string, q Q) (out R, err error) {
+	start := time.Now()
+	defer func() { c.metrics.observe(op, time.Since(start), err) }()
 	if err := ctx.Err(); err != nil {
 		return out, err
 	}
@@ -212,6 +214,10 @@ func Connect(socket, network string) (*Client, error) {
 		return nil, err
 	}
 	return &Client{base: base, http: client}, nil
+}
+
+func (c *Client) Bindings(ctx context.Context, nodes []centeridentity.Node) ([]centeridentity.Binding, error) {
+	return call[[]centeridentity.Binding](ctx, c, "node-bindings", nodes)
 }
 
 func (c *Client) Binding(ctx context.Context, node centeridentity.Node) (centeridentity.Binding, error) {

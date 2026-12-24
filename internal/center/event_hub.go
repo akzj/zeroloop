@@ -2,9 +2,11 @@ package center
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/event"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
@@ -12,16 +14,28 @@ import (
 
 // The hub only queues wakeups. Readers authorize and reconcile their own state.
 type eventHub struct {
-	source    centerprotocol.AgentEventSource
-	mu        sync.Mutex
-	online    bool
-	agents    map[string]map[string]wakeGroup
-	executors map[string]wakeGroup
-	reconcile chan struct{}
+	source        centerprotocol.AgentEventSource
+	monitor       *centeridentity.Monitor
+	workers       map[string]wakeGroup
+	cancellations map[string]wakeGroup
+	mu            sync.Mutex
+	online        bool
+	received      uint64
+	connections   uint64
+	agents        map[string]map[string]wakeGroup
+	executors     map[string]wakeGroup
+	reconcile     chan struct{}
 }
 
 func newEventHub(source centerprotocol.AgentEventSource) *eventHub {
-	return &eventHub{source: source, agents: make(map[string]map[string]wakeGroup), executors: make(map[string]wakeGroup), reconcile: make(chan struct{}, 1)}
+	return &eventHub{
+		source:        source,
+		agents:        make(map[string]map[string]wakeGroup),
+		executors:     make(map[string]wakeGroup),
+		workers:       make(map[string]wakeGroup),
+		cancellations: make(map[string]wakeGroup),
+		reconcile:     make(chan struct{}, 1),
+	}
 }
 
 type wakeGroup map[chan struct{}]struct{}
@@ -75,20 +89,46 @@ func removeWake(groups map[string]wakeGroup, id string, ch chan struct{}) {
 }
 
 func (h *eventHub) subscribeExecutor(id string) (<-chan struct{}, func()) {
+	return h.subscribeID(h.executors, id)
+}
+func (h *eventHub) subscribeCancel(id string) (<-chan struct{}, func()) {
+	return h.subscribeID(h.cancellations, id)
+}
+func (h *eventHub) subscribeID(groups map[string]wakeGroup, id string) (<-chan struct{}, func()) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	ch := addWake(h.executors, id)
+	ch := addWake(groups, id)
 	return ch, func() {
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		removeWake(h.executors, id, ch)
+		removeWake(groups, id, ch)
 	}
 }
 
 func (h *eventHub) notify(e event.Event) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.received++
 	switch e.Type {
+	case event.InboxAvailable:
+		if e.WorkerID != "" {
+			h.workers[e.WorkerID].wake()
+		} else {
+			for _, group := range h.workers {
+				group.wake()
+			}
+		}
+	case event.JobCancelRequested:
+		h.cancellations[e.JobID].wake()
+	case event.NodeStateChanged:
+		if h.monitor != nil {
+			if e.ExecutorID != "" {
+				h.monitor.Changed(centeridentity.Node{Role: centeridentity.Executor, ID: e.ExecutorID})
+			}
+			if e.WorkerID != "" {
+				h.monitor.Changed(centeridentity.Node{Role: centeridentity.Worker, ID: e.WorkerID})
+			}
+		}
 	case event.JobAvailable:
 		h.executors[e.ExecutorID].wake()
 	case event.ChatReceiptUpdated:
@@ -101,10 +141,20 @@ func (h *eventHub) notify(e event.Event) {
 }
 
 func (h *eventHub) connected(online bool) {
+	slog.Info("store.stream", "online", online)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.online = online
+	if online {
+		h.connections++
+	}
 	signal(h.reconcile)
+	for _, g := range h.workers {
+		g.wake()
+	}
+	for _, g := range h.cancellations {
+		g.wake()
+	}
 	for _, ws := range h.agents {
 		for _, g := range ws {
 			g.wake()

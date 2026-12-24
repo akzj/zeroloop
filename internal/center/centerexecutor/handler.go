@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -20,6 +21,8 @@ import (
 )
 
 type Handler struct {
+	Monitor           *centeridentity.Monitor
+	SubscribeCancel   func(string) (<-chan struct{}, func())
 	Identity          *centeridentity.Authenticator
 	Scheduler         centerschedule.Scheduler
 	ReconcileInterval time.Duration
@@ -102,7 +105,11 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			var cancellation centerprotocol.ExecutorFrame
 			err := c.SendNextUntilDrain(ctx, wake, drain, func(frame centerprotocol.ExecutorFrame) error {
 				cancellation = centerprotocol.ExecutorFrame{Type: "cancel", JobID: frame.JobID, DispatchID: frame.DispatchID}
-				return write(frame)
+				if err := write(frame); err != nil {
+					return err
+				}
+				slog.Info("job.dispatched", "center_id", h.Scheduler.CenterID, "executor_id", principal.Node().ID, "job_id", frame.JobID, "dispatch_id", frame.DispatchID)
+				return nil
 			})
 			if errors.Is(err, centerschedule.ErrDraining) {
 				if err := write(centerprotocol.ExecutorFrame{Type: "drain_ack"}); err != nil {
@@ -114,7 +121,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				done <- err
 				return
 			}
-			if err := waitForResult(ctx, c, resultWritten, cancellation, write); err != nil {
+			if err := waitForResult(ctx, c, resultWritten, cancellation, write, h.SubscribeCancel); err != nil {
 				done <- err
 				return
 			}
@@ -157,6 +164,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				done <- err
 				return
 			}
+			slog.Info("job.result_saved", "job_id", frame.JobID, "dispatch_id", frame.DispatchID, "state", stored.State)
 			if err := write(centerprotocol.ExecutorFrame{Type: "result_ack", JobID: frame.JobID, DispatchID: frame.DispatchID, State: stored.State}); err != nil {
 				done <- err
 				return
@@ -169,15 +177,26 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		done <- ctx.Err()
 	}()
-	checkTick := time.NewTicker(h.ReconcileInterval)
-	defer checkTick.Stop()
+	var invalid <-chan struct{}
+	var checkTick <-chan time.Time
+	if h.Monitor != nil {
+		revoked, stop := h.Monitor.Watch(principal)
+		defer stop()
+		invalid = revoked
+	} else {
+		tick := time.NewTicker(h.ReconcileInterval)
+		defer tick.Stop()
+		checkTick = tick.C
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-done:
 			return
-		case <-checkTick.C:
+		case <-invalid:
+			return
+		case <-checkTick:
 			if check() != nil {
 				return
 			}
@@ -187,27 +206,40 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // Only the active pushed job needs cancellation checks. The result reader
 // can still acknowledge completion while the writer is waiting here.
-func waitForResult(ctx context.Context, c *centerschedule.Connection, result <-chan struct{}, cancel centerprotocol.ExecutorFrame, write func(centerprotocol.ExecutorFrame) error) error {
-	tick := time.NewTicker(350 * time.Millisecond)
+func waitForResult(ctx context.Context, c *centerschedule.Connection, result <-chan struct{}, cancel centerprotocol.ExecutorFrame, write func(centerprotocol.ExecutorFrame) error, subscribe func(string) (<-chan struct{}, func())) error {
+	var wake <-chan struct{}
+	if subscribe != nil {
+		var unsubscribe func()
+		wake, unsubscribe = subscribe(cancel.JobID)
+		defer unsubscribe()
+	}
+	// Register first, then check once to cover cancellation during dispatch.
+	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
-	next := tick.C
 	for {
+		stop, err := c.CancelRequested(ctx, cancel.JobID, cancel.DispatchID)
+		if err != nil {
+			return err
+		}
+		if stop {
+			slog.Info("job.cancel_confirmed", "job_id", cancel.JobID, "dispatch_id", cancel.DispatchID)
+			if err := write(cancel); err != nil {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-result:
+				return nil
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-result:
 			return nil
-		case <-next:
-			stop, err := c.CancelRequested(ctx, cancel.JobID, cancel.DispatchID)
-			if err != nil {
-				return err
-			}
-			if stop {
-				if err := write(cancel); err != nil {
-					return err
-				}
-				next = nil
-			}
+		case <-wake:
+		case <-tick.C:
 		}
 	}
 }

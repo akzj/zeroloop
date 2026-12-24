@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
@@ -46,6 +47,9 @@ func Handler(s Store) http.Handler {
 	bind(m, "audit", func(ctx context.Context, q storeprotocol.AuditPageRequest) ([]storeprotocol.AuditEvent, error) {
 		return s.AuditAfter(ctx, q.Cursor, q.Limit)
 	})
+	if batch, ok := s.(centeridentity.BatchRegistry); ok {
+		bindLarge(m, "node-bindings", batch.Bindings)
+	}
 	if auth, ok := s.(storeprotocol.NodeAuthority); ok {
 		bind(m, "node-binding", auth.AuthoritativeBinding)
 	}

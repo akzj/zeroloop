@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -36,7 +36,9 @@ func sendAgentMessage(ctx context.Context, st *storeclient.Client, scope storepr
 	return map[string]string{"id": recipient, "message_id": saved.ID, "status": status}, nil
 }
 
-func relayChat(ctx context.Context, st *storeclient.Client, hub *centerworker.Hub, worker string) {
+func relayChat(ctx context.Context, st *storeclient.Client, hub *centerworker.Hub, worker string, events *eventHub) {
+	wake, stop := events.subscribeID(events.workers, worker)
+	defer stop()
 	request := storeprotocol.InboxRequest{WorkerID: worker}
 	for ctx.Err() == nil {
 		batch, err := st.NextInbox(ctx, request)
@@ -52,19 +54,28 @@ func relayChat(ctx context.Context, st *storeclient.Client, hub *centerworker.Hu
 					WorkerID: worker, WorkspaceID: workspace, Through: through,
 				})
 				cancel()
+				if err == nil {
+					slog.Info("inbox.acknowledged", "worker_id", worker, "workspace_id", workspace, "first_event_id", batch[0].Event.ID, "through", through)
+				}
 			}
 		}
 		if err == nil {
 			continue
 		}
 		if !errors.Is(err, storeprotocol.ErrNotFound) && !errors.Is(err, centerworker.ErrNoWorker) && ctx.Err() == nil {
-			log.Print("chat delivery will be retried: ", err)
+			slog.Warn("inbox.retry", "worker_id", worker)
 		}
-		timer := time.NewTimer(300 * time.Millisecond)
+		delay := time.Second
+		if errors.Is(err, storeprotocol.ErrNotFound) {
+			delay = min(events.interval(), 5*time.Second)
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
+		case <-wake:
+			timer.Stop()
 		case <-timer.C:
 		}
 	}

@@ -8,8 +8,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/akzj/zeroloop/history"
-	"github.com/akzj/zeroloop/modelcontext"
+	"github.com/akzj/zeroloop/pkg/engine/history"
+	"github.com/akzj/zeroloop/pkg/engine/modelcontext"
 )
 
 const maxOutputTokens = 12000

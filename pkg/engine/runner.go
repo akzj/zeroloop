@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/akzj/zeroloop/history"
-	"github.com/akzj/zeroloop/modelcontext"
+	"github.com/akzj/zeroloop/pkg/engine/history"
+	"github.com/akzj/zeroloop/pkg/engine/modelcontext"
 	"github.com/akzj/zeroloop/protocol"
 )
 

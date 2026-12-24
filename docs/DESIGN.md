@@ -38,8 +38,8 @@ flowchart TD
 | Agent 运行器 | 按协议合并消息、执行 checkpoint、请求一次模型、校验输出、提交输出并交给 handler。 |
 | `protocol/` | 定义 agent 身份、事件、消息与通用错误。 |
 | `pkg/engine/checkpoint/` | 定义 Agent 运行时存储契约，涵盖 checkpoint、入站事件、历史、就绪状态和交付记录。 |
-| `history/` | 定义稳定的历史序号和独立的范围读取接口。 |
-| `modelcontext/` | 定义模型接口和固定到已提交历史尾部的只读视图。适配器按需读取，不依赖存储实现。 |
+| `pkg/engine/history/` | 定义稳定的历史序号和独立的范围读取接口。 |
+| `pkg/engine/modelcontext/` | 定义模型接口和固定到已提交历史尾部的只读视图。适配器按需读取，不依赖存储实现。 |
 | `internal/workeragent/jsonstore/` | Worker 的本地持久化适配器。每个 Agent 独立保存 checkpoint、邮箱和历史。就绪目录只索引有工作或需要恢复的 Agent。 |
 | `internal/workeragent/compact/` | Worker 调用模型生成 `blocks_to_remove` 和可选工作记忆，校验后更新模型的历史视图。 |
 | 模型适配器 | 将通用消息和控制信号映射到模型协议。模型选择、会话续接、prompt、工具 schema 和流式响应都在此层。 |

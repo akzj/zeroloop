@@ -5,8 +5,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/akzj/zeroloop/history"
 	"github.com/akzj/zeroloop/internal/workeragent/compact"
+	"github.com/akzj/zeroloop/pkg/engine/history"
 	"github.com/akzj/zeroloop/protocol"
 )
 

@@ -4,9 +4,9 @@ import (
 	"os"
 	"testing"
 
-	"github.com/akzj/zeroloop/history"
 	"github.com/akzj/zeroloop/internal/jsonfile"
 	"github.com/akzj/zeroloop/pkg/engine/checkpoint"
+	"github.com/akzj/zeroloop/pkg/engine/history"
 	"github.com/akzj/zeroloop/protocol"
 )
 

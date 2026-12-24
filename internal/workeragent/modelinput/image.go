@@ -1,4 +1,4 @@
-package modelcontext
+package modelinput
 
 import "encoding/json"
 

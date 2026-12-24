@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/akzj/zeroloop/history"
+	"github.com/akzj/zeroloop/pkg/engine/history"
 )
 
 // Snapshot is the JSON shape written for before/after debug dumps.

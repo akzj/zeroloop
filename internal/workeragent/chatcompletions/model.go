@@ -6,7 +6,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/akzj/zeroloop/modelcontext"
+	"github.com/akzj/zeroloop/internal/workeragent/modelinput"
+	"github.com/akzj/zeroloop/pkg/engine/modelcontext"
 	"github.com/akzj/zeroloop/protocol"
 	"github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/shared"
@@ -223,7 +224,7 @@ func (m *Model) replay(ctx context.Context, hist modelcontext.History, summary s
 			if waitCallID != "" {
 				waitEvents++
 			}
-			if url, text := modelcontext.ImageInput(message.Payload); message.Kind == protocol.UserMessage && url != "" {
+			if url, text := modelinput.ImageInput(message.Payload); message.Kind == protocol.UserMessage && url != "" {
 				messages = append(messages, openai.UserMessage([]openai.ChatCompletionContentPartUnionParam{
 					{OfText: &openai.ChatCompletionContentPartTextParam{Text: stringPayload(text)}},
 					{OfImageURL: &openai.ChatCompletionContentPartImageParam{ImageURL: openai.ChatCompletionContentPartImageImageURLParam{URL: url}}},

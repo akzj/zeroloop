@@ -7,8 +7,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/akzj/zeroloop/history"
-	"github.com/akzj/zeroloop/modelcontext"
+	"github.com/akzj/zeroloop/internal/workeragent/modelinput"
+	"github.com/akzj/zeroloop/pkg/engine/history"
+	"github.com/akzj/zeroloop/pkg/engine/modelcontext"
 	"github.com/akzj/zeroloop/protocol"
 	"github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/responses"
@@ -276,7 +277,7 @@ func (m *Model) inputs(messages []protocol.Message, state *continuation) (respon
 	for _, message := range messages {
 		switch message.Kind {
 		case protocol.UserMessage, protocol.ExternalEvent:
-			if url, text := modelcontext.ImageInput(message.Payload); message.Kind == protocol.UserMessage && url != "" {
+			if url, text := modelinput.ImageInput(message.Payload); message.Kind == protocol.UserMessage && url != "" {
 				items = append(items, responses.ResponseInputItemParamOfMessage(responses.ResponseInputMessageContentListParam{
 					responses.ResponseInputContentParamOfInputText(string(text)),
 					{OfInputImage: &responses.ResponseInputImageParam{ImageURL: openai.String(url), Detail: "auto"}},

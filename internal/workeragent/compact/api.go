@@ -4,7 +4,7 @@ package compact
 import (
 	"context"
 
-	"github.com/akzj/zeroloop/history"
+	"github.com/akzj/zeroloop/pkg/engine/history"
 )
 
 // Completer is a no-tools text completion used for compaction.

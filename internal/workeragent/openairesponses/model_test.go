@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/akzj/zeroloop/history"
 	"github.com/akzj/zeroloop/internal/workeragent/openairesponses"
-	"github.com/akzj/zeroloop/modelcontext"
+	"github.com/akzj/zeroloop/pkg/engine/history"
+	"github.com/akzj/zeroloop/pkg/engine/modelcontext"
 	"github.com/akzj/zeroloop/protocol"
 	"github.com/openai/openai-go/v4/option"
 	"github.com/openai/openai-go/v4/responses"

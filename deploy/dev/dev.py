@@ -29,6 +29,7 @@ WORKSPACE = "dev-workspace"
 AGENT = "dev-agent"
 WORKER = "dev-worker"
 EXECUTOR = "dev-executor"
+WORKSPACE_STATE_KEY = "zeroloop-workspace-state"
 
 
 def read(path):
@@ -88,7 +89,7 @@ class Stack:
             env=self.compose_env, check=True, **kwargs,
         )
 
-    def prepare(self, model_path):
+    def prepare(self, model_path, worker_dev=False, migrate_worker_state=False):
         self.state.mkdir(parents=True, exist_ok=True, mode=0o700)
         if self.state.stat().st_mode & 0o077:
             raise RuntimeError(f"Development state must be private: chmod 700 {self.state}")
@@ -127,12 +128,17 @@ class Stack:
         lines += [f"{name} = {json.dumps(provider[name])}" for name in ("base_url", "wire_api", "env_key") if name in provider]
         write(self.config / "model.toml", "\n".join(lines) + "\n")
         write_json(self.config / "secrets.json", credentials)
+        key_service = read(self.config / "key-service.json")
+        key_service["WorkspaceStateKey"] = WORKSPACE_STATE_KEY
+        write_json(self.config / "key-service.json", key_service)
         write_json(deployment_path, {
             "version": 2,
             "project": self.project,
             "browser_ports": [self.base, self.base + 4, self.base + 5],
             "viewer_listen": f"127.0.0.1:{self.base + 5}",
             "model_key_env": key_env,
+            "worker_dev": worker_dev,
+            "migrate_worker_state": migrate_worker_state,
             "fixture_model": provider["base_url"] == "https://127.0.0.1:28900/v1",
         })
         for name in ("center.json", "center.pem", "center-key.pem", "web-ca.pem", "enroll-ca.pem"):
@@ -308,17 +314,18 @@ class Stack:
                 raise RuntimeError("Vault is sealed")
 
         token_file = self.config / "vault-service-token"
-        if token_file.exists():
-            return
         root_token = recovery["root_token"]
         if "transit/" not in self.vault("sys/mounts", token=root_token):
             self.vault("sys/mounts/transit", "POST", {"type": "transit"}, root_token)
-        key = "zeroloop-final-output"
-        self.vault(f"transit/keys/{key}", "POST",
-                   {"type": "aes256-gcm96", "derived": True, "exportable": False}, root_token)
+        keys = ("zeroloop-final-output", WORKSPACE_STATE_KEY)
+        for key in keys:
+            self.vault(f"transit/keys/{key}", "POST",
+                       {"type": "aes256-gcm96", "derived": True, "exportable": False}, root_token)
         policy = "\n".join(f'path "transit/{op}/{key}" {{ capabilities = ["update"] }}'
-                           for op in ("encrypt", "decrypt"))
+                           for key in keys for op in ("encrypt", "decrypt"))
         self.vault("sys/policies/acl/zeroloop-dev-transit", "PUT", {"policy": policy}, root_token)
+        if token_file.exists():
+            return
         token = self.vault("auth/token/create", "POST", {
             "policies": ["zeroloop-dev-transit"], "no_default_policy": True, "ttl": "720h",
         }, root_token)
@@ -447,8 +454,8 @@ class Stack:
                         time.sleep(1)
         print("Center and Viewer OIDC verified. Development workspace and node credentials are ready.")
 
-    def up(self, model_path):
-        self.prepare(model_path)
+    def up(self, model_path, worker_dev=False, migrate_worker_state=False):
+        self.prepare(model_path, worker_dev, migrate_worker_state)
         self.build()
         self.compose("up", "-d", "--build", "--force-recreate")
         self.unseal()
@@ -469,13 +476,16 @@ def main():
     parser.add_argument("--project", default="zeroloop-dev")
     parser.add_argument("--port-base", type=int, default=19443)
     parser.add_argument("--model-config", type=Path, default=Path.home() / ".codex/config.toml")
+    worker_mode = parser.add_mutually_exclusive_group()
+    worker_mode.add_argument("--worker-dev", action="store_true", help="run Worker -dev with plaintext state")
+    worker_mode.add_argument("--migrate-worker-state", action="store_true", help="convert existing Worker state to ciphertext")
     args = parser.parse_args()
     if not 19000 <= args.port_base <= 26990 or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", args.project):
         parser.error("Use a port base from 19000 to 26990 and a valid Compose project name")
     stack = Stack(args.state_dir.expanduser().resolve(), args.project, args.port_base)
     try:
         if args.command == "up":
-            stack.up(args.model_config.expanduser())
+            stack.up(args.model_config.expanduser(), args.worker_dev, args.migrate_worker_state)
         else:
             deployment = read(stack.config / "deployment.json")
             if deployment["project"] != args.project or deployment["browser_ports"][0] != args.port_base:

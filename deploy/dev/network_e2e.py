@@ -325,7 +325,7 @@ def run(state, dex):
             return [binary("worker"), *node_args(name), "-config", model_cfg, "-sign-key", dirs[name] / "sign-key.pem",
                     "-key-service-network-config", dial(name, "key-service"), "-store-network-config", dial(name, "store"),
                     "-binding-root", binding_pub,
-                    "-state-dir", dirs[name] / "state"]
+                    "-state-dir", dirs[name] / "state", "-dev"]
 
         worker = start("worker", worker_args("worker"), osenv)
 

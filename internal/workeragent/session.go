@@ -11,7 +11,6 @@ import (
 	"sync"
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
-	"github.com/akzj/zeroloop/internal/jsonfile"
 	"github.com/akzj/zeroloop/internal/workeragent/jsonstore"
 	"github.com/akzj/zeroloop/pkg/engine"
 	"github.com/akzj/zeroloop/protocol"
@@ -22,7 +21,6 @@ var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$`)
 type Session struct {
 	closeModel       func()
 	tempDir          string
-	inboxDir         string
 	inboxMu          sync.Mutex
 	st               *jsonstore.Store
 	eng              engine.Engine
@@ -35,24 +33,12 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 	if err != nil {
 		return nil, err
 	}
-	st, tempDir, err := openSessionStore(c.StateDir)
+	st, tempDir, err := openSessionStore(ctx, c)
 	if err != nil {
 		closeModel()
 		return nil, err
 	}
-	stateDir := c.StateDir
-	if stateDir == "" {
-		stateDir = tempDir
-	}
-	inboxDir := filepath.Join(stateDir, "runtime", "inbox")
-	if err := jsonfile.MakeDir(inboxDir); err != nil {
-		closeModel()
-		if tempDir != "" {
-			_ = os.RemoveAll(tempDir)
-		}
-		return nil, err
-	}
-	s := &Session{closeModel: closeModel, tempDir: tempDir, inboxDir: inboxDir, st: st, contextWindow: c.ContextWindow, autoCompactLimit: c.AutoCompactLimit}
+	s := &Session{closeModel: closeModel, tempDir: tempDir, st: st, contextWindow: c.ContextWindow, autoCompactLimit: c.AutoCompactLimit}
 	guard := &guardedModel{Model: model, allowed: make(map[string]bool)}
 	if c.Jobs != nil {
 		guard.allowed[centerprotocol.ToolRunRegisteredTask] = true
@@ -106,7 +92,7 @@ func (s *Session) Post(ctx context.Context, msg centerprotocol.InboxDelivery) er
 	ref := engine.AgentRef{WorkspaceID: engine.WorkspaceID(msg.WorkspaceID), AgentID: engine.AgentID(msg.AgentID)}
 	s.inboxMu.Lock()
 	defer s.inboxMu.Unlock()
-	cursor, err := s.readInboxCursor(msg.WorkspaceID)
+	cursor, err := s.readInboxCursor(ctx, msg.WorkspaceID)
 	if err != nil {
 		return err
 	}
@@ -114,7 +100,10 @@ func (s *Session) Post(ctx context.Context, msg centerprotocol.InboxDelivery) er
 		if msg.AgentSeq > cursor.Agents[msg.AgentID] {
 			return engine.ErrConflict
 		}
-		return s.st.ConfirmEvent(ctx, ref, msg.Event)
+		if err := s.st.ConfirmEvent(ctx, ref, msg.Event); err != nil {
+			return err
+		}
+		return s.st.SyncInbox()
 	}
 	if msg.WorkspaceSeq != cursor.Through+1 || msg.AgentSeq != cursor.Agents[msg.AgentID]+1 {
 		return engine.ErrConflict
@@ -124,7 +113,7 @@ func (s *Session) Post(ctx context.Context, msg centerprotocol.InboxDelivery) er
 	}
 	cursor.Through = msg.WorkspaceSeq
 	cursor.Agents[msg.AgentID] = msg.AgentSeq
-	return jsonfile.Write(s.inboxCursorPath(msg.WorkspaceID), cursor)
+	return s.st.WriteInbox(ctx, msg.WorkspaceID, cursor)
 }
 
 type inboxCursor struct {
@@ -132,13 +121,9 @@ type inboxCursor struct {
 	Agents  map[string]uint64 `json:"agents"`
 }
 
-func (s *Session) inboxCursorPath(workspace string) string {
-	return filepath.Join(s.inboxDir, workspace+".json")
-}
-
-func (s *Session) readInboxCursor(workspace string) (inboxCursor, error) {
+func (s *Session) readInboxCursor(ctx context.Context, workspace string) (inboxCursor, error) {
 	cursor := inboxCursor{Agents: make(map[string]uint64)}
-	err := jsonfile.Read(s.inboxCursorPath(workspace), &cursor)
+	err := s.st.ReadInbox(ctx, workspace, &cursor)
 	if errors.Is(err, os.ErrNotExist) {
 		return cursor, nil
 	}
@@ -194,7 +179,8 @@ func (s *Session) ContextUsage(ctx context.Context, workspace protocol.Workspace
 	return items
 }
 
-func openSessionStore(stateDir string) (*jsonstore.Store, string, error) {
+func openSessionStore(ctx context.Context, c Config) (*jsonstore.Store, string, error) {
+	stateDir := c.StateDir
 	var tempDir string
 	var err error
 	if stateDir == "" {
@@ -204,7 +190,13 @@ func openSessionStore(stateDir string) (*jsonstore.Store, string, error) {
 		}
 		stateDir = tempDir
 	}
-	st, err := jsonstore.Open(filepath.Join(stateDir, "runtime"))
+	root := filepath.Join(stateDir, "runtime")
+	var st *jsonstore.Store
+	if c.WorkspaceKeys == nil {
+		st, err = jsonstore.Open(root)
+	} else {
+		st, err = jsonstore.OpenEncrypted(ctx, root, c.WorkspaceKeys, c.MigrateWorkspaceState)
+	}
 	if err != nil && tempDir != "" {
 		_ = os.RemoveAll(tempDir)
 	}

@@ -48,7 +48,7 @@
   -state-dir ./worker-state
 ```
 
-`-sign-key`（Ed25519 私钥 PEM）启用 `run_registered_task`，并须同时提供 `-key-service-socket`、`-binding-root` 和该 Worker 的服务凭据。Worker 用发布的 HPKE 公钥在本地密封输入，`content_ref` 为不透明密文引用。`-state-dir` 为必填，Worker 在其中为每个 Agent 写独立 JSON，`-max-active` 默认 32。开发用空目录启动。Worker 从节点证书读取 `worker_id` 并写入任务签名。
+`-sign-key`（Ed25519 私钥 PEM）启用 `run_registered_task`，并须同时提供 Key Service 连接配置、`-binding-root` 和该 Worker 的服务凭据。Worker 用发布的 HPKE 公钥在本地密封输入，`content_ref` 为不透明密文引用。Worker 从节点证书读取 `worker_id` 并写入任务签名。`-state-dir` 为必填，`-max-active` 默认 32。
 
 5. Executor 使用 `-worker-trust ./workers.json` 配置允许提交任务的 Worker。每个条目对应一个注册的 Worker，公钥路径相对配置文件解析。为每个 Worker 配置其验签公钥即可共享同一 Executor。Executor 启动时提供 `-binding-root`、`-hpke-key` 和 `-outbox`。注册和运行流程见 [边缘加密设计](EXECUTOR-EDGE-SECURITY.md)。
 
@@ -89,6 +89,13 @@ Executor 侧可用 `-replay-file` 持久化重放守卫，并从 Center `GET /v1
 
 - Agent 列表的圆环使用最近一次模型响应报告的 token 总数和 Worker 的上下文窗口。Codex TOML 使用 `model_context_window`。悬浮详情显示输入、输出以及模型上报的缓存和推理 token。
 
+## Worker 本地状态
+
+- Worker 默认按 Workspace 加密 `-state-dir/runtime` 下的 Agent 记录、`ready` 索引和 inbox 游标。Unix socket 用 `-key-service-socket` 和对应的 Worker 服务凭据，也可以用 `-key-service-network-config` 配置 mTLS。Key Service 用 Store 校验节点状态和 Workspace 的当前 Worker 分配。
+- Key Service 的 `WorkspaceStateKey` 指向一个供所有 Workspace 使用的独立 Vault Transit 密钥，建议建为 `aes256-gcm96`、`derived=true`、`exportable=false`，给 Key Service 此密钥的 `encrypt` 和 `decrypt` 权限。每个 Workspace 首次写本地状态时创建一把数据密钥，磁盘保存对应的 `workspace-key.json`（EDK）。Worker 首次读现有状态时解封，随后用进程内缓存逐文件加解密。
+- 调试明文使用 `-dev` 和独立状态目录。加密模式遇到旧的明文状态时要求显式迁移。停止旧 Worker，备份目录，再用新 Worker 加 `-migrate-workspace-state` 启动。迁移逐文件原子替换，中断后使用相同参数重跑。完成后可移除此参数。历史明文备份依旧包含可读内容。
+- 备份整个目录时一并保存 `runtime/state-format.json`。单个 Workspace 交接时，将它的加密记录、EDK、游标和待执行索引复制到已初始化的加密状态目录，并保留文件相对路径。交接前停掉旧 Worker，让它释放内存中已解封的密钥。新 Worker 完成分配后可用现有 EDK 解封。
+
 ## 开发环境共享 OIDC
 
 在宿主机运行 Dex v2.46.1，使用 HTTPS issuer 和 `memory` 存储。启用 `DEX_SESSIONS_ENABLED=true`，并在 Dex 的 `sessions` 中将 `ssoSharedWithDefault` 设为 `none`。为 Center 和 Viewer 分别注册 OIDC Client，每个 Client 配置独立的随机密钥、对应的 `<origin>/auth/callback`，并通过 `ssoSharedWith` 明确允许另一个 Client 复用登录。
@@ -110,7 +117,7 @@ go build -o zeroloop-viewer ./cmd/zeroloop-viewer
 
 Worker 和 Executor 在本地用独立的对象密钥加密任务数据，并通过 HPKE 封装 DEK。Key Service 授权读取新信封和存量 Vault Transit 信封。当前持有 Workspace 的 Worker 可以解密该 Workspace 的快照和最终输出，工作区所有者也可以经 Viewer 查看输入和最终输出。Executor 的例外审批适用于最终输出。
 
-在 Vault 启用 Transit，创建 `derived=true`、`exportable=false` 的 AEAD key。给 Key Service 发放只允许调用对应 `transit/encrypt/<key>` 和 `transit/decrypt/<key>` 的 Vault token，通过 `ZEROLOOP_VAULT_TOKEN` 注入。开发 Vault 可用宿主机文件后端和回环监听。独立 Vault 部署使用 HTTPS，定期轮换服务 token，并保管 Vault 的解封凭据。
+在 Vault 启用 Transit，为任务信封和 Worker Workspace 状态各创建一个 `derived=true`、`exportable=false` 的 AEAD key。给 Key Service 发放只允许调用对应 `transit/encrypt/<key>` 和 `transit/decrypt/<key>` 的 Vault token，通过 `ZEROLOOP_VAULT_TOKEN` 注入。开发 Vault 可用宿主机文件后端和回环监听。独立 Vault 部署使用 HTTPS，定期轮换服务 token，并保管 Vault 的解封凭据。
 
 Key Service 使用独立目录中的 JSON 文件保存审批和发放结果。边缘任务和 Workspace 归属以 Store 提供的记录为准。Worker、Viewer 和独立签发服务各自配置最小权限的服务 token。签发服务的凭据仅用于转发已经独立验证的审批申请和领取。
 
@@ -121,6 +128,7 @@ Key Service 使用独立目录中的 JSON 文件保存审批和发放结果。�
   "StoreSocket": "/private/center-store/store.sock",
   "VaultAddress": "http://127.0.0.1:18200",
   "VaultKey": "zeroloop-final-output",
+  "WorkspaceStateKey": "zeroloop-workspace-state",
   "EdgeKeyDir": "/private/key-service/hpke",
   "Callers": [
     { "Role": "worker", "Node": "dev-worker", "TokenEnv": "KEY_SERVICE_WORKER" },

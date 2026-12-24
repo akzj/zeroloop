@@ -24,6 +24,8 @@ python3 deploy/dev/dev.py up
 
 也可以在 `up` 后加 `--model-config /path/to/model.toml`。模型 API 必须能从 Docker 容器访问。需要更新嵌入的前端时，先在 `web/` 下执行 `npm ci` 和 `npm run build:center`，然后再运行 `up`。
 
+Compose 默认使用 Vault Transit 加密 Worker 本地状态。需要检查明文 JSON 时，用独立的项目、状态目录和端口运行 `up --worker-dev`。已有明文状态的项目可在停止旧 Worker 并备份后运行 `up --migrate-worker-state`。完整配置见 [Worker 本地状态](../../docs/WORKER-INFERENCE.md#worker-本地状态)。
+
 开发账号和 CA 保存在 `~/.local/state/zeroloop-compose/config/` 下的 `login.json` 和 `web-ca.pem`。首次浏览器访问时将 CA 加入本机信任库。先登录 [Center](https://127.0.0.1:19443/app/workspaces)，再打开 [Viewer](https://localhost:19448/)。在 `dev-workspace` 的 `dev-agent` 中可以让 Agent 在 `dev-executor` 上运行注册任务 `hello`。
 
 独立签发管理页位于 [Enrollment](https://enrollment.localhost:19449/)。如果浏览器环境不解析该开发主机名，将其映射到 `127.0.0.1`。首次使用新拓扑时指定新的 `--project` 和 `--state-dir`。

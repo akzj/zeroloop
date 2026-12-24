@@ -84,16 +84,18 @@ type jobStore interface {
 }
 
 type Service struct {
-	mu         sync.Mutex
-	path, key  string
-	workspaces WorkspaceAuthority
-	executors  map[string]bool
-	state      state
-	vault      wrapper
-	store      jobStore
-	now        func() time.Time
-	EdgeKeys   map[string]*ecdh.PrivateKey
-	Registry   centeridentity.Registry
+	mu                sync.Mutex
+	path, key         string
+	workspaces        WorkspaceAuthority
+	executors         map[string]bool
+	state             state
+	vault             wrapper
+	store             jobStore
+	now               func() time.Time
+	EdgeKeys          map[string]*ecdh.PrivateKey
+	Registry          centeridentity.Registry
+	WorkspaceStateKey string
+	WorkspaceRegistry centeridentity.Registry
 }
 
 func Open(path, key string, workspaces WorkspaceAuthority, executors map[string]bool, vault wrapper, store jobStore) (*Service, error) {

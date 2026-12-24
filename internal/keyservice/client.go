@@ -52,6 +52,16 @@ func Connect(socket, network, token string) (*Client, error) {
 
 func (c *Client) Close() { c.http.CloseIdleConnections() }
 
+func (c *Client) CreateWorkspaceStateKey(ctx context.Context, workspace string) (dek, edk []byte, err error) {
+	r, err := c.call(ctx, "create-workspace-state-key", apiRequest{Workspace: workspace})
+	return r.Output, r.WrappedKey, err
+}
+
+func (c *Client) OpenWorkspaceStateKey(ctx context.Context, workspace string, edk []byte) ([]byte, error) {
+	r, err := c.call(ctx, "open-workspace-state-key", apiRequest{Workspace: workspace, WrappedKey: edk})
+	return r.Output, err
+}
+
 func (c *Client) call(ctx context.Context, operation string, q apiRequest) (apiResponse, error) {
 	var out apiResponse
 	body, err := json.Marshal(q)

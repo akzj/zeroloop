@@ -31,6 +31,8 @@ type Caller struct {
 }
 
 type apiRequest struct {
+	Workspace  string `json:",omitempty"`
+	WrappedKey []byte `json:",omitempty"`
 	Node       string
 	User       centerpolicy.Subject
 	Job        Job
@@ -43,11 +45,12 @@ type apiRequest struct {
 }
 
 type apiResponse struct {
-	Output   []byte
-	Envelope centersecret.Envelope
-	Tickets  []Ticket
-	Ticket   Ticket
-	Release  Release
+	WrappedKey []byte `json:",omitempty"`
+	Output     []byte
+	Envelope   centersecret.Envelope
+	Tickets    []Ticket
+	Ticket     Ticket
+	Release    Release
 }
 
 func (s *Service) Routes(callers []Caller) (http.Handler, error) {
@@ -113,6 +116,9 @@ func (s *Service) routes(authenticate func(*http.Request) Identity) http.Handler
 		operation := r.PathValue("operation")
 		result, err := s.handle(r.Context(), principal, operation, q)
 		switch operation {
+		case "create-workspace-state-key", "open-workspace-state-key":
+			slog.InfoContext(r.Context(), "workspace state key access", "operation", operation,
+				"role", principal.Role, "node", principal.Node, "workspace", q.Workspace, "allowed", err == nil)
 		case "read", "read-input", "open-input", "open-snapshot", "submit", "collect", "decide":
 			ticket, job := q.TicketID, q.Job.ID
 			node := principal.Node
@@ -147,6 +153,10 @@ func (s *Service) handle(ctx context.Context, principal Identity, operation stri
 	var r apiResponse
 	var err error
 	switch {
+	case principal.Role == Worker && operation == "create-workspace-state-key":
+		r.Output, r.WrappedKey, err = s.createWorkspaceStateKey(ctx, principal.Node, q.Workspace)
+	case principal.Role == Worker && operation == "open-workspace-state-key":
+		r.Output, err = s.openWorkspaceStateKey(ctx, principal.Node, q.Workspace, q.WrappedKey)
 	case principal.Role == Worker && operation == "register":
 		err = s.Register(ctx, principal.Node, q.Job)
 	case principal.Role == Worker && operation == "seal-input":

@@ -151,7 +151,7 @@ func TestSessionPersistsAcrossOpen(t *testing.T) {
 	})
 	first.WorkspaceSeq, first.AgentSeq = 1, 1
 	// Reproduce a restart after the mailbox write, before publishing its cursor.
-	if err := os.Remove(sess.inboxCursorPath("ws")); err != nil {
+	if err := os.Remove(filepath.Join(dir, "runtime", "inbox", "ws.json")); err != nil {
 		t.Fatal(err)
 	}
 	if err := sess.Close(ctx); err != nil {
@@ -213,7 +213,7 @@ func (s *Session) testMessage(ctx context.Context, workspace, agent, text string
 	msg := storeprotocol.ChatMessage{
 		ID: fmt.Sprintf("event-%d", testMessageID.Add(1)), WorkspaceID: workspace, AgentID: agent, Kind: storeprotocol.ChatUser, Text: text,
 	}
-	cursor, err := s.readInboxCursor(workspace)
+	cursor, err := s.readInboxCursor(ctx, workspace)
 	if err != nil {
 		return "", err
 	}

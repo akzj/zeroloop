@@ -80,7 +80,7 @@ func (v *transit) Unwrap(ctx context.Context, key string, binding, wrapped []byt
 		return nil, err
 	}
 	data, err := base64.StdEncoding.DecodeString(res.Plaintext)
-	if err != nil || len(data) != 32 {
+	if err != nil || (len(data) != 32 && len(data) != 64) {
 		return nil, ErrUnavailable
 	}
 	return data, nil

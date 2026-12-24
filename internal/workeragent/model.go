@@ -14,6 +14,7 @@ import (
 	"github.com/akzj/zeroloop/internal/servicehttp"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/internal/workeragent/chatcompletions"
+	"github.com/akzj/zeroloop/internal/workeragent/jsonstore"
 	"github.com/akzj/zeroloop/internal/workeragent/openairesponses"
 	"github.com/akzj/zeroloop/pkg/engine"
 	"github.com/akzj/zeroloop/pkg/engine/modelcontext"
@@ -39,6 +40,8 @@ type Config struct {
 	AutoCompactLimit                            int64
 	Timeout                                     time.Duration
 	StateDir                                    string
+	WorkspaceKeys                               jsonstore.WorkspaceKeys
+	MigrateWorkspaceState                       bool
 	MaxActive                                   int
 	Jobs                                        *JobClient // optional Center job submitter for run_registered_task
 	ListExecutors                               func(context.Context, storeprotocol.ChatOrigin) ([]storeprotocol.AvailableExecutor, error)

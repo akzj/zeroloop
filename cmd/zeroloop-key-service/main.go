@@ -22,11 +22,11 @@ import (
 )
 
 type config struct {
-	Socket, State, StoreSocket        string
-	NetworkConfig, StoreNetworkConfig string
-	VaultAddress, VaultKey            string
-	EdgeKeyDir                        string
-	Callers                           []struct {
+	Socket, State, StoreSocket                string
+	NetworkConfig, StoreNetworkConfig         string
+	VaultAddress, VaultKey, WorkspaceStateKey string
+	EdgeKeyDir                                string
+	Callers                                   []struct {
 		keyservice.Identity
 		TokenEnv string
 	}
@@ -44,6 +44,9 @@ func run(ctx context.Context, path string) error {
 	if dec.Decode(&c) != nil || dec.Decode(new(any)) != io.EOF || !filepath.IsAbs(c.Socket) ||
 		!filepath.IsAbs(c.State) || filepath.Dir(c.State) != filepath.Dir(c.Socket) || (c.StoreSocket != "" && !filepath.IsAbs(c.StoreSocket)) || c.State == c.Socket {
 		return errors.New("invalid Key Service configuration")
+	}
+	if c.WorkspaceStateKey != "" && !keyservice.ValidWorkspaceStateKey(c.WorkspaceStateKey, c.VaultKey) {
+		return errors.New("WorkspaceStateKey must identify a separate Vault Transit key")
 	}
 	var callers []keyservice.Caller
 	executors := map[string]bool{}
@@ -68,6 +71,10 @@ func run(ctx context.Context, path string) error {
 	service, err := keyservice.Open(c.State, c.VaultKey, store, executors, vault, store)
 	if err != nil {
 		return err
+	}
+	service.WorkspaceStateKey = c.WorkspaceStateKey
+	if c.WorkspaceStateKey != "" {
+		service.WorkspaceRegistry = store
 	}
 	if c.EdgeKeyDir != "" {
 		if !filepath.IsAbs(c.EdgeKeyDir) {

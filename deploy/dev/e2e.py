@@ -73,8 +73,8 @@ def verify(stack):
             args.extend(["-job", job_id, "-purpose", "e2e encrypted output"])
         return exec_edge("/zeroloop-bin/zeroloop-executor", *args)
 
-    def key_service_signal(sig):
-        stack.compose("exec", "-T", "app", "python", "-c", """
+    def signal_service(service, sig):
+        return stack.compose("exec", "-T", "app", "python", "-c", """
 import os, signal
 from pathlib import Path
 import sys
@@ -83,12 +83,36 @@ for cmd in Path('/proc').glob('[0-9]*/cmdline'):
         executable = cmd.read_bytes().split(b'\x00')[0]
     except FileNotFoundError:
         continue
-    if executable == b'/zeroloop-bin/zeroloop-key-service':
-        os.kill(int(cmd.parent.name), getattr(signal, sys.argv[1]))
+    if executable == ('/zeroloop-bin/zeroloop-' + sys.argv[1]).encode():
+        os.kill(int(cmd.parent.name), getattr(signal, sys.argv[2]))
+        print(cmd.parent.name)
         break
 else:
-    raise SystemExit('Key Service process not found')
-""".replace("\x00", "\\x00"), sig)
+    raise SystemExit('service process not found')
+""".replace("\x00", "\\x00"), service, sig, text=True, stdout=subprocess.PIPE).stdout.strip()
+
+    def workspace_edk_hash(marker):
+        return stack.compose("exec", "-T", "app", "python", "-c", """
+import base64
+import hashlib
+import json
+import sys
+from pathlib import Path
+workspace = sys.argv[1]
+root = Path("/runtime/workers/runtime")
+directory = root / "workspaces" / hashlib.sha256(workspace.encode()).hexdigest()
+manifest = json.loads((directory / "workspace-key.json").read_bytes())
+assert manifest["workspace"] == workspace
+edk = base64.b64decode(manifest["edk"])
+assert edk.startswith(b"vault:v")
+records = [path for path in directory.glob("*.json") if path.name != "workspace-key.json"]
+assert records
+for path in [*records, root / "inbox" / (workspace + ".json")]:
+    raw = path.read_bytes()
+    assert sys.argv[2].encode() not in raw, path
+    assert json.loads(raw)["sealed"], path
+print(hashlib.sha256(edk).hexdigest())
+""", WORKSPACE, marker, text=True, stdout=subprocess.PIPE).stdout.strip()
 
     def verify_final(marker, id):
         final = wait_for(lambda: (item := job(id))["state"] == "finished" and item, "finished job")
@@ -127,6 +151,7 @@ for path in ('/runtime/keys/service.sock', '/stack/enroll-key.pem', '/stack/secr
     observe = lambda: stack.compose("exec", "-T", "app", "sh", "-c", "cat /runtime/fixture-observations 2>/dev/null || true",
                                     text=True, stdout=subprocess.PIPE).stdout
     wait_for(lambda: f"final-{marker}" in observe(), "Worker receipt of decrypted output")
+    edk_hash = workspace_edk_hash(marker)
 
     ticket = "test-" + marker
     cli("submit", ticket, first_id)
@@ -134,19 +159,25 @@ for path in ('/runtime/keys/service.sock', '/stack/enroll-key.pem', '/stack/secr
     request(stack.viewer, "/approvals", {"ticket": ticket, "decision": "approve"}, forms=True)
     assert cli("collect", ticket).encode() == result
 
-    # Suspend only Key Service after the second task has launched and published output.
+    # Reopen the same Workspace after a Worker restart.
+    worker_pid = signal_service("worker", "SIGTERM")
+    wait_for(lambda: stack.compose("exec", "-T", "app", "sh", "-c",
+                                   'test -d "/proc/$1" || printf stopped', "worker", worker_pid,
+                                   text=True, stdout=subprocess.PIPE).stdout, "old Worker exit")
     outage = uuid.uuid4().hex[:12]
     previous.add(first_id)
     job_call(outage)
     second = wait_for(lambda: new_job(previous), "second submitted job")
     second_id = second["spec"]["id"]
     wait_for(lambda: job(second_id).get("output_bytes"), "output before Key Service outage")
-    key_service_signal("SIGSTOP")
+    # Suspend only Key Service after the second task has launched and published output.
+    signal_service("key-service", "SIGSTOP")
     try:
         wait_for(lambda: job(second_id)["state"] == "finished", "completion while Key Service is stopped")
     finally:
-        key_service_signal("SIGCONT")
+        signal_service("key-service", "SIGCONT")
     verify_final(outage, second_id)
+    assert workspace_edk_hash(outage) == edk_hash
 
     # Recreate a pending acknowledgment using the already persisted immutable envelope.
     # A restart must recover the same Dispatch without rerunning the child.

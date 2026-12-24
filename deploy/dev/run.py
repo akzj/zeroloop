@@ -108,6 +108,11 @@ async def main(role):
         if deployment["fixture_model"]:
             from fixture_model import start_fixture
             start_fixture()
+        worker_mode = []
+        if deployment.get("worker_dev"):
+            worker_mode = ["-dev"]
+        elif deployment.get("migrate_worker_state"):
+            worker_mode = ["-migrate-workspace-state"]
         services = [
             supervise("store", ["-dir", "/runtime/store", "-enrollment-socket", enrollment_store]),
             supervise("notify", ["-dir", "/runtime/notify"]),
@@ -124,7 +129,7 @@ async def main(role):
             supervise("worker", ["-url", f"https://{cfg['worker']['address']}", "-cert", worker / "certificate.pem",
                                  "-key", worker / "key.pem", "-ca", CA, "-sign-key", worker / "sign-key.pem",
                                  "-key-service-socket", KEY_SOCKET, "-binding-root", STACK / "binding-public.pem",
-                                 "-state-dir", "/runtime/workers", "-config", STACK / "model.toml"],
+                                 "-state-dir", "/runtime/workers", "-config", STACK / "model.toml", *worker_mode],
                       (deployment["model_key_env"],), role="worker",
                       requires=(worker / "certificate.pem", KEY_SOCKET)),
         ]

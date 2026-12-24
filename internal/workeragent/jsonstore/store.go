@@ -24,8 +24,9 @@ import (
 )
 
 type Store struct {
-	root string
-	mu   sync.Mutex
+	root  string
+	mu    sync.Mutex
+	state *encryptedState
 }
 
 type record struct {
@@ -45,6 +46,18 @@ type receipt struct {
 var _ checkpoint.Store = (*Store)(nil)
 
 func Open(root string) (*Store, error) {
+	return open(context.Background(), root, nil, false)
+}
+
+// OpenEncrypted opens Worker state with Workspace keys, optionally converting legacy files.
+func OpenEncrypted(ctx context.Context, root string, keys WorkspaceKeys, migrate bool) (*Store, error) {
+	if keys == nil {
+		return nil, errors.New("Workspace state key service is required")
+	}
+	return open(ctx, root, keys, migrate)
+}
+
+func open(ctx context.Context, root string, keys WorkspaceKeys, migrate bool) (*Store, error) {
 	if root == "" {
 		return nil, protocol.ErrInvalid
 	}
@@ -55,12 +68,16 @@ func Open(root string) (*Store, error) {
 	if err := os.MkdirAll(path, 0700); err != nil {
 		return nil, err
 	}
-	for _, name := range []string{"workspaces", "ready"} {
+	for _, name := range []string{"workspaces", "ready", "inbox"} {
 		if err := jsonfile.MakeDir(filepath.Join(path, name)); err != nil {
 			return nil, err
 		}
 	}
-	return &Store{root: path}, nil
+	st := &Store{root: path}
+	if err := st.openState(ctx, keys, migrate); err != nil {
+		return nil, err
+	}
+	return st, nil
 }
 
 func fileKey(text string) string {
@@ -88,13 +105,22 @@ func (s *Store) CreateWorkspace(ctx context.Context, id protocol.WorkspaceID) er
 		return err
 	}
 	path := s.workspace(id)
-	if err := os.Mkdir(path, 0700); err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return protocol.ErrExists
-		}
+	err := os.Mkdir(path, 0700)
+	if err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
-	return jsonfile.SyncDir(filepath.Dir(path))
+	if syncErr := jsonfile.SyncDir(filepath.Dir(path)); syncErr != nil {
+		return syncErr
+	}
+	if s.state != nil {
+		if _, keyErr := s.state.key(ctx, fileKey(string(id)), string(id), createEmptyKey); keyErr != nil {
+			return keyErr
+		}
+	}
+	if err != nil {
+		return protocol.ErrExists
+	}
+	return nil
 }
 
 func (s *Store) CreateAgent(ctx context.Context, ref protocol.AgentRef, initial checkpoint.Checkpoint) error {
@@ -116,7 +142,7 @@ func (s *Store) CreateAgent(ctx context.Context, ref protocol.AgentRef, initial 
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return jsonfile.Write(path, &record{Ref: ref, AgentRecord: checkpoint.AgentRecord{Revision: 1, Checkpoint: initial}})
+	return s.write(ctx, string(ref.WorkspaceID), path, &record{Ref: ref, AgentRecord: checkpoint.AgentRecord{Revision: 1, Checkpoint: initial}})
 }
 
 func storeError(err error) error {
@@ -126,9 +152,9 @@ func storeError(err error) error {
 	return err
 }
 
-func (s *Store) read(ref protocol.AgentRef) (*record, error) {
+func (s *Store) read(ctx context.Context, ref protocol.AgentRef) (*record, error) {
 	var r record
-	if err := jsonfile.Read(s.agentPath(ref), &r); err != nil {
+	if err := s.readFile(ctx, string(ref.WorkspaceID), s.agentPath(ref), &r); err != nil {
 		return nil, storeError(err)
 	}
 	if r.Ref != ref || r.Revision == 0 || r.Checkpoint.ConsumedThrough > r.LastSequence ||
@@ -145,7 +171,7 @@ func (s *Store) load(ctx context.Context, ref protocol.AgentRef) (*record, error
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return s.read(ref)
+	return s.read(ctx, ref)
 }
 
 func (s *Store) Load(ctx context.Context, ref protocol.AgentRef) (checkpoint.AgentRecord, error) {
@@ -169,7 +195,7 @@ func (s *Store) ContextUsage(ctx context.Context, ref protocol.AgentRef) (*model
 			ContextUsage *modelcontext.Usage `json:"context_usage"`
 		} `json:"checkpoint"`
 	}
-	if err := jsonfile.Read(s.agentPath(ref), &record); err != nil {
+	if err := s.readFile(ctx, string(ref.WorkspaceID), s.agentPath(ref), &record); err != nil {
 		return nil, err
 	}
 	if record.Ref != ref {
@@ -187,12 +213,12 @@ func runnable(r *record) bool {
 // The record is authoritative. Publish the durable hint before making work
 // visible, and remove it after the record becomes idle. A crash can leave an
 // extra hint but cannot leave a runnable record without one.
-func (s *Store) save(r *record) error {
+func (s *Store) save(ctx context.Context, r *record) error {
 	path := s.readyPath(r.Ref)
 	ready := runnable(r)
 	if ready {
 		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-			if err := jsonfile.Write(path, r.Ref); err != nil {
+			if err := s.write(ctx, string(r.Ref.WorkspaceID), path, r.Ref); err != nil {
 				return err
 			}
 		} else if err != nil {
@@ -201,7 +227,7 @@ func (s *Store) save(r *record) error {
 			return err
 		}
 	}
-	if err := jsonfile.Write(s.agentPath(r.Ref), r); err != nil {
+	if err := s.write(ctx, string(r.Ref.WorkspaceID), s.agentPath(r.Ref), r); err != nil {
 		return err
 	}
 	if !ready {
@@ -217,7 +243,7 @@ func (s *Store) Commit(ctx context.Context, ref protocol.AgentRef, expected prot
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	r, err := s.read(ref)
+	r, err := s.read(ctx, ref)
 	if err != nil {
 		return 0, err
 	}
@@ -232,7 +258,7 @@ func (s *Store) Commit(ctx context.Context, ref protocol.AgentRef, expected prot
 	r.Pending = r.Pending[next.ConsumedThrough-r.Checkpoint.ConsumedThrough:]
 	r.Checkpoint = next
 	r.Revision++
-	if err := s.save(r); err != nil {
+	if err := s.save(ctx, r); err != nil {
 		return 0, err
 	}
 	return r.Revision, nil
@@ -244,7 +270,7 @@ func (s *Store) Park(ctx context.Context, ref protocol.AgentRef, expected protoc
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	r, err := s.read(ref)
+	r, err := s.read(ctx, ref)
 	if err != nil {
 		return false, err
 	}
@@ -256,7 +282,7 @@ func (s *Store) Park(ctx context.Context, ref protocol.AgentRef, expected protoc
 	}
 	r.Checkpoint.State = checkpoint.Waiting
 	r.Revision++
-	if err := s.save(r); err != nil {
+	if err := s.save(ctx, r); err != nil {
 		return false, err
 	}
 	return true, nil
@@ -281,7 +307,7 @@ func (s *Store) ConfirmEvent(ctx context.Context, ref protocol.AgentRef, event p
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	r, err := s.read(ref)
+	r, err := s.read(ctx, ref)
 	if err != nil {
 		return err
 	}
@@ -302,7 +328,7 @@ func (s *Store) Append(ctx context.Context, ref protocol.AgentRef, event protoco
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	r, err := s.read(ref)
+	r, err := s.read(ctx, ref)
 	if err != nil {
 		return 0, err
 	}
@@ -341,7 +367,7 @@ func (s *Store) Append(ctx context.Context, ref protocol.AgentRef, event protoco
 		r.Seen = map[string]receipt{}
 	}
 	r.Seen[event.ID] = receipt{Sequence: r.LastSequence, Fingerprint: fingerprint}
-	if err := s.save(r); err != nil {
+	if err := s.save(ctx, r); err != nil {
 		return 0, err
 	}
 	return r.LastSequence, nil
@@ -373,13 +399,13 @@ func (s *Store) ListRunnable(ctx context.Context, limit int) ([]protocol.AgentRe
 			}
 			path := filepath.Join(dir.Name(), name)
 			var ref protocol.AgentRef
-			if err := jsonfile.Read(path, &ref); err != nil {
+			if err := s.readReady(ctx, path, &ref); err != nil {
 				return nil, err
 			}
 			if s.readyPath(ref) != path {
 				return nil, fmt.Errorf("invalid ready record %q", name)
 			}
-			r, err := s.read(ref)
+			r, err := s.read(ctx, ref)
 			if errors.Is(err, protocol.ErrNotFound) || (err == nil && !runnable(r)) {
 				if err := os.Remove(path); err != nil {
 					return nil, err

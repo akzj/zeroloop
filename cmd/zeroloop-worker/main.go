@@ -42,7 +42,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	flags := flag.NewFlagSet("zeroloop-worker", flag.ContinueOnError)
 	flags.SetOutput(log)
 	flags.Usage = func() {
-		fmt.Fprintln(log, "usage: zeroloop-worker -url URL -cert FILE -key FILE -ca FILE -config FILE [-sign-key FILE -key-service-socket FILE | -key-service-network-config FILE] -state-dir DIR [-max-active N] [-store-network-config FILE]")
+		fmt.Fprintln(log, "usage: zeroloop-worker -url URL -cert FILE -key FILE -ca FILE -config FILE -state-dir DIR [-key-service-socket FILE | -key-service-network-config FILE] [-sign-key FILE -binding-root FILE] [-dev | -migrate-workspace-state] [-max-active N] [-store-network-config FILE]")
 		fmt.Fprintln(log, "       zeroloop-worker redeem -enroll-url URL -ca FILE -invite-id ID -token TOKEN -out-dir DIR")
 	}
 	base := flags.String("url", "", "Center Worker HTTPS origin")
@@ -52,10 +52,12 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	config := flags.String("config", "", "model configuration (Codex TOML or Worker JSON)")
 	signKeyFile := flags.String("sign-key", "", "optional Ed25519 private key PEM for run_registered_task")
 	bindingRoot := flags.String("binding-root", "", "trusted HPKE binding signer public key PEM")
-	keySocket := flags.String("key-service-socket", "", "Key Service Unix socket for tasks and outputs")
+	keySocket := flags.String("key-service-socket", "", "Key Service Unix socket for Workspace keys and tasks")
 	keyNetwork := flags.String("key-service-network-config", "", "Key Service mTLS client configuration")
 	storeNetwork := flags.String("store-network-config", "", "optional Store mTLS configuration for Executor discovery")
 	stateDir := flags.String("state-dir", "", "required durable Agent directory")
+	dev := flags.Bool("dev", false, "store Agent state in plaintext for local debugging")
+	migrate := flags.Bool("migrate-workspace-state", false, "convert stopped Worker plaintext state in place")
 	maxActive := flags.Int("max-active", 32, "maximum Agent runs in flight")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -63,7 +65,8 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		}
 		return 2
 	}
-	if *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || *config == "" || *stateDir == "" || *maxActive < 1 || ((*keySocket == "" && *keyNetwork == "") != (*signKeyFile == "")) || (*keySocket != "" && *keyNetwork != "") || (*storeNetwork != "" && *signKeyFile == "") || flags.NArg() != 0 {
+	hasKeyService := *keySocket != "" || *keyNetwork != ""
+	if *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || *config == "" || *stateDir == "" || *maxActive < 1 || ((!*dev || *signKeyFile != "") && !hasKeyService) || (*dev && *migrate) || (*keySocket != "" && *keyNetwork != "") || (*storeNetwork != "" && *signKeyFile == "") || flags.NArg() != 0 {
 		flags.Usage()
 		return 2
 	}
@@ -110,6 +113,18 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		cfg.ListExecutors = directory.WorkerExecutors
 	}
 
+	var keyClient *keyservice.Client
+	if hasKeyService {
+		keyClient, err = keyservice.Connect(*keySocket, *keyNetwork, os.Getenv("ZEROLOOP_KEY_SERVICE_TOKEN"))
+		if err != nil {
+			fmt.Fprintln(log, err)
+			return 2
+		}
+		defer keyClient.Close()
+	}
+	if !*dev {
+		cfg.WorkspaceKeys, cfg.MigrateWorkspaceState = keyClient, *migrate
+	}
 	if *signKeyFile != "" {
 		leaf, err := x509.ParseCertificate(cert.Certificate[0])
 		if err != nil || len(leaf.URIs) != 1 || leaf.URIs[0].Scheme != "spiffe" {
@@ -126,12 +141,6 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 			fmt.Fprintln(log, err)
 			return 1
 		}
-		keyClient, err := keyservice.Connect(*keySocket, *keyNetwork, os.Getenv("ZEROLOOP_KEY_SERVICE_TOKEN"))
-		if err != nil {
-			fmt.Fprintln(log, err)
-			return 2
-		}
-		defer keyClient.Close()
 		root, err := edgeauth.LoadPublic(*bindingRoot)
 		if err != nil {
 			fmt.Fprintln(log, "job submission requires a trusted binding root:", err)

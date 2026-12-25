@@ -114,12 +114,24 @@ func (c *Client) OpenSnapshot(ctx context.Context, job Job, env centersecret.Env
 	return result.Output, err
 }
 
+// Deprecated: use SealFinalOutput.
 func (c *Client) Seal(ctx context.Context, id string, output []byte) (centersecret.Envelope, error) {
+	return c.SealFinalOutput(ctx, id, output)
+}
+
+// SealFinalOutput returns an envelope; it does not commit the job result.
+func (c *Client) SealFinalOutput(ctx context.Context, id string, output []byte) (centersecret.Envelope, error) {
 	r, err := c.call(ctx, "seal", apiRequest{Job: Job{ID: id}, Output: output})
 	return r.Envelope, err
 }
 
+// Deprecated: use GetJobOutputView.
 func (c *Client) ReadOwnerOutput(ctx context.Context, user centerpolicy.Subject, job Job) (OwnerOutput, error) {
+	return c.GetJobOutputView(ctx, user, job)
+}
+
+// GetJobOutputView returns the viewer-visible output and job state, including snapshots or no output.
+func (c *Client) GetJobOutputView(ctx context.Context, user centerpolicy.Subject, job Job) (OwnerOutput, error) {
 	r, err := c.call(ctx, "read-owner-output", apiRequest{User: user, Job: job})
 	if err != nil {
 		return OwnerOutput{}, err
@@ -135,7 +147,13 @@ func (c *Client) ReadInput(ctx context.Context, user centerpolicy.Subject, job J
 	return result.Output, err
 }
 
+// Deprecated: use ReadFinalOutput.
 func (c *Client) Read(ctx context.Context, user centerpolicy.Subject, job Job) ([]byte, error) {
+	return c.ReadFinalOutput(ctx, user, job)
+}
+
+// ReadFinalOutput reads only the final result, never a snapshot.
+func (c *Client) ReadFinalOutput(ctx context.Context, user centerpolicy.Subject, job Job) ([]byte, error) {
 	r, err := c.call(ctx, "read", apiRequest{User: user, Job: job})
 	return r.Output, err
 }

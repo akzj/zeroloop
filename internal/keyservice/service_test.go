@@ -7,6 +7,7 @@ import (
 	"crypto/hpke"
 	"crypto/rand"
 	"errors"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -136,6 +137,36 @@ func TestFinalOutputAndDurableRecipientRelease(t *testing.T) {
 	if err := s.Submit(ctx, "exec", req); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("release status API", func(t *testing.T) {
+		h, err := s.Routes([]Caller{{Identity: Identity{Role: Executor, Node: "exec"}, Token: strings.Repeat("a", 32)}, {Identity: Identity{Role: Authority}, Token: strings.Repeat("b", 32)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := httptest.NewServer(h)
+		defer server.Close()
+		client := &Client{http: server.Client(), base: server.URL, token: strings.Repeat("a", 32)}
+		if got, err := client.GetReleaseStatus(ctx, "ticket"); err != nil || got != ReleaseStatusPending {
+			t.Fatalf("pending: %q %v", got, err)
+		}
+		client.token = strings.Repeat("b", 32)
+		if got, err := client.GetReleaseStatusFor(ctx, "exec", "ticket"); err != nil || got != ReleaseStatusPending {
+			t.Fatalf("authority: %q %v", got, err)
+		}
+		if _, err := client.GetReleaseStatusFor(ctx, "exec-other", "ticket"); !errors.Is(err, ErrDenied) {
+			t.Fatalf("wrong node: %v", err)
+		}
+		rejected := req
+		rejected.TicketID = "rejected-ticket"
+		if err := s.Submit(ctx, "exec", rejected); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Decide(ctx, owner, rejected.TicketID, false); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := client.GetReleaseStatusFor(ctx, "exec", rejected.TicketID); err != nil || got != ReleaseStatusRejected {
+			t.Fatalf("rejected: %q %v", got, err)
+		}
+	})
 	own, ownErr := s.Pending(ctx, owner)
 	foreign, foreignErr := s.Pending(ctx, other)
 	if ownErr != nil || foreignErr != nil || len(own) != 1 || len(foreign) != 0 {
@@ -166,6 +197,9 @@ func TestFinalOutputAndDurableRecipientRelease(t *testing.T) {
 	s.path = oldPath
 	if err := s.Decide(ctx, owner, "ticket", true); err != nil {
 		t.Fatal(err)
+	}
+	if got, err := s.GetReleaseStatus(ctx, "exec", "ticket"); err != nil || got != ReleaseStatusReleased {
+		t.Fatalf("released: %q %v", got, err)
 	}
 	meta, first, err := s.Collect(ctx, "exec", "ticket")
 	if err != nil {
@@ -214,6 +248,9 @@ func TestFinalOutputAndDurableRecipientRelease(t *testing.T) {
 		t.Fatal("recipient could not open final output", err)
 	}
 	s.now = func() time.Time { return meta.ExpiresAt }
+	if got, err := s.GetReleaseStatus(ctx, "exec", "ticket"); err != nil || got != ReleaseStatusExpired {
+		t.Fatalf("expired: %q %v", got, err)
+	}
 	if _, _, err := s.Collect(ctx, "exec", "ticket"); !errors.Is(err, ErrDenied) {
 		t.Fatal("expired release collected")
 	}

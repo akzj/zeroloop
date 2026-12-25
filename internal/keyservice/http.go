@@ -45,13 +45,14 @@ type apiRequest struct {
 }
 
 type apiResponse struct {
-	OwnerOutput *OwnerOutput `json:",omitempty"`
-	WrappedKey  []byte       `json:",omitempty"`
-	Output      []byte
-	Envelope    centersecret.Envelope
-	Tickets     []Ticket
-	Ticket      Ticket
-	Release     Release
+	ReleaseStatus ReleaseStatus `json:",omitempty"`
+	OwnerOutput   *OwnerOutput  `json:",omitempty"`
+	WrappedKey    []byte        `json:",omitempty"`
+	Output        []byte
+	Envelope      centersecret.Envelope
+	Tickets       []Ticket
+	Ticket        Ticket
+	Release       Release
 }
 
 func (s *Service) Routes(callers []Caller) (http.Handler, error) {
@@ -120,7 +121,7 @@ func (s *Service) routes(authenticate func(*http.Request) Identity) http.Handler
 		case "create-workspace-state-key", "open-workspace-state-key":
 			slog.InfoContext(r.Context(), "workspace state key access", "operation", operation,
 				"role", principal.Role, "node", principal.Node, "workspace", q.Workspace, "allowed", err == nil)
-		case "read", "read-input", "read-owner-output", "open-input", "open-snapshot", "submit", "collect", "decide":
+		case "read", "read-input", "read-owner-output", "open-input", "open-snapshot", "submit", "collect", "get-release-status", "decide":
 			ticket, job := q.TicketID, q.Job.ID
 			node := principal.Node
 			if principal.Role == Authority {
@@ -183,6 +184,10 @@ func (s *Service) handle(ctx context.Context, principal Identity, operation stri
 		err = s.Submit(ctx, q.Node, q.Approval)
 	case principal.Role == Executor && operation == "submit":
 		err = s.Submit(ctx, principal.Node, q.Approval)
+	case principal.Role == Authority && operation == "get-release-status":
+		r.ReleaseStatus, err = s.GetReleaseStatus(ctx, q.Node, q.TicketID)
+	case principal.Role == Executor && operation == "get-release-status":
+		r.ReleaseStatus, err = s.GetReleaseStatus(ctx, principal.Node, q.TicketID)
 	case principal.Role == Authority && operation == "collect":
 		r.Ticket, r.Release, err = s.Collect(ctx, q.Node, q.TicketID)
 	case principal.Role == Executor && operation == "collect":

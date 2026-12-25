@@ -215,21 +215,18 @@ func (j *JSON) ListReadyExecutors(ctx context.Context, q storeprotocol.ReadyExec
 		j.mu.Unlock()
 		return page, err
 	}
-	seen := make(map[string]struct{})
-	for _, job := range j.state.Jobs {
-		id := job.Spec.ExecutorID
-		if id <= q.After || job.State != storeprotocol.Pending || job.CancelRequested {
-			continue
-		}
+	for id, jobs := range j.active {
 		s := j.state.Sessions[id]
-		if s.CenterID != q.CenterID || s.Closed || j.state.Executors[id].State != storeprotocol.Active {
+		if id <= q.After || s.CenterID != q.CenterID || s.Closed || j.state.Executors[id].State != storeprotocol.Active {
 			continue
 		}
-		if _, ok := seen[id]; ok {
-			continue
+		for key := range jobs {
+			job := j.state.Jobs[key]
+			if job.State == storeprotocol.Pending && !job.CancelRequested {
+				page.IDs = append(page.IDs, id)
+				break
+			}
 		}
-		seen[id] = struct{}{}
-		page.IDs = append(page.IDs, id)
 	}
 	j.mu.Unlock()
 	slices.Sort(page.IDs)

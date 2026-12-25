@@ -3,6 +3,8 @@ package storeprotocol
 import (
 	"errors"
 	"net/http"
+
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 )
 
 var codes = []struct {
@@ -21,7 +23,21 @@ type Failure struct {
 	Code string `json:"code"`
 }
 
+// Event queries expose domain errors to callers while preserving the
+// existing Store failure codes on the wire.
+var agentErrors = []struct{ store, domain error }{
+	{ErrInvalid, centerprotocol.ErrAgentEventsInvalid},
+	{ErrNotFound, centerprotocol.ErrAgentEventsNotFound},
+	{ErrConflict, centerprotocol.ErrAgentEventsCursor},
+}
+
 func FailureFor(err error) (int, Failure) {
+	for _, pair := range agentErrors {
+		if errors.Is(err, pair.domain) {
+			err = pair.store
+			break
+		}
+	}
 	for _, c := range codes {
 		if errors.Is(err, c.Err) {
 			return c.Status, Failure{Code: c.Code}
@@ -37,4 +53,14 @@ func (f Failure) ErrorForStatus(status int) error {
 		}
 	}
 	return ErrUnavailable
+}
+
+// AgentEventsError adapts a Store error to the AgentEventSource contract.
+func AgentEventsError(err error) error {
+	for _, pair := range agentErrors {
+		if errors.Is(err, pair.store) {
+			return pair.domain
+		}
+	}
+	return err
 }

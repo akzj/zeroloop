@@ -16,6 +16,11 @@ const (
 )
 
 func (j *JSON) ReadAgentEvents(ctx context.Context, q centerprotocol.AgentEventsRequest) (centerprotocol.AgentEvents, error) {
+	events, err := j.readAgentEvents(ctx, q)
+	return events, storeprotocol.AgentEventsError(err)
+}
+
+func (j *JSON) readAgentEvents(ctx context.Context, q centerprotocol.AgentEventsRequest) (centerprotocol.AgentEvents, error) {
 	if !validSubject(q.Owner) || q.After != nil && *q.After < 0 ||
 		q.ToolsVersion != "" && len(q.ToolsVersion) != sha256.Size*2 {
 		return centerprotocol.AgentEvents{}, storeprotocol.ErrInvalid

@@ -17,6 +17,7 @@ type eventHub struct {
 	source        centerprotocol.AgentEventSource
 	monitor       *centeridentity.Monitor
 	workers       map[string]wakeGroup
+	jobReaders    map[string]wakeGroup
 	cancellations map[string]wakeGroup
 	mu            sync.Mutex
 	online        bool
@@ -33,6 +34,7 @@ func newEventHub(source centerprotocol.AgentEventSource) *eventHub {
 		agents:        make(map[string]map[string]wakeGroup),
 		executors:     make(map[string]wakeGroup),
 		workers:       make(map[string]wakeGroup),
+		jobReaders:    make(map[string]wakeGroup),
 		cancellations: make(map[string]wakeGroup),
 		reconcile:     make(chan struct{}, 1),
 	}
@@ -136,6 +138,9 @@ func (h *eventHub) notify(e event.Event) {
 			g.wake()
 		}
 	case event.ChatMessageCreated, event.ToolCallUpdated, event.JobStateChanged, event.JobOutputUpdated:
+		if e.Type == event.JobStateChanged || e.Type == event.JobOutputUpdated {
+			h.jobReaders[e.JobID].wake()
+		}
 		h.agents[e.WorkspaceID][e.AgentID].wake()
 	}
 }
@@ -150,6 +155,9 @@ func (h *eventHub) connected(online bool) {
 	}
 	signal(h.reconcile)
 	for _, g := range h.workers {
+		g.wake()
+	}
+	for _, g := range h.jobReaders {
 		g.wake()
 	}
 	for _, g := range h.cancellations {

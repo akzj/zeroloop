@@ -14,6 +14,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/center/centerschedule"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
+	"github.com/akzj/zeroloop/internal/event"
 	storeimpl "github.com/akzj/zeroloop/internal/store"
 	"github.com/akzj/zeroloop/internal/store/storetest"
 	"github.com/akzj/zeroloop/internal/storeclient"
@@ -136,4 +137,46 @@ func socketDir(t *testing.T) string {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	return dir
+}
+
+func TestStoreContractsOverSocket(t *testing.T) {
+	t.Run("chat", func(t *testing.T) { storetest.CheckChat(t, openSocketContract) })
+	t.Run("dispatch", func(t *testing.T) { storetest.CheckDispatch(t, openSocketContract) })
+}
+
+func openSocketContract(t *testing.T, publisher event.Publisher) func() storetest.ContractStore {
+	dir := socketDir(t)
+	socket := filepath.Join(dir, "rpc.sock")
+	var stop func()
+	t.Cleanup(func() {
+		if stop != nil {
+			stop()
+		}
+	})
+	return func() storetest.ContractStore {
+		if stop != nil {
+			stop()
+			stop = nil
+		}
+		backend, err := storeimpl.OpenJSONWithEvents(filepath.Join(dir, "store.json"), publisher)
+		if err != nil {
+			t.Fatal(err)
+		}
+		listener, err := Listen(socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := &http.Server{Handler: Handler(backend), ReadHeaderTimeout: time.Second}
+		done := make(chan error, 1)
+		go func() { done <- server.Serve(listener) }()
+		client := storeclient.NewClient(socket)
+		stop = func() {
+			client.CloseIdleConnections()
+			_ = server.Close()
+			if err := <-done; !errors.Is(err, http.ErrServerClosed) {
+				t.Error(err)
+			}
+		}
+		return client
+	}
 }

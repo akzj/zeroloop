@@ -84,7 +84,7 @@ func run(ctx context.Context, dir, remote, enrollmentSocket string) error {
 	return serveStore(ctx, l, local, store, remote)
 }
 
-func serveStore(ctx context.Context, l net.Listener, local http.Handler, store *storeimpl.JSON, remote string) error {
+func serveStore(ctx context.Context, l net.Listener, local http.Handler, store rpc.Backend, remote string) error {
 	if remote == "" {
 		return centerservicetls.Serve(ctx, l, rpc.RuntimeHandler(local), "", nil, nil)
 	}

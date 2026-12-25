@@ -2,27 +2,49 @@ package centerschedule
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/retry"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
-// Sweep runs even with zero connected nodes. Multiple replicas may run it;
-// only Store changes state. A caller supervises retries after backend errors.
+// Sweep retries temporary Store failures independently of the listeners.
+// Invalid configuration and authorization errors remain fatal.
 func (s Scheduler) Sweep(ctx context.Context, interval time.Duration) error {
 	if interval <= 0 {
 		return storeprotocol.ErrInvalid
 	}
-	tick := time.NewTicker(interval)
-	defer tick.Stop()
+	var backoff retry.Backoff
+	down := false
 	for {
-		if _, err := s.Store.Expire(ctx); err != nil {
-			return err
+		_, err := s.Store.Expire(ctx)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			if !errors.Is(err, storeprotocol.ErrUnavailable) && !errors.Is(err, context.DeadlineExceeded) {
+				return err
+			}
+			if !down {
+				slog.Warn("sweep.unavailable")
+				down = true
+			}
+			if err := backoff.Wait(ctx); err != nil {
+				return err
+			}
+			continue
+		}
+		if down {
+			slog.Info("sweep.recovered")
+			down = false
+			backoff.Reset()
 		}
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-tick.C:
+		case <-time.After(interval):
 		}
 	}
 }

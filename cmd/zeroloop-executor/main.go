@@ -31,6 +31,7 @@ import (
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/executor/centerexecutor"
 	"github.com/akzj/zeroloop/internal/executor/remoteexec"
+	"github.com/akzj/zeroloop/internal/retry"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/internal/telemetry"
 )
@@ -279,6 +280,7 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 		defer stopRenewal()
 		go renewal.run(renewCtx)
 	}
+	var backoff retry.Backoff
 	for ctx.Err() == nil {
 		var changed <-chan struct{}
 		if renewal != nil {
@@ -286,12 +288,15 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 			// A pooled TLS connection may still hold the preceding certificate.
 			httpClient.CloseIdleConnections()
 		}
+		started := time.Now()
 		if err := client.RunWithDrain(ctx, changed); err != nil && ctx.Err() == nil {
 			fmt.Fprintln(log, "Executor connection:", err)
 		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(time.Second):
+		if time.Since(started) >= 10*time.Second {
+			backoff.Reset()
+		}
+		if backoff.Wait(ctx) != nil {
+			break
 		}
 	}
 	return ctx.Err()

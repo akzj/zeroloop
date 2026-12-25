@@ -1,69 +1,24 @@
 package store
 
 import (
-	"context"
-	"errors"
 	"path/filepath"
 	"testing"
-	"time"
 
-	"github.com/akzj/zeroloop/internal/centerpolicy"
-	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/event"
-	"github.com/akzj/zeroloop/internal/storeprotocol"
+	"github.com/akzj/zeroloop/internal/store/storetest"
 )
 
-func TestAgentEventsResumeDurablePages(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-	defer cancel()
+func openContractStore(t *testing.T, publisher event.Publisher) func() storetest.ContractStore {
 	path := filepath.Join(t.TempDir(), "store.json")
-	bus := event.NewBus()
-	hints := bus.Subscribe(ctx)
-	j, err := OpenJSONWithEvents(path, bus)
-	if err != nil {
-		t.Fatal(err)
-	}
-	owner := centerpolicy.Subject{Issuer: "https://fixture.test", ID: "owner"}
-	ref := storeprotocol.ChatRef{WorkspaceID: "ws", AgentID: "agent"}
-	if _, err := j.CreateWorkspace(ctx, owner, ref.WorkspaceID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := j.CreateAgent(ctx, owner, ref.WorkspaceID, ref.AgentID, "assistant"); err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{"first", "second"} {
-		if _, err := j.AppendMessage(ctx, owner, storeprotocol.ChatMessage{
-			WorkspaceID: ref.WorkspaceID, AgentID: ref.AgentID, ID: id, Kind: storeprotocol.ChatAssistant, Text: id,
-		}); err != nil {
+	return func() storetest.ContractStore {
+		j, err := OpenJSONWithEvents(path, publisher)
+		if err != nil {
 			t.Fatal(err)
 		}
+		return j
 	}
-	select {
-	case h := <-hints:
-		if h.Type != event.ChatMessageCreated || h.WorkspaceID != ref.WorkspaceID || h.AgentID != ref.AgentID {
-			t.Fatalf("hint: %+v", h)
-		}
-	default:
-		t.Fatal("missing committed message hint")
-	}
-	// Persisted transcript cursors remain valid.
-	j = openTestJSON(t, path)
-	after := 1
-	q := centerprotocol.AgentEventsRequest{Owner: owner, Ref: ref, After: &after}
-	events, err := j.ReadAgentEvents(ctx, q)
-	if err != nil || events.Page == nil || events.Page.Next != 2 || len(events.Page.Messages) != 1 || events.Page.Messages[0].ID != "second" ||
-		events.Tools == nil || len(*events.Tools) != 0 {
-		t.Fatalf("resume = %+v, %v", events, err)
-	}
-	after = 3
-	if _, err := j.ReadAgentEvents(ctx, q); !errors.Is(err, storeprotocol.ErrConflict) {
-		t.Fatalf("future cursor = %v", err)
-	}
+}
 
-	after = 2
-	q.ToolsVersion = events.ToolsVersion
-	unchanged, err := j.ReadAgentEvents(ctx, q)
-	if err != nil || unchanged.Page != nil || unchanged.Tools != nil {
-		t.Fatalf("unchanged: %+v %v", unchanged, err)
-	}
+func TestAgentEventsResumeDurablePages(t *testing.T) {
+	storetest.CheckChat(t, openContractStore)
 }

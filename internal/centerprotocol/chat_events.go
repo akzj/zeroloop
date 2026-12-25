@@ -14,6 +14,8 @@ var (
 )
 
 // AgentEventSource reads committed conversation changes for an authorized owner.
+// Callers use errors.Is with ErrAgentEventsInvalid, ErrAgentEventsNotFound
+// and ErrAgentEventsCursor to distinguish rejection from cursor recovery.
 // An empty ToolsVersion requests the initial page and tool snapshot.
 type AgentEventSource interface {
 	ReadAgentEvents(context.Context, AgentEventsRequest) (AgentEvents, error)

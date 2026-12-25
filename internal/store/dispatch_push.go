@@ -21,7 +21,8 @@ func (j *JSON) PrepareDispatch(ctx context.Context, q storeprotocol.DispatchRequ
 	}
 
 	var job storeprotocol.Job
-	for id, candidate := range j.state.Jobs {
+	for id := range j.active[q.Session.ExecutorID] {
+		candidate := j.state.Jobs[id]
 		if candidate.Spec.ExecutorID != q.Session.ExecutorID || candidate.State != storeprotocol.Pending || candidate.CancelRequested ||
 			job.Spec.ID != "" && id >= job.Spec.ID {
 			continue

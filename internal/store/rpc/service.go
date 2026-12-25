@@ -11,18 +11,13 @@ import (
 
 // ServiceHandler grants API operations to explicitly configured services.
 // The legacy dispatch profile and the trusted Unix handler stay separate.
-func ServiceHandler(local http.Handler, store storeprotocol.Dispatch, config centerservicetls.Config) http.Handler {
+func ServiceHandler(local http.Handler, store Backend, config centerservicetls.Config) http.Handler {
 	dispatch := NetworkHandler(store, config.Peers)
-	var enrollment http.Handler
-	if authority, ok := store.(storeprotocol.NodeAuthority); ok {
-		enrollment = EnrollmentHandler(authority)
-	}
+	enrollment := EnrollmentHandler(store)
 	directories := make(map[string]http.Handler)
-	if directory, ok := store.(workerDirectory); ok {
-		for peer, id := range config.Peers {
-			if config.Roles[peer] == "worker" {
-				directories[peer] = workerDirectoryHandler(id, directory)
-			}
+	for peer, id := range config.Peers {
+		if config.Roles[peer] == "worker" {
+			directories[peer] = workerDirectoryHandler(id, store)
 		}
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -55,11 +50,8 @@ func ServiceHandler(local http.Handler, store storeprotocol.Dispatch, config cen
 			}
 			http.NotFound(w, r)
 		case "enrollment":
-			if enrollment != nil {
-				enrollment.ServeHTTP(w, r)
-				return
-			}
-			http.NotFound(w, r)
+			enrollment.ServeHTTP(w, r)
+			return
 		case "worker":
 			if directory := directories[peer]; directory != nil {
 				directory.ServeHTTP(w, r)
@@ -82,7 +74,7 @@ func centerOperation(path string) bool {
 		return false
 	}
 	switch strings.TrimPrefix(path, "/v1/") {
-	case "event-stats", "node-bindings", "events", "list-ready-executors", "handoff-workspace", "node-binding", "lookup", "evaluate-execution", "worker-sign-key",
+	case "ready", "event-stats", "node-bindings", "events", "list-ready-executors", "handoff-workspace", "node-binding", "lookup", "evaluate-execution", "worker-sign-key",
 		"create-workspace", "list-workspaces", "create-agent", "list-agents", "append-message", "list-messages", "message-page", "read-agent-events",
 		"execution-policy", "change-policy-grant", "change-policy-delegation", "agent-executor-access", "set-agent-executor-access",
 		"record-tool-call", "list-tool-calls", "submit-sealed-job", "put-sealed", "get-sealed",

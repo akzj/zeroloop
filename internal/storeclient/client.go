@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -283,15 +282,7 @@ func (c *Client) AppendMessage(ctx context.Context, owner centerpolicy.Subject, 
 
 func (c *Client) ReadAgentEvents(ctx context.Context, q centerprotocol.AgentEventsRequest) (centerprotocol.AgentEvents, error) {
 	events, err := call[centerprotocol.AgentEvents](ctx, c, "read-agent-events", q)
-	switch {
-	case errors.Is(err, storeprotocol.ErrInvalid):
-		err = centerprotocol.ErrAgentEventsInvalid
-	case errors.Is(err, storeprotocol.ErrNotFound):
-		err = centerprotocol.ErrAgentEventsNotFound
-	case errors.Is(err, storeprotocol.ErrConflict):
-		err = centerprotocol.ErrAgentEventsCursor
-	}
-	return events, err
+	return events, storeprotocol.AgentEventsError(err)
 }
 
 func (c *Client) MessagePage(ctx context.Context, q storeprotocol.ChatMessageListRequest) (storeprotocol.ChatPage, error) {

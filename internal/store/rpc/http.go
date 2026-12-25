@@ -1,11 +1,8 @@
-// Package centerstoreunix adapts the Store contract over a private Unix socket.
-// It is a same-host development service: access to the socket grants trusted
-// Center service authority. Never expose this handler on a TCP listener.
+// Package rpc adapts Store business contracts to private HTTP routes.
 package rpc
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -18,17 +15,62 @@ import (
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
-type Store interface {
-	storeprotocol.Registry
-	storeprotocol.Dispatch
+// Backend is the complete set of capabilities required to mount Store RPC.
+// Only service composition needs the union. Consumers use narrower contracts.
+type Backend interface {
+	storeprotocol.Readiness
+	nodeStore
+	policyStore
+	chatStore
+	jobStore
 }
 
-// Handler must be served only on a private Unix socket, using Listen.
-func Handler(s Store) http.Handler {
+type nodeStore interface {
+	storeprotocol.Registry
+	storeprotocol.NodeAuthority
+	storeprotocol.Enrollment
+	storeprotocol.Workers
+	storeprotocol.WorkerEnrollment
+	storeprotocol.WorkerDirectory
+	centeridentity.BatchRegistry
+}
+
+type policyStore interface {
+	centerpolicy.Authority
+	storeprotocol.PolicyManagement
+	storeprotocol.AgentAccess
+}
+
+type chatStore interface {
+	centerprotocol.AgentEventSource
+	storeprotocol.Chat
+	storeprotocol.ToolHistory
+	storeprotocol.InboxQueue
+	storeprotocol.Workspaces
+}
+
+type jobStore interface {
+	storeprotocol.Dispatch
+	storeprotocol.ReadyExecutors
+	storeprotocol.SealedJobSubmitter
+	storeprotocol.SealedObjects
+	storeprotocol.UserJobs
+	storeprotocol.JobTools
+}
+
+// Handler contains privileged operations. Use the role-specific wrappers
+// before exposing any route to runtime or remote callers.
+func Handler(s Backend) http.Handler {
 	m := dispatchRoutes(s)
-	if ready, ok := s.(storeprotocol.ReadyExecutors); ok {
-		bind(m, "list-ready-executors", ready.ListReadyExecutors)
-	}
+	bind(m, "ready", func(ctx context.Context, _ struct{}) (struct{}, error) { return struct{}{}, s.Ready(ctx) })
+	bindNodes(m, s)
+	bindPolicy(m, s)
+	bindChat(m, s)
+	bindJobs(m, s)
+	return m
+}
+
+func bindNodes(m *http.ServeMux, s nodeStore) {
 	bind(m, "register", func(ctx context.Context, q storeprotocol.RegistrationRequest) (storeprotocol.Executor, error) {
 		return s.RegisterExecutor(ctx, q.Actor, q.ID, q.Name)
 	})
@@ -47,158 +89,114 @@ func Handler(s Store) http.Handler {
 	bind(m, "audit", func(ctx context.Context, q storeprotocol.AuditPageRequest) ([]storeprotocol.AuditEvent, error) {
 		return s.AuditAfter(ctx, q.Cursor, q.Limit)
 	})
-	if batch, ok := s.(centeridentity.BatchRegistry); ok {
-		bindLarge(m, "node-bindings", batch.Bindings)
-	}
-	if auth, ok := s.(storeprotocol.NodeAuthority); ok {
-		bind(m, "node-binding", auth.AuthoritativeBinding)
-	}
-	if policy, ok := s.(centerpolicy.Authority); ok {
-		bind(m, "evaluate-execution", policy.EvaluateExecution)
-	}
-	if enroll, ok := s.(storeprotocol.Enrollment); ok {
-		bind(m, "create-invite", func(ctx context.Context, q storeprotocol.InviteCreateRequest) (struct{}, error) {
-			return struct{}{}, enroll.CreateExecutorInvite(ctx, q.Actor, q.Spec)
-		})
-		bind(m, "redeem-invite", func(ctx context.Context, q storeprotocol.InviteRedeemRequest) (storeprotocol.Executor, error) {
-			return enroll.RedeemExecutorInvite(ctx, q.ID, q.TokenHash, q.KeyHash)
-		})
-		bindLarge(m, "publish-certificate", func(ctx context.Context, q storeprotocol.CertPublishRequest) ([]byte, error) {
-			return enroll.PublishExecutorCertificate(ctx, q.ID, q.TokenHash, q.KeyHash, q.Certificate)
-		})
-	}
-	if pol, ok := s.(interface {
-		ChangePolicyGrant(context.Context, storeprotocol.PolicyGrantChange) (uint64, error)
-		ChangePolicyDelegation(context.Context, storeprotocol.PolicyDelegationChange) (uint64, error)
-		ExecutionPolicy(context.Context, storeprotocol.ExecutionPolicyRequest) (storeprotocol.ExecutionPolicy, error)
-	}); ok {
-		bindLarge(m, "execution-policy", pol.ExecutionPolicy)
-		bind(m, "change-policy-grant", pol.ChangePolicyGrant)
-		bind(m, "change-policy-delegation", pol.ChangePolicyDelegation)
-	}
-	if access, ok := s.(interface {
-		AgentExecutorAccess(context.Context, storeprotocol.AgentExecutorAccessRequest) ([]storeprotocol.AgentExecutorPermission, error)
-		SetAgentExecutorAccess(context.Context, storeprotocol.AgentExecutorAccessUpdate) (storeprotocol.AgentExecutorPermission, error)
-	}); ok {
-		bindLarge(m, "agent-executor-access", access.AgentExecutorAccess)
-		bind(m, "set-agent-executor-access", access.SetAgentExecutorAccess)
-	}
-	if events, ok := s.(centerprotocol.AgentEventSource); ok {
-		bindLarge(m, "read-agent-events", events.ReadAgentEvents)
-	}
-	if chat, ok := s.(storeprotocol.Chat); ok {
-		bindLarge(m, "message-page", chat.MessagePage)
-		// Product chat: Unix / trusted Center only; never on NetworkHandler.
-		bind(m, "create-workspace", func(ctx context.Context, q storeprotocol.ChatWorkspaceCreateRequest) (storeprotocol.Workspace, error) {
-			return chat.CreateWorkspace(ctx, q.Owner, q.ID)
-		})
-		bind(m, "list-workspaces", func(ctx context.Context, q storeprotocol.ChatOwnerRequest) ([]storeprotocol.Workspace, error) {
-			return chat.ListWorkspaces(ctx, q.Owner)
-		})
-		bind(m, "create-agent", func(ctx context.Context, q storeprotocol.ChatAgentCreateRequest) (storeprotocol.Agent, error) {
-			return chat.CreateAgent(ctx, q.Owner, q.WorkspaceID, q.AgentID, q.Name)
-		})
-		bind(m, "list-agents", func(ctx context.Context, q storeprotocol.ChatAgentListRequest) ([]storeprotocol.Agent, error) {
-			return chat.ListAgents(ctx, q.Owner, q.WorkspaceID)
-		})
-		bindLarge(m, "append-message", func(ctx context.Context, q storeprotocol.ChatAppendRequest) (storeprotocol.ChatMessage, error) {
-			return chat.AppendMessage(ctx, q.Owner, q.Message)
-		})
-		bindLarge(m, "list-messages", func(ctx context.Context, q storeprotocol.ChatMessageListRequest) ([]storeprotocol.ChatMessage, error) {
-			return chat.ListMessages(ctx, q.Owner, q.WorkspaceID, q.AgentID, q.Limit)
-		})
-	}
-	if history, ok := s.(storeprotocol.ToolHistory); ok {
-		bind(m, "record-tool-call", func(ctx context.Context, q storeprotocol.ToolCallRecordRequest) (struct{}, error) {
-			return history.RecordToolCall(ctx, q.Origin, q.Call)
-		})
-		bind(m, "list-tool-calls", func(ctx context.Context, q storeprotocol.ChatMessageListRequest) ([]storeprotocol.ToolCall, error) {
-			return history.ListToolCalls(ctx, q.Owner, storeprotocol.ChatRef{WorkspaceID: q.WorkspaceID, AgentID: q.AgentID})
-		})
-	}
-	if workers, ok := s.(storeprotocol.Workers); ok {
-		bind(m, "register-worker", func(ctx context.Context, q storeprotocol.WorkerRegisterRequest) (storeprotocol.Worker, error) {
-			return workers.RegisterWorker(ctx, q.ID, q.KeyHash)
-		})
-		bind(m, "revoke-worker", func(ctx context.Context, q storeprotocol.LookupRequest) (storeprotocol.Worker, error) {
-			return workers.RevokeWorker(ctx, q.Key)
-		})
-		bind(m, "lookup-worker", func(ctx context.Context, q storeprotocol.LookupRequest) (storeprotocol.Worker, error) {
-			return workers.LookupWorker(ctx, q.Key)
-		})
-	}
-	if ws, ok := s.(interface {
-		CreateWorkerInvite(context.Context, string, storeprotocol.WorkerInvitationSpec) error
-		RedeemWorkerInvite(context.Context, string, [32]byte, [32]byte, ed25519.PublicKey) (storeprotocol.Worker, error)
-		PublishWorkerCertificate(context.Context, string, [32]byte, [32]byte, []byte) ([]byte, error)
-		BindWorkerSignKey(context.Context, string, ed25519.PublicKey) error
-		WorkerSignKey(context.Context, string) (ed25519.PublicKey, error)
-	}); ok {
-		bind(m, "create-worker-invite", func(ctx context.Context, q storeprotocol.WorkerInviteCreateRequest) (struct{}, error) {
-			return struct{}{}, ws.CreateWorkerInvite(ctx, q.Actor, q.Spec)
-		})
-		bind(m, "redeem-worker-invite", func(ctx context.Context, q storeprotocol.WorkerInviteRedeemRequest) (storeprotocol.Worker, error) {
-			return ws.RedeemWorkerInvite(ctx, q.ID, q.TokenHash, q.KeyHash, q.SignPub)
-		})
-		bindLarge(m, "publish-worker-certificate", func(ctx context.Context, q storeprotocol.WorkerCertPublishRequest) ([]byte, error) {
-			return ws.PublishWorkerCertificate(ctx, q.ID, q.TokenHash, q.KeyHash, q.Certificate)
-		})
-		bind(m, "bind-worker-sign-key", func(ctx context.Context, q storeprotocol.WorkerSignBindRequest) (struct{}, error) {
-			return struct{}{}, ws.BindWorkerSignKey(ctx, q.ID, q.SignPub)
-		})
-		bind(m, "worker-sign-key", func(ctx context.Context, q storeprotocol.LookupRequest) ([]byte, error) {
-			return ws.WorkerSignKey(ctx, q.Key)
-		})
-	}
+	bindLarge(m, "node-bindings", s.Bindings)
+	bind(m, "node-binding", s.AuthoritativeBinding)
+	bind(m, "register-worker", func(ctx context.Context, q storeprotocol.WorkerRegisterRequest) (storeprotocol.Worker, error) {
+		return s.RegisterWorker(ctx, q.ID, q.KeyHash)
+	})
+	bind(m, "revoke-worker", func(ctx context.Context, q storeprotocol.LookupRequest) (storeprotocol.Worker, error) {
+		return s.RevokeWorker(ctx, q.Key)
+	})
+	bind(m, "lookup-worker", func(ctx context.Context, q storeprotocol.LookupRequest) (storeprotocol.Worker, error) {
+		return s.LookupWorker(ctx, q.Key)
+	})
+	bind(m, "create-worker-invite", func(ctx context.Context, q storeprotocol.WorkerInviteCreateRequest) (struct{}, error) {
+		return struct{}{}, s.CreateWorkerInvite(ctx, q.Actor, q.Spec)
+	})
+	bind(m, "redeem-worker-invite", func(ctx context.Context, q storeprotocol.WorkerInviteRedeemRequest) (storeprotocol.Worker, error) {
+		return s.RedeemWorkerInvite(ctx, q.ID, q.TokenHash, q.KeyHash, q.SignPub)
+	})
+	bindLarge(m, "publish-worker-certificate", func(ctx context.Context, q storeprotocol.WorkerCertPublishRequest) ([]byte, error) {
+		return s.PublishWorkerCertificate(ctx, q.ID, q.TokenHash, q.KeyHash, q.Certificate)
+	})
+	bind(m, "bind-worker-sign-key", func(ctx context.Context, q storeprotocol.WorkerSignBindRequest) (struct{}, error) {
+		return struct{}{}, s.BindWorkerSignKey(ctx, q.ID, q.SignPub)
+	})
+	bind(m, "worker-sign-key", func(ctx context.Context, q storeprotocol.LookupRequest) ([]byte, error) {
+		return s.WorkerSignKey(ctx, q.Key)
+	})
 
-	if submit, ok := s.(storeprotocol.SealedJobSubmitter); ok {
-		bindLarge(m, "submit-sealed-job", submit.SubmitSealedJob)
-	}
-	if sealed, ok := s.(storeprotocol.SealedObjects); ok {
-		// Sealed content / logs: Unix / trusted Center only; never on NetworkHandler.
-		bindLarge(m, "put-sealed", func(ctx context.Context, q storeprotocol.SealedPutRequest) (struct{}, error) {
-			return struct{}{}, sealed.PutSealed(ctx, q.ID, q.Envelope)
-		})
-		bindLarge(m, "get-sealed", func(ctx context.Context, q storeprotocol.LookupRequest) (centersecret.Envelope, error) {
-			return sealed.GetSealed(ctx, q.Key)
-		})
-	}
-	if list, ok := s.(interface {
-		ListJobsForUser(context.Context, storeprotocol.JobsForUserRequest) (storeprotocol.JobPage, error)
-	}); ok {
-		bind(m, "list-jobs-for-user", list.ListJobsForUser)
-	}
-	if jobs, ok := s.(storeprotocol.JobTools); ok {
-		bind(m, "jobs-for-agent", jobs.JobsForAgent)
-		bind(m, "executors-for-agent", jobs.ExecutorsForAgent)
-		bindLarge(m, "publish-job-output", jobs.PublishJobOutput)
-		bind(m, "read-agent-job", jobs.ReadAgentJob)
-		bind(m, "cancel-agent-job", func(ctx context.Context, q storeprotocol.CancelAgentJobRequest) (storeprotocol.Job, error) {
-			return jobs.CancelAgentJob(ctx, q.Scope, q.ID)
-		})
-	}
-	if chat, ok := s.(storeprotocol.InboxQueue); ok {
-		bind(m, "next-inbox", chat.NextInbox)
-		bind(m, "acknowledge-inbox", chat.AcknowledgeInbox)
-		bind(m, "resolve-agent-scope", chat.ResolveAgentScope)
-		bind(m, "resolve-workspace-context", func(ctx context.Context, q storeprotocol.ChatAgentListRequest) (storeprotocol.WorkspaceContextRoute, error) {
-			return chat.ResolveWorkspaceContext(ctx, q.Owner, q.WorkspaceID)
-		})
-		bind(m, "resolve-agent-owner", func(ctx context.Context, q storeprotocol.AgentOwnerLookupRequest) (centerpolicy.Subject, error) {
-			return chat.ResolveAgentOwner(ctx, q.Ref, q.WorkerID)
-		})
-	}
-	if workspaces, ok := s.(interface {
-		WorkspaceAccess(context.Context, string) (centerprotocol.WorkspaceAccess, error)
-		HandoffWorkspace(context.Context, centerprotocol.WorkspaceHandoff) (struct{}, error)
-	}); ok {
-		bind(m, "workspace-access", func(ctx context.Context, q storeprotocol.LookupRequest) (centerprotocol.WorkspaceAccess, error) {
-			return workspaces.WorkspaceAccess(ctx, q.Key)
-		})
-		bind(m, "handoff-workspace", workspaces.HandoffWorkspace)
-	}
+	bind(m, "create-invite", func(ctx context.Context, q storeprotocol.InviteCreateRequest) (struct{}, error) {
+		return struct{}{}, s.CreateExecutorInvite(ctx, q.Actor, q.Spec)
+	})
+	bind(m, "redeem-invite", func(ctx context.Context, q storeprotocol.InviteRedeemRequest) (storeprotocol.Executor, error) {
+		return s.RedeemExecutorInvite(ctx, q.ID, q.TokenHash, q.KeyHash)
+	})
+	bindLarge(m, "publish-certificate", func(ctx context.Context, q storeprotocol.CertPublishRequest) ([]byte, error) {
+		return s.PublishExecutorCertificate(ctx, q.ID, q.TokenHash, q.KeyHash, q.Certificate)
+	})
+}
 
-	return m
+func bindPolicy(m *http.ServeMux, s policyStore) {
+	bind(m, "evaluate-execution", s.EvaluateExecution)
+	bindLarge(m, "execution-policy", s.ExecutionPolicy)
+	bind(m, "change-policy-grant", s.ChangePolicyGrant)
+	bind(m, "change-policy-delegation", s.ChangePolicyDelegation)
+	bindLarge(m, "agent-executor-access", s.AgentExecutorAccess)
+	bind(m, "set-agent-executor-access", s.SetAgentExecutorAccess)
+}
+
+func bindChat(m *http.ServeMux, s chatStore) {
+	bindLarge(m, "read-agent-events", s.ReadAgentEvents)
+	bindLarge(m, "message-page", s.MessagePage)
+	// Product chat: Unix / trusted Center only; never on NetworkHandler.
+	bind(m, "create-workspace", func(ctx context.Context, q storeprotocol.ChatWorkspaceCreateRequest) (storeprotocol.Workspace, error) {
+		return s.CreateWorkspace(ctx, q.Owner, q.ID)
+	})
+	bind(m, "list-workspaces", func(ctx context.Context, q storeprotocol.ChatOwnerRequest) ([]storeprotocol.Workspace, error) {
+		return s.ListWorkspaces(ctx, q.Owner)
+	})
+	bind(m, "create-agent", func(ctx context.Context, q storeprotocol.ChatAgentCreateRequest) (storeprotocol.Agent, error) {
+		return s.CreateAgent(ctx, q.Owner, q.WorkspaceID, q.AgentID, q.Name)
+	})
+	bind(m, "list-agents", func(ctx context.Context, q storeprotocol.ChatAgentListRequest) ([]storeprotocol.Agent, error) {
+		return s.ListAgents(ctx, q.Owner, q.WorkspaceID)
+	})
+	bindLarge(m, "append-message", func(ctx context.Context, q storeprotocol.ChatAppendRequest) (storeprotocol.ChatMessage, error) {
+		return s.AppendMessage(ctx, q.Owner, q.Message)
+	})
+	bindLarge(m, "list-messages", func(ctx context.Context, q storeprotocol.ChatMessageListRequest) ([]storeprotocol.ChatMessage, error) {
+		return s.ListMessages(ctx, q.Owner, q.WorkspaceID, q.AgentID, q.Limit)
+	})
+	bind(m, "record-tool-call", func(ctx context.Context, q storeprotocol.ToolCallRecordRequest) (struct{}, error) {
+		return s.RecordToolCall(ctx, q.Origin, q.Call)
+	})
+	bind(m, "list-tool-calls", func(ctx context.Context, q storeprotocol.ChatMessageListRequest) ([]storeprotocol.ToolCall, error) {
+		return s.ListToolCalls(ctx, q.Owner, storeprotocol.ChatRef{WorkspaceID: q.WorkspaceID, AgentID: q.AgentID})
+	})
+	bind(m, "next-inbox", s.NextInbox)
+	bind(m, "acknowledge-inbox", s.AcknowledgeInbox)
+	bind(m, "resolve-agent-scope", s.ResolveAgentScope)
+	bind(m, "resolve-workspace-context", func(ctx context.Context, q storeprotocol.ChatAgentListRequest) (storeprotocol.WorkspaceContextRoute, error) {
+		return s.ResolveWorkspaceContext(ctx, q.Owner, q.WorkspaceID)
+	})
+	bind(m, "resolve-agent-owner", func(ctx context.Context, q storeprotocol.AgentOwnerLookupRequest) (centerpolicy.Subject, error) {
+		return s.ResolveAgentOwner(ctx, q.Ref, q.WorkerID)
+	})
+	bind(m, "workspace-access", func(ctx context.Context, q storeprotocol.LookupRequest) (centerprotocol.WorkspaceAccess, error) {
+		return s.WorkspaceAccess(ctx, q.Key)
+	})
+	bind(m, "handoff-workspace", s.HandoffWorkspace)
+}
+
+func bindJobs(m *http.ServeMux, s jobStore) {
+	bind(m, "list-ready-executors", s.ListReadyExecutors)
+	bindLarge(m, "submit-sealed-job", s.SubmitSealedJob)
+	// Sealed content / logs: Unix / trusted Center only; never on NetworkHandler.
+	bindLarge(m, "put-sealed", func(ctx context.Context, q storeprotocol.SealedPutRequest) (struct{}, error) {
+		return struct{}{}, s.PutSealed(ctx, q.ID, q.Envelope)
+	})
+	bindLarge(m, "get-sealed", func(ctx context.Context, q storeprotocol.LookupRequest) (centersecret.Envelope, error) {
+		return s.GetSealed(ctx, q.Key)
+	})
+	bind(m, "list-jobs-for-user", s.ListJobsForUser)
+	bind(m, "jobs-for-agent", s.JobsForAgent)
+	bind(m, "executors-for-agent", s.ExecutorsForAgent)
+	bindLarge(m, "publish-job-output", s.PublishJobOutput)
+	bind(m, "read-agent-job", s.ReadAgentJob)
+	bind(m, "cancel-agent-job", func(ctx context.Context, q storeprotocol.CancelAgentJobRequest) (storeprotocol.Job, error) {
+		return s.CancelAgentJob(ctx, q.Scope, q.ID)
+	})
 }
 
 type callerKey struct{}

@@ -94,3 +94,34 @@ func TestInboxAndCancelRouting(t *testing.T) {
 		t.Fatal("subscriptions leaked")
 	}
 }
+
+func TestJobReaderRoutingAndRecovery(t *testing.T) {
+	h := newEventHub(nil)
+	reader, stop := h.subscribeID(h.jobReaders, "job")
+	cancel, release := h.subscribeCancel("job")
+	defer release()
+	h.notify(event.Event{Type: event.JobStateChanged, JobID: "other"})
+	if len(reader) != 0 {
+		t.Fatal("unrelated job woke reader")
+	}
+	for _, kind := range []event.Type{event.JobStateChanged, event.JobOutputUpdated} {
+		for range 2 {
+			h.notify(event.Event{Type: kind, JobID: "job"})
+		}
+		if len(reader) != 1 || len(cancel) != 0 {
+			t.Fatal("wrong wake group", kind)
+		}
+		<-reader
+	}
+	for _, up := range []bool{false, true} {
+		h.connected(up)
+		if len(reader) != 1 {
+			t.Fatal("reader missed stream transition")
+		}
+		<-reader
+	}
+	stop()
+	if len(h.jobReaders) != 0 {
+		t.Fatal("job watcher leaked")
+	}
+}

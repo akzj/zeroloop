@@ -22,11 +22,7 @@ func EnrollmentHandler(authority storeprotocol.NodeAuthority) http.Handler {
 	return m
 }
 
-type workerDirectory interface {
-	WorkerExecutors(ctx context.Context, worker string, origin storeprotocol.ChatOrigin) ([]storeprotocol.AvailableExecutor, error)
-}
-
-func workerDirectoryHandler(worker string, directory workerDirectory) http.Handler {
+func workerDirectoryHandler(worker string, directory storeprotocol.WorkerDirectory) http.Handler {
 	m := http.NewServeMux()
 	bind(m, "worker-executors", func(ctx context.Context, q storeprotocol.ChatOrigin) ([]storeprotocol.AvailableExecutor, error) {
 		if !centeridentity.ValidNodeID(worker) {

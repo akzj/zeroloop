@@ -80,7 +80,7 @@ func (j *JSON) Attach(ctx context.Context, executorID, centerID string) (storepr
 	next := j.state
 	next.Sessions = cloneMap(next.Sessions)
 	next.Sessions[executorID] = current
-	changes := next.retireOffers(prior)
+	changes := j.retireOffers(&next, prior)
 	if err := j.publish(next, changes...); err != nil {
 		return storeprotocol.Session{}, err
 	}
@@ -102,7 +102,7 @@ func (j *JSON) Detach(ctx context.Context, session storeprotocol.Session) error 
 	next.Sessions = cloneMap(next.Sessions)
 	current.Closed = true
 	next.Sessions[session.ExecutorID] = current
-	changes := next.retireOffers(session)
+	changes := j.retireOffers(&next, session)
 	return j.publish(next, changes...)
 }
 
@@ -117,14 +117,17 @@ func (j *JSON) Expire(ctx context.Context) (int, error) {
 	var changes []event.Event
 	now := j.now()
 	next := j.state
-	for _, job := range j.state.Jobs {
-		if (job.State == storeprotocol.Claimed || job.State == storeprotocol.Accepted) && deadlinePassed(job, now) {
-			if len(changes) == 0 {
-				next.Jobs = cloneMap(j.state.Jobs)
+	for _, ids := range j.active {
+		for id := range ids {
+			job := j.state.Jobs[id]
+			if (job.State == storeprotocol.Claimed || job.State == storeprotocol.Accepted) && deadlinePassed(job, now) {
+				if len(changes) == 0 {
+					next.Jobs = cloneMap(j.state.Jobs)
+				}
+				job.State = storeprotocol.ResultUnknown
+				next.Jobs[job.Spec.ID] = job
+				changes = append(changes, jobChange(job, event.JobStateChanged))
 			}
-			job.State = storeprotocol.ResultUnknown
-			next.Jobs[job.Spec.ID] = job
-			changes = append(changes, jobChange(job, event.JobStateChanged))
 		}
 	}
 	if len(changes) == 0 {
@@ -142,14 +145,17 @@ func deadlinePassed(job storeprotocol.Job, now time.Time) bool {
 
 // retireOffers makes all unresolved offers from a fenced connection explicitly
 // uncertain, in the same state transition that removes its access.
-func (s *snapshot) retireOffers(prior storeprotocol.Session) []event.Event {
+func (j *JSON) retireOffers(s *snapshot, prior storeprotocol.Session) []event.Event {
 	var changes []event.Event
 	if prior.Epoch == 0 {
 		return nil
 	}
-	s.Jobs = cloneMap(s.Jobs)
-	for _, job := range s.Jobs {
+	for id := range j.active[prior.ExecutorID] {
+		job := s.Jobs[id]
 		if job.IssuedTo == prior && (job.State == storeprotocol.Claimed || job.State == storeprotocol.Accepted) {
+			if len(changes) == 0 {
+				s.Jobs = cloneMap(s.Jobs)
+			}
 			job.State = storeprotocol.ResultUnknown
 			s.Jobs[job.Spec.ID] = job
 			changes = append(changes, jobChange(job, event.JobStateChanged))
@@ -245,18 +251,12 @@ func (j *JSON) checkSession(ctx context.Context, s storeprotocol.Session) error 
 }
 
 func (j *JSON) writeJob(job storeprotocol.Job) (storeprotocol.Job, error) {
-	if err := j.prepareJobCompletion(job); err != nil {
-		return storeprotocol.Job{}, err
-	}
 	next := j.state
 	next.Jobs = cloneMap(next.Jobs)
 	next.Jobs[job.Spec.ID] = job
 	changes := []event.Event{jobChange(job, event.JobStateChanged)}
 	if job.CancelRequested && !j.state.Jobs[job.Spec.ID].CancelRequested {
 		changes = append(changes, jobChange(job, event.JobCancelRequested))
-	}
-	if hasJobCompletion(job) {
-		changes = append(changes, inboxAvailable(job.Spec.Authorization.WorkspaceID, job.Spec.WorkerID))
 	}
 	if err := j.publish(next, changes...); err != nil {
 		return storeprotocol.Job{}, err

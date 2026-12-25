@@ -3,6 +3,7 @@ package center
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
@@ -11,7 +12,7 @@ import (
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
-func agentToolsHandler(identity *centeridentity.Authenticator, st *storeclient.Client) http.Handler {
+func agentToolsHandler(identity *centeridentity.Authenticator, st *storeclient.Client, hub *eventHub) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -24,6 +25,7 @@ func agentToolsHandler(identity *centeridentity.Authenticator, st *storeclient.C
 			return
 		}
 		var q struct {
+			centerprotocol.JobWait
 			storeprotocol.ChatRef
 			ExecutorID string `json:"executor_id"`
 			Cursor     string `json:"cursor"`
@@ -37,9 +39,8 @@ func agentToolsHandler(identity *centeridentity.Authenticator, st *storeclient.C
 			return
 		}
 		ctx := r.Context()
-		scope, err := st.ResolveAgentScope(ctx, storeprotocol.ChatOrigin{
-			ChatRef: q.ChatRef, WorkerID: p.Node().ID, EventID: r.Header.Get("X-Zeroloop-Source-Event"),
-		})
+		origin := storeprotocol.ChatOrigin{ChatRef: q.ChatRef, WorkerID: p.Node().ID, EventID: r.Header.Get("X-Zeroloop-Source-Event")}
+		scope, err := st.ResolveAgentScope(ctx, origin)
 		if err != nil {
 			writeAgentToolError(w, err)
 			return
@@ -54,7 +55,37 @@ func agentToolsHandler(identity *centeridentity.Authenticator, st *storeclient.C
 		case centerprotocol.ToolCancelJob:
 			result, err = st.CancelAgentJob(ctx, scope, q.JobID)
 		case centerprotocol.ToolReadJob:
-			result, err = st.ReadAgentJob(ctx, storeprotocol.JobReadRequest{Scope: scope, ID: q.JobID})
+			if q.WaitMS < 0 || q.WaitMS > centerprotocol.MaxJobWaitMS {
+				err = storeprotocol.ErrInvalid
+				break
+			}
+			var wake <-chan struct{}
+			if q.WaitMS > 0 {
+				// Subscribe before reading to close the gap between snapshot and wait.
+				ch, stop := hub.subscribeID(hub.jobReaders, q.JobID)
+				defer stop()
+				wake = ch
+			}
+			read, readErr := st.ReadAgentJob(ctx, storeprotocol.JobReadRequest{Scope: scope, ID: q.JobID})
+			result, err = read, readErr
+			if err != nil || !q.Unchanged(read.Job) {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-wake:
+			case <-time.After(time.Duration(q.WaitMS) * time.Millisecond):
+			}
+			if identity.Recheck(ctx, p) != nil {
+				http.Error(w, "node not admitted", http.StatusForbidden)
+				return
+			}
+			scope, err = st.ResolveAgentScope(ctx, origin)
+			if err == nil {
+				scope.ExecutorID = q.ExecutorID
+				result, err = st.ReadAgentJob(ctx, storeprotocol.JobReadRequest{Scope: scope, ID: q.JobID})
+			}
 		case centerprotocol.ToolSendTo:
 			result, err = sendAgentMessage(ctx, st, scope, q.Recipient, q.Message, q.DeliveryID)
 		default:

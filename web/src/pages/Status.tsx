@@ -32,11 +32,22 @@ export function Snapshot({ data }: { data: RuntimeStatus }) {
       <p>{number.format(center.events_received)} events received · {number.format(center.stream_connections)} stream connections since startup</p>
     </section>
     <section className={styles.panel}>
+      <h2>Node identity checks</h2>
+      <Counts values={{
+        Batches: data.node_checks.batches,
+        'Invalid connections closed': data.node_checks.invalid_disconnects,
+        'Closed on lookup failure': data.node_checks.unavailable_disconnects,
+      }} />
+      <p>Slowest batch including retries · {millis(data.node_checks.max_us)} ms</p>
+    </section>
+    <section className={styles.panel}>
       <h2>Store event bus</h2>
+      {bus ? <>
       <Counts values={{ Subscribers: bus.subscribers, Published: bus.published, 'Dropped deliveries': bus.dropped }} />
       <p className={bus.dropped ? styles.warning : undefined}>
         {bus.dropped ? 'At least one subscriber queue filled since Store startup. Check consumer latency.' : 'Shared across all Center instances.'}
       </p>
+      </> : <p className={styles.warning}>Event bus metrics unavailable. Showing local Center metrics.</p>}
     </section>
     <section className={styles.panel}>
       <h2>Store RPC</h2>

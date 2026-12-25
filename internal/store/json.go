@@ -57,6 +57,7 @@ type JSON struct {
 	poisoned bool
 	now      func() time.Time
 	events   event.Publisher
+	active   map[string]map[string]struct{} // executor -> unfinished jobs, under mu
 }
 
 var _ storeprotocol.Registry = (*JSON)(nil)
@@ -71,7 +72,7 @@ func OpenJSONWithEvents(path string, events event.Publisher) (*JSON, error) {
 	if err != nil {
 		return nil, err
 	}
-	j := &JSON{events: events, path: abs, now: time.Now, state: snapshot{Version: snapshotVersion, Executors: map[string]storeprotocol.Executor{}}}
+	j := &JSON{active: make(map[string]map[string]struct{}), events: events, path: abs, now: time.Now, state: snapshot{Version: snapshotVersion, Executors: map[string]storeprotocol.Executor{}}}
 	if err := j.prepareChat(); err != nil {
 		return nil, err
 	}
@@ -92,6 +93,7 @@ func OpenJSONWithEvents(path string, events event.Publisher) (*JSON, error) {
 		return nil, errors.New("invalid registry snapshot")
 	}
 	j.state = s
+	j.rebuildActive()
 	return j, nil
 }
 
@@ -147,6 +149,12 @@ func (s snapshot) valid() bool {
 		replayed[event.ExecutorID] = node
 	}
 	return maps.Equal(s.Executors, replayed) && s.validDispatch() && s.validEnrollment() && s.Policy.valid() && s.validWorkers() && s.validEnvelopes() && s.validSealed()
+}
+
+func (j *JSON) Ready(ctx context.Context) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.check(ctx)
 }
 
 func (j *JSON) check(ctx context.Context) error {
@@ -235,7 +243,7 @@ func (j *JSON) commit(node storeprotocol.Executor, actorID string, action storep
 	next := recordNode(j.state, node, actorID, action, j.now())
 	var changes []event.Event
 	if node.State != storeprotocol.Active {
-		changes = next.retireOffers(next.Sessions[node.ID])
+		changes = j.retireOffers(&next, next.Sessions[node.ID])
 	}
 	if err := j.publish(next, changes...); err != nil {
 		return storeprotocol.Executor{}, err
@@ -244,6 +252,20 @@ func (j *JSON) commit(node storeprotocol.Executor, actorID string, action storep
 }
 
 func (j *JSON) publish(next snapshot, changes ...event.Event) error {
+	// Mark before commit. Recovery always checks the committed job state.
+	for _, change := range changes {
+		if change.Type != event.JobStateChanged {
+			continue
+		}
+		job := next.Jobs[change.JobID]
+		if !hasJobNotice(job) {
+			continue
+		}
+		if err := j.prepareJobNotice(job); err != nil {
+			return fmt.Errorf("%w: prepare job notice: %v", storeprotocol.ErrUnavailable, err)
+		}
+		changes = append(changes, inboxAvailable(job.Spec.Authorization.WorkspaceID, job.Spec.WorkerID))
+	}
 	renamed, err := j.persist(next)
 	if err != nil {
 		// If rename succeeded but its durability is uncertain, do not serve
@@ -253,6 +275,9 @@ func (j *JSON) publish(next snapshot, changes ...event.Event) error {
 	}
 	j.state = next
 	for _, change := range changes {
+		if change.Type == event.JobStateChanged {
+			j.indexJob(next.Jobs[change.JobID])
+		}
 		j.emit(change)
 	}
 	return nil

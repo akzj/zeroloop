@@ -25,12 +25,13 @@ const (
 
 type workspaceChat struct {
 	storeprotocol.Workspace
-	Format          int                           `json:"format"`
-	WorkerID        string                        `json:"worker_id,omitempty"`
-	Agents          map[string]agentChat          `json:"agents"`
-	Inbox           []storeprotocol.InboxDelivery `json:"inbox,omitempty"`
-	ReceivedThrough uint64                        `json:"received_through,omitempty"`
-	JobEvents       map[string]bool               `json:"job_events,omitempty"`
+	Format           int                           `json:"format"`
+	WorkerID         string                        `json:"worker_id,omitempty"`
+	Agents           map[string]agentChat          `json:"agents"`
+	Inbox            []storeprotocol.InboxDelivery `json:"inbox,omitempty"`
+	ReceivedThrough  uint64                        `json:"received_through,omitempty"`
+	UnknownJobEvents map[string]bool               `json:"unknown_job_events,omitempty"`
+	JobEvents        map[string]bool               `json:"job_events,omitempty"`
 }
 
 type agentChat struct {

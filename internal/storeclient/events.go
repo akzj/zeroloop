@@ -4,30 +4,27 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"math/rand/v2"
 	"net/http"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/event"
+	"github.com/akzj/zeroloop/internal/retry"
 )
 
 // WatchEvents shares a single stream across the Center. Every transition
 // triggers reconciliation because hints may be lost across connections.
 func (c *Client) WatchEvents(ctx context.Context, connected func(bool), deliver func(event.Event)) {
-	delay := time.Second
+	var backoff retry.Backoff
 	for ctx.Err() == nil {
 		c.streamEvents(ctx, func(up bool) {
 			if up {
-				delay = time.Second
+				backoff.Reset()
 			}
 			connected(up)
 		}, deliver)
-		select {
-		case <-ctx.Done():
+		if backoff.Wait(ctx) != nil {
 			return
-		case <-time.After(delay/2 + rand.N(delay/2)):
 		}
-		delay = min(2*delay, 10*time.Second)
 	}
 }
 

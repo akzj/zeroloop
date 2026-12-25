@@ -81,7 +81,7 @@ mTLS 凭据走 CLI（或 Admin 下发的 PEM）；`worker.json` 的 `base_url` /
 - `exec_command` 需要对应用户、Agent、Executor 的 `shell` 授权。Executor 在宿主机使用 Bash 执行，工作目录由 `-shell-dir` 指定，默认为进程启动目录，单次最长两分钟。脚本适用 Executor 服务账号的文件和网络权限。Worker 签名并密封传输脚本，Executor 将输出密封后写入 Center Store。开发聊天和 Worker 会话文件会保留对话与工具调用结果。
 - `base_url` 指向模型上游，通常包含 `/v1`。可选 `ca_file` 指定私有 CA（相对路径以配置文件所在目录为准）；仍校验主机名，不跟随重定向。`api_key_env` 是环境变量名，不是密钥；无认证的模型可省略。不会回退到 SDK 的默认地址、密钥或全局请求头。
 - `timeout_seconds` 默认 60，范围 1–240。Center Hub 回合超时为 60s，需与模型超时匹配。
-- Web 发送返回 `202 Accepted` 和已入队的消息。Center 为每个 Workspace 持久绑定一个 Worker。用户消息、Agent 间消息和任务完成事件在同一队列以 `workspace_seq` 排序，并按目标 Agent 独立分配 `agent_seq`。Center 批量推送，Worker 校验两层序号并持久写入目标邮箱后累计确认。断线重连从确认位置续传，同一事件重投沿用原 ID 和两个序号。模型和其他 Agent 的运行独立于投递序号。Agent 通过 `send_to` 发布用户可见消息。终态任务通过同一邮箱发送 `job_finished` 事件，包含任务 ID、状态及可用的退出码，读取输出仍用 `read_job`。
+- Web 发送返回 `202 Accepted` 和已入队的消息。Center 为每个 Workspace 持久绑定一个 Worker。用户消息、Agent 间消息和任务完成事件在同一队列以 `workspace_seq` 排序，并按目标 Agent 独立分配 `agent_seq`。Center 批量推送，Worker 校验两层序号并持久写入目标邮箱后累计确认。断线重连从确认位置续传，同一事件重投沿用原 ID 和两个序号。模型和其他 Agent 的运行独立于投递序号。Agent 通过 `send_to` 发布用户可见消息。结果未知时通过同一邮箱发送 `job_result_unknown`，停止轮询、报告不确定性，禁止自动重复执行。迟到结果仍可送达。终态任务通过同一邮箱发送 `job_finished` 事件，包含任务 ID、状态及可用的退出码，读取输出仍用 `read_job`。
 
 Executor 侧可用 `-replay-file` 持久化重放守卫，并从 Center `GET /v1/workers/{id}/sign-pub` 拉取 Worker 签名公钥。远端任务执行见 [Center 架构](CENTER-ARCHITECTURE.md)。
 

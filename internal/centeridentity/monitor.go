@@ -2,6 +2,7 @@ package centeridentity
 
 import (
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"sync"
@@ -9,6 +10,19 @@ import (
 )
 
 const MaxBatch = 512
+
+type MonitorStats struct {
+	Batches     uint64 `json:"batches"`
+	MaxMicros   int64  `json:"max_us"`
+	Unavailable uint64 `json:"unavailable_disconnects"`
+	Invalid     uint64 `json:"invalid_disconnects"`
+}
+
+func (m *Monitor) Stats() MonitorStats {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.stats
+}
 
 // BatchRegistry returns authoritative bindings in request order.
 type BatchRegistry interface {
@@ -24,6 +38,7 @@ type watch struct {
 // authenticates against the registry, independently of the monitor.
 type Monitor struct {
 	mu       sync.Mutex
+	stats    MonitorStats
 	active   map[Node]map[*watch]struct{}
 	dirty    map[Node]bool
 	wake     chan struct{}
@@ -99,27 +114,68 @@ func (m *Monitor) check(ctx context.Context, all bool) {
 	}
 	clear(m.dirty)
 	m.mu.Unlock()
-	// Bound the entire sweep even if the Store stops responding.
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
+	// Limit concurrent RPCs. Queue time must not consume another batch's
+	// timeout. No principal is authorized on the strength of a cached sweep.
+	slots := make(chan struct{}, 4)
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	for batch := range slices.Chunk(nodes, MaxBatch) {
-		bindings, err := m.registry.Bindings(ctx, batch)
-		now := time.Now()
-		m.mu.Lock()
-		for i, n := range batch {
-			for _, w := range snapshot[n] {
-				if _, ok := m.active[n][w]; !ok {
-					continue
-				}
-				if err != nil || len(bindings) != len(batch) || !w.principal.matches(bindings[i], now) {
-					delete(m.active[n], w)
-					close(w.invalid)
-				}
-			}
-			if len(m.active[n]) == 0 {
-				delete(m.active, n)
+		select {
+		case <-ctx.Done():
+			return
+		case slots <- struct{}{}:
+		}
+		wg.Go(func() {
+			defer func() { <-slots }()
+			m.checkBatch(ctx, batch, snapshot)
+		})
+	}
+}
+
+func (m *Monitor) checkBatch(ctx context.Context, batch []Node, snapshot map[Node][]*watch) {
+	start := time.Now()
+	var bindings []Binding
+	var err error
+	for attempt := 0; attempt < 2; attempt++ {
+		call, cancel := context.WithTimeout(ctx, time.Second)
+		bindings, err = m.registry.Bindings(call, batch)
+		cancel()
+		if err == nil || ctx.Err() != nil || errors.Is(err, ErrDenied) {
+			break
+		}
+		if attempt == 0 {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(100 * time.Millisecond):
 			}
 		}
-		m.mu.Unlock()
 	}
+	if ctx.Err() != nil {
+		return
+	}
+	now := time.Now()
+	m.mu.Lock()
+	m.stats.Batches++
+	m.stats.MaxMicros = max(m.stats.MaxMicros, time.Since(start).Microseconds())
+	for i, n := range batch {
+		for _, w := range snapshot[n] {
+			if _, ok := m.active[n][w]; !ok {
+				continue
+			}
+			if err != nil || len(bindings) != len(batch) || !w.principal.matches(bindings[i], now) {
+				if err != nil || len(bindings) != len(batch) {
+					m.stats.Unavailable++
+				} else {
+					m.stats.Invalid++
+				}
+				delete(m.active[n], w)
+				close(w.invalid)
+			}
+		}
+		if len(m.active[n]) == 0 {
+			delete(m.active, n)
+		}
+	}
+	m.mu.Unlock()
 }

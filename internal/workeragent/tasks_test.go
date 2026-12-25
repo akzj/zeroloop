@@ -192,3 +192,41 @@ func (f jobFixture) SealInput(_ context.Context, _ keyservice.Job, _ string, pla
 	env.WrappedKey = []byte("vault:v1:fixture")
 	return env, err
 }
+
+func TestJobWaitCursorAndUnknown(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var q toolRequest
+		if err := json.NewDecoder(r.Body).Decode(&q); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		j := centerprotocol.Job{State: centerprotocol.Accepted, CancelRequested: true}
+		switch calls.Add(1) {
+		case 1:
+			if q.WaitMS != 0 {
+				t.Error("initial read waited")
+			}
+		case 2:
+			if q.WaitMS != centerprotocol.MaxJobWaitMS || !q.Unchanged(j) {
+				t.Errorf("missing wait cursor %+v", q)
+			}
+			j.State = centerprotocol.ResultUnknown
+			if q.Unchanged(j) {
+				t.Error("unknown must never wait")
+			}
+		default:
+			t.Error("repeated read after uncertainty")
+			w.WriteHeader(400)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(centerprotocol.JobRead{Job: j})
+	}))
+	defer srv.Close()
+	tool := taskTools{jobs: &JobClient{KeyService: jobFixture{}}, control: &toolClient{http: srv.Client(), base: srv.URL}}
+	_, err := tool.readJob(t.Context(), "source", toolRequest{JobID: "job"}, 0, 128, execCommandWait, true)
+	if err != nil || calls.Load() != 2 {
+		t.Fatalf("calls=%d err=%v", calls.Load(), err)
+	}
+}

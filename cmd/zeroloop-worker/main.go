@@ -175,7 +175,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		Post:           sess.Post,
 		InspectContext: sess.ContextUsage,
 	}
-	if err := client.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+	if err := client.RunUntilStopped(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(log, err)
 		return 1
 	}

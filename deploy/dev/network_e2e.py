@@ -252,7 +252,7 @@ def run(state, dex):
                           state_directory=str(dirs["stream-center"]),
                           store_network_config=dial("stream-center", "store"),
                           enrollment_network_config=dial("stream-center", "enrollment"))
-        start("stream-center", [binary("center"), "-config", configure("stream-center", stream_cfg)], center_env)
+        stream_center = start("stream-center", [binary("center"), "-config", configure("stream-center", stream_cfg)], center_env)
         start("viewer", [binary("viewer"), "-listen", public["viewer"], "-origin", stack.viewer, "-tls-cert", cert,
               "-tls-key", key, "-oidc-issuer", stack.issuer, "-oidc-client-id", "viewer",
               "-key-service-network-config", dial("viewer", "key-service"), "-embed-origin", stack.center],
@@ -320,6 +320,7 @@ def run(state, dex):
         for peer in ("dispatch", "worker", "key-service", "enrollment"):
             reject(404, peer, "store", "/v1/node-bindings", [])
             reject(404, peer, "store", "/v1/event-stats", {})
+            reject(404, peer, "store", "/v1/ready", {})
             reject(404, peer, "store", "/v1/events")
             reject(404, peer, "store", "/v1/list-ready-executors", {"center_id": "center"})
         reject(403, "center", "store", "/v1/list-ready-executors", {"center_id": "stream-center"})
@@ -444,8 +445,8 @@ def run(state, dex):
                          "Executor saved final result while Center was offline")
                 center = start("center-dispatch-restart", center_args, center_env)
                 wait_for(lambda: probe(public["center"]), "restarted Center")
-                stop(worker)
-                worker = start("worker-after-center-restart", worker_args(active), osenv)
+                wait_for(lambda: json.loads(request(stack.center, "/v1/admin/status"))["center"]["worker_relays"] == 1,
+                         "Worker reconnected without restart")
 
             def finished():
                 assert executor.poll() is None and worker.poll() is None, "node exited during execution"
@@ -623,15 +624,33 @@ def run(state, dex):
         owner_progress(disconnect=True)
         print("Viewer progress, refresh, disconnect and single execution verified", flush=True)
 
+        def health(origin, path):
+            try:
+                with browser.open(origin + path, timeout=3) as response:
+                    assert response.read() == b""
+                    return response.status
+            except urllib.error.HTTPError as error:
+                return error.code
+
         stop(store)
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            for origin in (stack.center, stream_origin):
+                assert health(origin, "/livez") == 200 and health(origin, "/readyz") == 503
+            assert all(p.poll() is None for p in (center, stream_center, worker, executor))
+            time.sleep(.25)
         start("store-restart", store_args, osenv)
         wait_for(lambda: probe(endpoints["store"]), "restarted Store")
+        for origin in (stack.center, stream_origin):
+            wait_for(lambda: health(origin, "/readyz") == 200, "Center readiness restored")
         try:
             request(stack.center, "/v1/session")
             raise AssertionError("ephemeral Store session survived restart")
         except urllib.error.HTTPError as error:
             assert error.code == 401, error
         stack.login(browser, stack.center, True)
+        wait_for(lambda: json.loads(request(stack.center, "/v1/admin/status"))["center"]["worker_relays"] == 1,
+                 "Worker reconnected after Store outage")
         assert request(stack.viewer, viewer_path) == output
         assert any(item["spec"]["id"] == job_id for item in json.loads(request(stack.center, "/v1/jobs"))["jobs"])
         with stream_events(agent + "/events") as live:

@@ -1,17 +1,31 @@
 # 运行与排障
 
+## 存活与就绪
+
+在 Center Web 监听上使用 GET 或 HEAD。两个探针无需登录，响应无正文，禁止缓存。
+
+| 路径 | 判定 | 用途 |
+| --- | --- | --- |
+| `/livez` | Web 监听可处理请求时返回 200 | 判断 Center 进程是否能响应 |
+| `/readyz` | 1 秒内 Store 通过当前状态检查返回 200，否则返回 503 | 判断当前副本能否访问权威状态 |
+
+单独断开事件流时，普通 RPC 仍能完成补查，就绪探针可以继续返回 200。就绪检查不写盘，也不测试 IdP、Viewer 或模型服务。不要因 Store 故障循环重启 Center。
+
+遇到 `sweep.unavailable`，先查 Store 监听、证书配置和磁盘错误。过期扫描会退避重试，恢复后记录 `sweep.recovered`。若 Store 在文件替换后无法确认落盘，先核实存储状态并重新打开 Store。Store 重启会清除内存登录会话，浏览器需重新登录。Worker 保留本地 Engine，连接断开会自动重连，明确拒绝准入时退出。
+
 ## 从状态接口判断影响范围
 
 管理员登录后，从顶部 **Status** 打开 `/app/status`。页面默认每次请求结束 10 秒后再刷新。取消勾选 **Every 10s** 可暂停定时刷新，点击 **Refresh** 可立即取样。页面隐藏时停止请求，返回时重新读取。读取失败会清除旧快照，避免把历史数据当成当前状态。
 
 先看 Center 标识和事件流连接，再看 Store 的丢弃次数。RPC 表按错误数、调用次数降序排列，平均耗时取累计微秒数除以调用次数，再换算为毫秒。若负载均衡将两次请求发送到不同副本，Center 与 RPC 统计不能直接相减。
 
-使用 Center 管理员的 OIDC 会话访问 `GET /v1/admin/status`。响应为禁止缓存的 JSON。未登录返回 401，普通用户返回 403，读取总线状态失败返回 503。接口本身依赖 Store，不适合作为进程存活探针。
+使用 Center 管理员的 OIDC 会话访问 `GET /v1/admin/status`。响应为禁止缓存的 JSON。未登录返回 401，普通用户返回 403，管理员会话通过后若总线统计不可读，仍返回 200 和本地指标，`event_bus` 为 `null`。无法验证管理员会话时拒绝访问，页面清除旧数据。
 
 | 字段 | 范围与读法 |
 | --- | --- |
 | `center_id` | 响应请求的 Center 配置标识。 |
 | `center` | 当前副本的 `stream_online`、累计建流次数 `stream_connections` 和接收提示数 `events_received`。当前订阅数分为 `executor_connections`、`worker_relays`、`chat_streams`、`active_dispatches`。同一节点的新旧连接可能短暂重叠。 |
+| `node_checks` | 当前副本完成的批次 `batches`、含重试的最慢批次微秒数 `max_us`，以及因身份无效或查证失败关闭的连接数 `invalid_disconnects` 和 `unavailable_disconnects`。 |
 | `store_rpc` | 当前 Center 的 Store 客户端按操作累计 `calls`、`errors`、`not_found`、`total_us`、`max_us`。空收件箱等未找到结果单独计数。查询本接口也会增加 `event-stats` 调用次数。 |
 | `event_bus` | Store 进程的发布次数 `published`、按订阅计的丢弃次数 `dropped`、当前订阅数 `subscribers`。多个 Center 看到同一组 Store 计数。 |
 
@@ -32,3 +46,7 @@ Center、Store、Worker 和 Executor 使用标准库 slog 向标准错误输出 
 [CI 工作流](../.github/workflows/ci.yml) 在 main 推送、拉取请求或手动运行时分别检查 Go、前端与集成环境。前端从锁文件安装并比对内嵌构建产物。集成任务运行[私网 mTLS 与独立 Compose 测试](../deploy/dev/README.md)。
 
 本地运行 `go test -count=1 -v ./internal/center ./internal/centeridentity -run 'TestEventHubScale|TestMonitorScale'`。身份复查测试模拟单个 Center 的 5,000 个不同节点，每轮 10 次批量调用。事件分发测试另行模拟多副本和浏览器订阅。两者都不包含真实公网、TLS 握手与 Store 持久化成本。
+
+`go test ./internal/store -run '^$' -bench BenchmarkIdleHistory -benchmem` 分别生成 1 万、10 万和 100 万条已完成任务。每次计时执行一次过期扫描和一次待派发列表查询。该测试只衡量无活跃任务的内存查询，排除建表、索引重建、RPC 和磁盘写入。全量 JSON 提交的成本仍随历史增长。
+
+`TestSweepRecovery` 使用 Go 虚拟时钟模拟 5、30、120 秒不可用。`TestMonitorScaleLatency` 模拟 20、100、200 毫秒单批延迟。私网端到端测试另行停止真实 Store 至少 5 秒，检查两个 Center 的探针、Worker 重连与恢复后的新任务。

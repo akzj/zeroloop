@@ -32,6 +32,7 @@ type toolClient struct {
 }
 
 type toolRequest struct {
+	centerprotocol.JobWait
 	Cursor string `json:"cursor,omitempty"`
 	centerprotocol.ChatRef
 	ExecutorID string `json:"executor_id"`
@@ -338,12 +339,11 @@ func (t taskTools) readJob(ctx context.Context, source string, q toolRequest, of
 				EOF        bool   `json:"eof"`
 			}{status(read.Job), chunk, end, finished && end >= len(plain)}, nil
 		}
-		timer := time.NewTimer(min(250*time.Millisecond, time.Until(deadline)))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return nil, ctx.Err()
-		case <-timer.C:
+		q.JobWait = centerprotocol.JobWait{
+			WaitMS:      min(centerprotocol.MaxJobWaitMS, max(1, time.Until(deadline).Milliseconds())),
+			AfterState:  read.Job.State,
+			AfterBytes:  read.Job.OutputBytes,
+			AfterCancel: read.Job.CancelRequested,
 		}
 	}
 }

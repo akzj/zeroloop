@@ -1,9 +1,10 @@
 package centerprotocol
 
 import (
+	"time"
+
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
-	"time"
 )
 
 type Session struct {
@@ -87,6 +88,22 @@ type JobOutputUpdate struct {
 	DispatchID string
 	Size       int
 	Envelope   centersecret.Envelope
+}
+
+const MaxJobWaitMS = 1500
+
+// JobWait describes the last snapshot seen by a Worker. It grants no access.
+type JobWait struct {
+	WaitMS      int64    `json:"wait_ms,omitempty"`
+	AfterState  JobState `json:"after_state,omitempty"`
+	AfterBytes  int      `json:"after_bytes,omitempty"`
+	AfterCancel bool     `json:"after_cancel,omitempty"`
+}
+
+func (w JobWait) Unchanged(j Job) bool {
+	active := j.State == Pending || j.State == Claimed || j.State == Accepted
+	return active && w.WaitMS > 0 && w.AfterState == j.State &&
+		w.AfterBytes == j.OutputBytes && w.AfterCancel == j.CancelRequested
 }
 
 type JobRead struct {

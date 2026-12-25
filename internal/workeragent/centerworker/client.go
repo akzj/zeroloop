@@ -5,11 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
-
+	"github.com/akzj/zeroloop/internal/retry"
 	"github.com/akzj/zeroloop/protocol"
 	"github.com/coder/websocket"
 )
@@ -21,15 +22,47 @@ type Client struct {
 	InspectContext func(context.Context, protocol.WorkspaceID, []protocol.AgentID) []protocol.AgentContext
 }
 
+type transportError struct{ error }
+
+func (e *transportError) Unwrap() error { return e.error }
+
+// RunUntilStopped retains the Engine across network interruptions. Explicit
+// denial, malformed frames and local delivery failures still end the session.
+func (c *Client) RunUntilStopped(ctx context.Context) error {
+	var b retry.Backoff
+	for ctx.Err() == nil {
+		start := time.Now()
+		err := c.Run(ctx)
+		var temporary *transportError
+		if !errors.As(err, &temporary) {
+			return err
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		if time.Since(start) >= 10*time.Second {
+			b.Reset()
+		}
+		slog.Warn("worker.reconnecting")
+		if b.Wait(ctx) != nil {
+			break
+		}
+	}
+	return ctx.Err()
+}
+
 func (c *Client) Run(ctx context.Context) error {
 	if c.HTTP == nil || c.BaseURL == "" || c.Post == nil {
 		return errors.New("incomplete worker client")
 	}
-	conn, _, err := websocket.Dial(ctx, c.BaseURL+centerprotocol.WorkerPath, &websocket.DialOptions{
+	conn, response, err := websocket.Dial(ctx, c.BaseURL+centerprotocol.WorkerPath, &websocket.DialOptions{
 		HTTPClient: c.HTTP, Subprotocols: []string{centerprotocol.WorkerSubprotocol},
 	})
 	if err != nil {
-		return err
+		if response != nil && response.StatusCode >= 400 && response.StatusCode < 500 {
+			return err
+		}
+		return &transportError{err}
 	}
 	defer conn.CloseNow()
 	ctx, cancel := context.WithCancel(ctx)
@@ -43,7 +76,7 @@ func (c *Client) Run(ctx context.Context) error {
 	for {
 		kind, data, err := conn.Read(ctx)
 		if err != nil {
-			return err
+			return &transportError{err}
 		}
 		data = bytes.TrimSpace(data)
 		if kind != websocket.MessageText || len(data) == 0 {
@@ -80,7 +113,7 @@ func (c *Client) Run(ctx context.Context) error {
 			writeErr := conn.Write(writeCtx, websocket.MessageText, raw)
 			cancel()
 			if writeErr != nil {
-				return writeErr
+				return &transportError{writeErr}
 			}
 		}
 		if err != nil {

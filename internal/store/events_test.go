@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -87,7 +88,7 @@ func TestJobEventsCommitRetryAndBatch(t *testing.T) {
 	// A missing parent causes persistence to fail before rename.
 	s.path = filepath.Join(t.TempDir(), "missing", "store.json")
 	_, err = s.SubmitSealedJob(ctx, storetest.Submission(storeprotocol.JobSpec{ID: "three", ContentRef: "three-content", ExecutorID: "node", Authorization: auth}))
-	if !errors.Is(err, storeprotocol.ErrUnavailable) || len(ch) != 0 {
+	if !errors.Is(err, storeprotocol.ErrUnavailable) || len(ch) != 0 || len(s.active) != 0 {
 		t.Fatalf("failed commit %v, events %d", err, len(ch))
 	}
 }
@@ -115,6 +116,7 @@ func TestReadyExecutorsScopePagination(t *testing.T) {
 			s.state.Jobs[id+suffix] = storeprotocol.Job{Spec: storeprotocol.JobSpec{ID: id + suffix, ExecutorID: id}, State: state, CancelRequested: i == 517}
 		}
 	}
+	s.rebuildActive()
 	q := storeprotocol.ReadyExecutorsRequest{CenterID: "a"}
 	first, err := s.ListReadyExecutors(t.Context(), q)
 	if err != nil || len(first.IDs) != 512 || first.Next != "node0511" {
@@ -124,5 +126,120 @@ func TestReadyExecutorsScopePagination(t *testing.T) {
 	last, err := s.ListReadyExecutors(t.Context(), q)
 	if err != nil || len(last.IDs) != 1 || last.IDs[0] != "node0512" || last.Next != "" {
 		t.Fatalf("page 2 %+v %v", last, err)
+	}
+}
+
+func TestUnknownAndLateResultDurable(t *testing.T) {
+	for _, mode := range []string{"detach", "timeout", "reattach", "revoke", "late-ack"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := t.Context()
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			path := filepath.Join(t.TempDir(), "store.json")
+			s := openTestJSON(t, path)
+			_, err := s.RegisterExecutor(ctx, "operator", "node", "node")
+			must(err)
+			auth := storetest.Grant(t, s, "node")
+			_, err = s.CreateWorkspace(ctx, auth.User, "ws")
+			must(err)
+			_, err = s.CreateAgent(ctx, auth.User, "ws", "agent", "bot")
+			must(err)
+			_, err = s.RegisterWorker(ctx, "worker", [32]byte{1})
+			must(err)
+			_, err = s.AppendMessage(ctx, auth.User, storeprotocol.ChatMessage{ID: "source", WorkspaceID: "ws", AgentID: "agent", Kind: storeprotocol.ChatUser, Text: "run"})
+			must(err)
+			req := storeprotocol.InboxRequest{WorkerID: "worker"}
+			_, err = s.NextInbox(ctx, req)
+			must(err)
+			ack := func(n uint64) {
+				_, err := s.AcknowledgeInbox(ctx, storeprotocol.InboxReceipt{WorkspaceID: "ws", WorkerID: "worker", Through: n})
+				must(err)
+			}
+			ack(1)
+			session, err := s.Attach(ctx, "node", "a")
+			must(err)
+			_, err = s.SubmitSealedJob(ctx, storetest.Submission(storeprotocol.JobSpec{ID: "job", ContentRef: "content", ExecutorID: "node", Authorization: auth, WorkerID: "worker", SourceEventID: "source"}))
+			must(err)
+			s = openTestJSON(t, path)
+			_, err = s.PrepareDispatch(ctx, storeprotocol.DispatchRequest{Session: session, DispatchID: "dispatch"})
+			must(err)
+			s = openTestJSON(t, path)
+			check := func(ids ...string) {
+				batch, err := s.NextInbox(ctx, req)
+				must(err)
+				if len(batch) != len(ids) {
+					t.Fatalf("got %v want %v", batch, ids)
+				}
+				for i, id := range ids {
+					e := batch[i].Event
+					if e.ID != id || e.OriginID != "source" {
+						t.Fatal(e)
+					}
+					if id == "job_unknown:job" && (!strings.Contains(string(e.Payload), "job_result_unknown") || strings.Contains(string(e.Payload), "exit_code")) {
+						t.Fatal(string(e.Payload))
+					}
+				}
+			}
+			switch mode {
+			case "detach":
+				must(s.Detach(ctx, session))
+			case "revoke":
+				_, err = s.RevokeExecutor(ctx, "operator", "node")
+				must(err)
+				s = openTestJSON(t, path)
+				check("job_unknown:job")
+				ack(2)
+				_, err = s.Finish(ctx, session, "job", "dispatch", storeprotocol.Result{})
+				if !errors.Is(err, storeprotocol.ErrFenced) {
+					t.Fatal("revoked result accepted", err)
+				}
+				return
+			case "late-ack":
+				s.now = func() time.Time { return time.Now().Add(2 * resultTimeout) }
+				_, err = s.Acknowledge(ctx, session, "job", "dispatch")
+				must(err)
+			case "timeout":
+				s.now = func() time.Time { return time.Now().Add(2 * resultTimeout) }
+				_, err = s.Expire(ctx)
+				must(err)
+			}
+			if mode != "reattach" {
+				j, err := s.Job(ctx, "job")
+				must(err)
+				if j.State != storeprotocol.ResultUnknown || len(s.active) != 0 {
+					t.Fatal("unexpected active job", j.State)
+				}
+			}
+			session, err = s.Attach(ctx, "node", "b")
+			must(err)
+			s = openTestJSON(t, path)
+			_, err = s.PrepareDispatch(ctx, storeprotocol.DispatchRequest{Session: session, DispatchID: "again"})
+			if !errors.Is(err, storeprotocol.ErrNotFound) {
+				t.Fatal("redispatched", err)
+			}
+			if mode == "timeout" {
+				check("job_unknown:job")
+				ack(2)
+			}
+			for range 2 {
+				_, err = s.Finish(ctx, session, "job", "dispatch", storeprotocol.Result{ExitCode: 1})
+				must(err)
+			}
+			s = openTestJSON(t, path)
+			if mode == "timeout" {
+				check("job:job")
+			} else {
+				check("job_unknown:job", "job:job")
+			}
+			ack(3)
+			ack(3)
+			if _, err = s.NextInbox(ctx, req); !errors.Is(err, storeprotocol.ErrNotFound) {
+				t.Fatal(err)
+			}
+		})
 	}
 }

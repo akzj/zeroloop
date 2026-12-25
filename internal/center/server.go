@@ -199,9 +199,6 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 		return err
 	}
 	defer st.CloseIdleConnections()
-	if _, err := st.Expire(ctx); err != nil {
-		return err
-	}
 	var states *statewire.Client
 	if c.StoreNetworkConfig != "" {
 		origin, transport, err := centerservicetls.Dial(c.StoreNetworkConfig, 3*time.Second)
@@ -249,7 +246,7 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 		relayChat(relayCtx, st, workers, worker, hub)
 	}
 	stateBroker := &agentStateBroker{}
-	workerRoutes := newWorkerRouter(workerIdentity, issuer, st, scheduler, workers, stateBroker)
+	workerRoutes := newWorkerRouter(workerIdentity, issuer, st, scheduler, workers, stateBroker, hub)
 	executorRoutes := newExecutorRouter(identity, issuer, st, executor)
 	stateDir := c.StateDirectory
 	if stateDir == "" {

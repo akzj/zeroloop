@@ -112,7 +112,7 @@ func directModel(c Config) (engine.Model, engine.UpdateContext, func(), error) {
 				" Call " + centerprotocol.ToolListExecutors + " only if you lack a suitable executor_id, need to select a different Executor, or a tool reports that the selected Executor is unavailable or unauthorized." +
 				" One successful lookup is enough for successive commands on the same Executor. Keep the executor_id and its allowed operations in working memory while the task continues." +
 				" Call " + centerprotocol.ToolReadJob + " only while a job is pending or running, when its current output or status is needed." +
-				" Stop polling as soon as a tool response or job_finished event reports a terminal state. Use any output already returned by " + centerprotocol.ToolExecCommand + " or earlier reads. Do not call " + centerprotocol.ToolReadJob + " again for that job."
+				" On job_result_unknown, report uncertainty and never automatically repeat the command. A late job_finished may resolve it. Stop polling as soon as a tool response or job_finished event reports a terminal state. Use any output already returned by " + centerprotocol.ToolExecCommand + " or earlier reads. Do not call " + centerprotocol.ToolReadJob + " again for that job."
 		}
 	}
 	for _, tool := range agentToolDefinitions(c) {

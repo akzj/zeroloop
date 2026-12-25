@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -13,12 +15,15 @@ type batchLookup func(context.Context, []Node) ([]Binding, error)
 func (f batchLookup) Bindings(ctx context.Context, ns []Node) ([]Binding, error) { return f(ctx, ns) }
 
 func TestMonitorScale(t *testing.T) {
+	var mu sync.Mutex
 	calls, read := 0, 0
 	var revoked Node
 	m := NewMonitor(batchLookup(func(ctx context.Context, ns []Node) ([]Binding, error) {
 		if len(ns) > MaxBatch {
-			t.Fatalf("oversized batch %d", len(ns))
+			t.Errorf("oversized batch %d", len(ns))
 		}
+		mu.Lock()
+		defer mu.Unlock()
 		calls++
 		read += len(ns)
 		out := make([]Binding, len(ns))
@@ -96,4 +101,55 @@ func TestMonitorRejectsInvalidSnapshots(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMonitorScaleLatency(t *testing.T) {
+	for _, ms := range []time.Duration{20, 100, 200} {
+		latency := ms * time.Millisecond
+		t.Run(latency.String(), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				m := NewMonitor(batchLookup(func(ctx context.Context, nodes []Node) ([]Binding, error) {
+					time.Sleep(latency)
+					out := make([]Binding, len(nodes))
+					for i, n := range nodes {
+						out[i] = Binding{Node: n, Enabled: true, PublicKeyHash: [32]byte{1}}
+					}
+					return out, ctx.Err()
+				}))
+				issuer := new(Authenticator)
+				for i := range 5000 {
+					m.Watch(Principal{node: Node{Role: Executor, ID: fmt.Sprintf("node%d", i)}, issuer: issuer, hash: [32]byte{1}, notAfter: time.Now().Add(time.Hour)})
+				}
+				start := time.Now()
+				m.check(t.Context(), true)
+				if stats := m.Stats(); stats.Batches != 10 || len(m.active) != 5000 || time.Since(start) != 3*latency {
+					t.Fatalf("stats=%+v elapsed=%v", stats, time.Since(start))
+				}
+			})
+		})
+	}
+}
+
+func TestMonitorTransientFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		calls := 0
+		m := NewMonitor(batchLookup(func(_ context.Context, nodes []Node) ([]Binding, error) {
+			calls++
+			if calls == 1 {
+				return nil, ErrUnavailable
+			}
+			return []Binding{{Node: nodes[0], Enabled: true, PublicKeyHash: [32]byte{1}}}, nil
+		}))
+		ch, stop := m.Watch(Principal{node: Node{Role: Worker, ID: "worker"}, issuer: new(Authenticator), hash: [32]byte{1}, notAfter: time.Now().Add(time.Hour)})
+		defer stop()
+		m.check(t.Context(), true)
+		if calls != 2 || m.Stats().Unavailable != 0 {
+			t.Fatal("failed to retry", calls)
+		}
+		select {
+		case <-ch:
+			t.Fatal("connection lost")
+		default:
+		}
+	})
 }

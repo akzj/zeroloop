@@ -1,9 +1,12 @@
 package center
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"time"
 
+	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/storeclient"
 )
 
@@ -39,12 +42,38 @@ func (h *eventHub) stats() liveStats {
 func runtimeStatus(st *storeclient.Client, h *eventHub, centerID string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		bus, err := st.EventStats(r.Context())
-		if err != nil {
-			http.Error(w, "status unavailable", http.StatusServiceUnavailable)
-			return
+		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+		defer cancel()
+		var bus any
+		if stats, err := st.EventStats(ctx); err == nil {
+			bus = stats
+		}
+		var checks centeridentity.MonitorStats
+		if h.monitor != nil {
+			checks = h.monitor.Stats()
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"center_id": centerID, "center": h.stats(), "store_rpc": st.RPCStats(), "event_bus": bus})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"center_id":   centerID,
+			"center":      h.stats(),
+			"store_rpc":   st.RPCStats(),
+			"event_bus":   bus,
+			"node_checks": checks,
+		})
+	}
+}
+
+func health(check func(context.Context) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if check != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), time.Second)
+			defer cancel()
+			if check(ctx) != nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusOK)
 	}
 }

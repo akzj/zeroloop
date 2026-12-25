@@ -23,7 +23,7 @@ Agent 是 `(workspace_id, agent_id)` 标识的逻辑实体。一个 Worker 承�
 
 ## Store、事件总线与密钥服务
 
-Center 的 EventHub 复用一条 Store 订阅。任务调度按 Executor 路由，取消按任务路由，收件箱按 Worker 路由，SSE 按工作区和 Agent 路由。节点状态提示唤醒共享身份监控器。周期复查分批执行，单次任务收发继续执行原有鉴权。事件流断开时，普通 RPC 仍能独立补查。管理员可在[运行状态页](OPERATIONS.md)查看当前副本的连接、事件及 RPC 计数。
+Center 的 EventHub 复用一条 Store 订阅。任务调度按 Executor 路由，取消和 Worker 等待按任务分别路由，收件箱按 Worker 路由，SSE 按工作区和 Agent 路由。节点状态提示唤醒共享身份监控器。周期复查分批执行，单次任务收发继续执行原有鉴权。事件流断开时，普通 RPC 仍能独立补查。Store 临时不可用时，Center 保持监听，过期扫描独立重试，依赖权威校验的操作拒绝执行。Web 监听提供独立的 `/livez` 与 `/readyz` 探针。管理员可在[运行状态页](OPERATIONS.md)查看当前副本的连接、事件及 RPC 计数。
 
 Center 在登录成功的 `GET /v1/session` 响应头中返回 `X-Zeroloop-Admin`，保留原有身份 JSON。WebUI 只在该值为 `true` 时显示 Status、Alerts 和 Admin。此标记只影响导航，服务端仍对每个管理请求校验当前 OIDC 会话和管理员名单。
 

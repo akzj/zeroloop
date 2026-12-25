@@ -116,17 +116,23 @@ func (j *JSON) jobNoticeDir(workspace string) string {
 	return filepath.Join(j.chatRoot(), "job-pending", workspace)
 }
 
-func hasJobCompletion(job storeprotocol.Job) bool {
-	return job.Spec.SourceEventID != "" && (job.State == storeprotocol.Finished || job.State == storeprotocol.Cancelled)
+func hasJobNotice(job storeprotocol.Job) bool {
+	return job.Spec.SourceEventID != "" && (job.State == storeprotocol.ResultUnknown || job.State == storeprotocol.Finished || job.State == storeprotocol.Cancelled)
 }
 
-// The marker precedes publication of the terminal job. Reconciliation checks
-// the job itself and records the job ID with both sequence numbers in one write.
-func (j *JSON) prepareJobCompletion(job storeprotocol.Job) error {
-	if !hasJobCompletion(job) {
-		return nil
-	}
+func (j *JSON) prepareJobNotice(job storeprotocol.Job) error {
 	workspace := job.Spec.Authorization.WorkspaceID
+	// A late result may arrive before the Worker reads the uncertainty notice.
+	// Materialize the committed notice before replacing its source state.
+	if j.state.Jobs[job.Spec.ID].State == storeprotocol.ResultUnknown {
+		ws, err := j.readWorkspace(workspace)
+		if err != nil {
+			return err
+		}
+		if err = j.enqueueJobNotices(context.Background(), &ws); err != nil {
+			return err
+		}
+	}
 	if err := j.markWorkspacePending(workspace); err != nil {
 		return err
 	}
@@ -149,7 +155,11 @@ func (j *JSON) enqueueJobNotices(ctx context.Context, ws *workspaceChat) error {
 			continue
 		}
 		job := j.state.Jobs[id]
-		if !hasJobCompletion(job) || job.Spec.Authorization.WorkspaceID != ws.ID || ws.JobEvents[id] {
+		kind, prefix, seen := "job_finished", "job:", &ws.JobEvents
+		if job.State == storeprotocol.ResultUnknown {
+			kind, prefix, seen = "job_result_unknown", "job_unknown:", &ws.UnknownJobEvents
+		}
+		if !hasJobNotice(job) || job.Spec.Authorization.WorkspaceID != ws.ID || (*seen)[id] {
 			continue
 		}
 		agentID := job.Spec.Authorization.AgentID
@@ -162,17 +172,17 @@ func (j *JSON) enqueueJobNotices(ctx context.Context, ws *workspaceChat) error {
 			ExecutorID string                 `json:"executor_id"`
 			State      storeprotocol.JobState `json:"state"`
 			ExitCode   *int                   `json:"exit_code,omitempty"`
-		}{"job_finished", id, job.Spec.ExecutorID, job.State, jobExitCode(job)})
+		}{kind, id, job.Spec.ExecutorID, job.State, jobExitCode(job)})
 		if err != nil {
 			return err
 		}
 		ws.appendInbox(storeprotocol.InboxDelivery{ChatRef: storeprotocol.ChatRef{WorkspaceID: ws.ID, AgentID: agentID}, Event: protocol.Event{
-			ID: "job:" + id, Kind: protocol.ExternalEvent, OriginID: job.Spec.SourceEventID, Payload: payload,
+			ID: prefix + id, Kind: protocol.ExternalEvent, OriginID: job.Spec.SourceEventID, Payload: payload,
 		}})
-		if ws.JobEvents == nil {
-			ws.JobEvents = make(map[string]bool)
+		if *seen == nil {
+			*seen = make(map[string]bool)
 		}
-		ws.JobEvents[id] = true
+		(*seen)[id] = true
 		changed = true
 	}
 	if changed {

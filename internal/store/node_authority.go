@@ -109,7 +109,7 @@ func (j *JSON) RevokeNode(ctx context.Context, q storeprotocol.RevokeNodeRequest
 		}
 		node.State = storeprotocol.Revoked
 		next = recordNode(next, node, q.Actor, storeprotocol.AccessRevoked, j.now())
-		changes = next.retireOffers(next.Sessions[id])
+		changes = j.retireOffers(&next, next.Sessions[id])
 	case centeridentity.Worker:
 		node := next.Workers[id]
 		if node.ID == "" {

@@ -54,6 +54,10 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal, err := h.Identity.Verify(r.Context(), *r.TLS)
+	if errors.Is(err, centeridentity.ErrUnavailable) {
+		http.Error(w, "registry unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	if err != nil || principal.Node().Role != centeridentity.Worker {
 		http.Error(w, "node not admitted", http.StatusForbidden)
 		return

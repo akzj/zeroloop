@@ -72,7 +72,8 @@ export type RuntimeStatus = {
     chat_streams: number
     active_dispatches: number
   }
-  event_bus: { published: number; dropped: number; subscribers: number }
+  event_bus: { published: number; dropped: number; subscribers: number } | null
+  node_checks: { batches: number; max_us: number; unavailable_disconnects: number; invalid_disconnects: number }
   store_rpc: Record<string, { calls: number; errors: number; not_found: number; total_us: number; max_us: number }>
 }
 

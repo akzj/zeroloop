@@ -55,3 +55,8 @@ func (c *Client) RPCStats() map[string]RPCStats {
 func (c *Client) EventStats(ctx context.Context) (event.Stats, error) {
 	return call[event.Stats](ctx, c, "event-stats", struct{}{})
 }
+
+func (c *Client) Ready(ctx context.Context) error {
+	_, err := call[struct{}](ctx, c, "ready", struct{}{})
+	return err
+}

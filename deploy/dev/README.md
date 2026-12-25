@@ -8,7 +8,7 @@
 python3 deploy/dev/network_e2e.py --dex /path/to/dex
 ```
 
-脚本编译当前工作树，启动独立服务和确定性模型，在多个回环地址之间使用真实 mTLS。测试覆盖角色授权、节点注册、Executor 经 Center 自动续签、任务执行、Viewer、审批、存储重启、Enrollment 停机、Worker 直查、撤销和双 Worker 交接。脚本退出时清理进程及临时目录。使用 `--keep-state /path/to/new-directory` 可以保留日志。宿主机部署的配置字段见 [Center 架构](../../docs/CENTER-ARCHITECTURE.md#内部服务跨主机部署)。
+脚本编译当前工作树，启动独立服务和确定性模型，在多个回环地址之间使用真实 mTLS。测试覆盖角色授权、节点注册、Executor 和 Worker 经 Center 自动续签、任务执行、Viewer、审批、存储重启、Enrollment 停机、Worker 直查、撤销和双 Worker 交接。脚本退出时清理进程及临时目录。使用 `--keep-state /path/to/new-directory` 可以保留日志。宿主机部署的配置字段见 [Center 架构](../../docs/CENTER-ARCHITECTURE.md#内部服务跨主机部署)。
 
 ## 旧版 Compose 开发入口
 
@@ -42,6 +42,6 @@ python3 deploy/dev/dev.py unseal
 python3 deploy/dev/dev.py down
 ```
 
-`up` 会从当前工作树重新构建 Go 服务并启动容器。Vault 使用文件卷，`down` 保留 Docker 数据卷和本机配置，`up` 会解封 Vault。单独重启 Vault 后可运行 `unseal`。开发节点证书有效期为 24 小时，Compose 为 Executor 启用自动续签。证书过期后的恢复见 [Executor 证书续签](../../docs/EXECUTOR-EDGE-SECURITY.md#executor-证书续签)。Vault 的 Transit 服务 token 有效期为 30 天。
+`up` 会从当前工作树重新构建 Go 服务并启动容器。Vault 使用文件卷，`down` 保留 Docker 数据卷和本机配置，`up` 会解封 Vault。单独重启 Vault 后可运行 `unseal`。开发节点证书有效期为 24 小时，Compose 为 [Executor](../../docs/EXECUTOR-EDGE-SECURITY.md#executor-证书续签) 和 [Worker](../../docs/WORKER-INFERENCE.md#worker-证书续签) 启用自动续签。Vault 的 Transit 服务 token 有效期为 30 天。
 
 可同时运行多个开发实例。为每个实例指定不同的 `--project`、`--state-dir` 和 `--port-base`，并在后续操作中使用同一组参数。上述配置目录含开发凭据，应保持私有。

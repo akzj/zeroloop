@@ -40,9 +40,10 @@
 ```sh
 ./zeroloop-worker \
   -url https://127.0.0.1:WORKER_PORT \
-  -cert worker.pem -key worker-key.pem -ca center-ca.pem \
+  -cert ./worker-creds/certificate.pem -key ./worker-creds/key.pem -ca center-ca.pem \
+  -renew-url https://127.0.0.1:ENROLL_PORT -renew-ca enrollment-server-ca.pem -node-ca node-ca.pem \
   -config ~/.codex/config.toml \
-  -sign-key worker-sign-key.pem \
+  -sign-key ./worker-creds/sign-key.pem \
   -key-service-socket "$KEY_SERVICE_SOCKET" \
   -binding-root "$BINDING_ROOT_PEM" \
   -state-dir ./worker-state
@@ -88,6 +89,14 @@ Executor 侧可用 `-replay-file` 持久化重放守卫，并从 Center `GET /v1
 - WebUI 通过 SSE 接收 Agent 的 `running`、`waiting`、`stopped` 和 `compacting` 状态。状态推送即时转发，采用有界内存缓冲。浏览器断开后重新订阅，等待下一次状态变化。
 
 - Agent 列表的圆环使用最近一次模型响应报告的 token 总数和 Worker 的上下文窗口。Codex TOML 使用 `model_context_window`。悬浮详情显示输入、输出以及模型上报的缓存和推理 token。
+
+## Worker 证书续签
+
+先升级 Enrollment，再升级 Worker。`-renew-url` 指向 Center 的注册 HTTPS 入口（不是 Worker 运行端口），`-renew-ca` 验证 Enrollment 服务端，`-node-ca` 验证新节点证书。三项须一起提供；全部省略时不自动续签。`-cert` 所在目录必须可写。此功能只更新 Worker 连接 Center 的节点证书，不轮换任务签名密钥、TLS 私钥或独立的 Store / Key Service 服务证书。
+
+24 小时节点证书通常在剩余 7 至 8 小时时开始续签。Worker 通过 mTLS 向 `/v1/worker/enrollment/renew` 提交同一密钥的 CSR。Enrollment 检查 Worker 身份和 Store 当前登记，按旧证书指纹复用已签发结果。Worker 验证身份、公钥、有效期和签发链后原子替换证书。当前收件批次可以完成写入与确认，随后 WebSocket 重新握手；Engine 不重启，未确认的消息按原游标重投、去重。
+
+续签失败会保留旧证书并退避重试，直至过期。证书已过期时，仍启用的 Worker 可由管理员使用原 TLS 密钥生成的 CSR [手动补签](EXECUTOR-EDGE-IMPLEMENTATION.md#部署与切换)，替换 `-cert` 文件后重启。Compose 中生效的证书位于 app 持久卷的 `/runtime/workers/bootstrap/certificate.pem`，而非只读配置中的初始副本。
 
 ## Worker 本地状态
 

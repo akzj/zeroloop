@@ -56,6 +56,10 @@ func (s Service) InviteWorker(ctx context.Context, actor, workerID string, expir
 	return Credentials{ID: spec.ID, Token: base64.RawURLEncoding.EncodeToString(secret[:])}, nil
 }
 
+type workerSigner interface {
+	IssueWorker(context.Context, string, ed25519.PublicKey) ([]byte, error)
+}
+
 // IssueWorker redeems a Worker invite with CSR + task signing public key.
 func (i Issuer) IssueWorker(ctx context.Context, creds Credentials, csrDER []byte, signPub ed25519.PublicKey) ([]byte, error) {
 	ws, err := i.Enrollment.workerStore()
@@ -96,9 +100,7 @@ func (i Issuer) IssueWorker(ctx context.Context, creds Credentials, csrDER []byt
 	if !errors.Is(err, enrollmentprotocol.ErrNotFound) {
 		return nil, err
 	}
-	wi, ok := i.Signer.(interface {
-		IssueWorker(context.Context, string, ed25519.PublicKey) ([]byte, error)
-	})
+	wi, ok := i.Signer.(workerSigner)
 	if !ok {
 		return nil, enrollmentprotocol.ErrUnavailable
 	}

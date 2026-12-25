@@ -16,10 +16,11 @@ import (
 )
 
 type Client struct {
-	HTTP           *http.Client
-	BaseURL        string
-	Post           func(context.Context, centerprotocol.InboxDelivery) error
-	InspectContext func(context.Context, protocol.WorkspaceID, []protocol.AgentID) []protocol.AgentContext
+	HTTP               *http.Client
+	BaseURL            string
+	Post               func(context.Context, centerprotocol.InboxDelivery) error
+	InspectContext     func(context.Context, protocol.WorkspaceID, []protocol.AgentID) []protocol.AgentContext
+	CertificateChanged func() <-chan struct{}
 }
 
 type transportError struct{ error }
@@ -55,6 +56,11 @@ func (c *Client) Run(ctx context.Context) error {
 	if c.HTTP == nil || c.BaseURL == "" || c.Post == nil {
 		return errors.New("incomplete worker client")
 	}
+	var changed <-chan struct{}
+	if c.CertificateChanged != nil {
+		changed = c.CertificateChanged()
+		c.HTTP.CloseIdleConnections()
+	}
 	conn, response, err := websocket.Dial(ctx, c.BaseURL+centerprotocol.WorkerPath, &websocket.DialOptions{
 		HTTPClient: c.HTTP, Subprotocols: []string{centerprotocol.WorkerSubprotocol},
 	})
@@ -73,8 +79,20 @@ func (c *Client) Run(ctx context.Context) error {
 	conn.SetReadLimit((64 << 10) * centerprotocol.MaxInboxBatch)
 	requests := make(chan centerprotocol.WorkerContextRequest, 8)
 	go c.serveContext(ctx, conn, requests)
+	// Interrupt only the read. A batch already being persisted can still be acknowledged.
+	readCtx, stopReading := context.WithCancel(ctx)
+	defer stopReading()
+	if changed != nil {
+		go func() {
+			select {
+			case <-changed:
+				stopReading()
+			case <-ctx.Done():
+			}
+		}()
+	}
 	for {
-		kind, data, err := conn.Read(ctx)
+		kind, data, err := conn.Read(readCtx)
 		if err != nil {
 			return &transportError{err}
 		}

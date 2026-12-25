@@ -19,11 +19,11 @@ import (
 )
 
 type Renewal struct {
-	identity *centeridentity.Authenticator
-	signer   Signer
-	roots    *x509.CertPool
-	path     string
-	mu       sync.Mutex
+	executor, worker *centeridentity.Authenticator
+	signer           Signer
+	roots            *x509.CertPool
+	path             string
+	mu               sync.Mutex
 }
 
 type renewalRecord struct {
@@ -39,11 +39,15 @@ func NewRenewal(path string, registry centeridentity.Registry, signer Signer, ro
 	if err != nil {
 		return nil, err
 	}
-	return &Renewal{identity: identity, signer: signer, roots: roots, path: path}, nil
+	worker, err := centeridentity.New(registry, centeridentity.Worker, domain)
+	if err != nil {
+		return nil, err
+	}
+	return &Renewal{executor: identity, worker: worker, signer: signer, roots: roots, path: path}, nil
 }
 
-func (r *Renewal) issue(ctx context.Context, state tls.ConnectionState, csrDER []byte) ([]byte, error) {
-	principal, err := r.identity.Verify(ctx, state)
+func (r *Renewal) issue(ctx context.Context, identity *centeridentity.Authenticator, state tls.ConnectionState, csrDER []byte) ([]byte, error) {
+	principal, err := identity.Verify(ctx, state)
 	if err != nil {
 		return nil, err
 	}
@@ -59,17 +63,17 @@ func (r *Renewal) issue(ctx context.Context, state tls.ConnectionState, csrDER [
 	if !ok || time.Until(old.NotAfter) > old.NotAfter.Sub(old.NotBefore)/2 {
 		return nil, centeridentity.ErrDenied
 	}
-	certificate, err := r.issueOnce(ctx, principal.Node().ID, old, key)
+	certificate, err := r.issueOnce(ctx, principal.Node(), old, key)
 	if err != nil {
 		return nil, err
 	}
-	if err := r.identity.Recheck(ctx, principal); err != nil {
+	if err := identity.Recheck(ctx, principal); err != nil {
 		return nil, err
 	}
 	return certificate, nil
 }
 
-func (r *Renewal) issueOnce(ctx context.Context, node string, old *x509.Certificate, key ed25519.PublicKey) ([]byte, error) {
+func (r *Renewal) issueOnce(ctx context.Context, node centeridentity.Node, old *x509.Certificate, key ed25519.PublicKey) ([]byte, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -79,7 +83,7 @@ func (r *Renewal) issueOnce(ctx context.Context, node string, old *x509.Certific
 	if err := jsonfile.Read(r.path, &records); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	id := fmt.Sprintf("%s:%x", node, sha256.Sum256(old.Raw))
+	id := fmt.Sprintf("%s:%x", node.ID, sha256.Sum256(old.Raw))
 	if entry, ok := records[id]; ok {
 		if err := r.verifyCertificate(old, entry.Certificate); err != nil {
 			return nil, err
@@ -87,7 +91,20 @@ func (r *Renewal) issueOnce(ctx context.Context, node string, old *x509.Certific
 		// A previous attempt may have renamed the table before its directory sync failed.
 		return entry.Certificate, jsonfile.SyncDir(filepath.Dir(r.path))
 	}
-	cert, err := r.signer.IssueExecutor(ctx, enrollmentprotocol.Executor{ID: node}, key)
+	var cert []byte
+	var err error
+	switch node.Role {
+	case centeridentity.Executor:
+		cert, err = r.signer.IssueExecutor(ctx, enrollmentprotocol.Executor{ID: node.ID}, key)
+	case centeridentity.Worker:
+		signer, ok := r.signer.(workerSigner)
+		if !ok {
+			return nil, enrollmentprotocol.ErrUnavailable
+		}
+		cert, err = signer.IssueWorker(ctx, node.ID, key)
+	default:
+		return nil, centeridentity.ErrDenied
+	}
 	if err != nil {
 		return nil, err
 	}

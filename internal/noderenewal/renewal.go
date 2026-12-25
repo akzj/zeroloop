@@ -1,4 +1,5 @@
-package main
+// Package noderenewal rotates node TLS certificates without replacing their keys.
+package noderenewal
 
 import (
 	"bytes"
@@ -9,6 +10,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"flag"
 	"log/slog"
 	randv2 "math/rand/v2"
 	"net/http"
@@ -19,28 +21,56 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
 	"github.com/akzj/zeroloop/internal/jsonfile"
 )
 
-type renewalOptions struct {
+type Options struct {
 	origin, serverCA, nodeCA string
 }
+
+func (o *Options) Flags(flags *flag.FlagSet) {
+	flags.StringVar(&o.origin, "renew-url", "", "Center enrollment HTTPS origin for certificate renewal")
+	flags.StringVar(&o.serverCA, "renew-ca", "", "trusted enrollment server CA PEM")
+	flags.StringVar(&o.nodeCA, "node-ca", "", "trusted node signing CA PEM")
+}
+
+func (o Options) Valid() bool {
+	return (o.origin == "") == (o.serverCA == "") && (o.origin == "") == (o.nodeCA == "")
+}
+
+func (o Options) Enabled() bool { return o.origin != "" }
 
 type activeCertificate struct {
 	cert    tls.Certificate
 	changed chan struct{}
 }
 
-type certificateRenewal struct {
+type Manager struct {
+	role           centeridentity.Role
 	endpoint, path string
 	roots          *x509.CertPool
 	http           *http.Client
 	current        atomic.Pointer[activeCertificate]
 }
 
-func newCertificateRenewal(opts renewalOptions, path string, initial tls.Certificate) (*certificateRenewal, error) {
+func New(opts Options, role centeridentity.Role, path string, initial tls.Certificate) (*Manager, error) {
+	var route string
+	switch role {
+	case centeridentity.Executor:
+		route = enrollmentprotocol.ExecutorRenewalPath
+	case centeridentity.Worker:
+		route = enrollmentprotocol.WorkerRenewalPath
+	default:
+		return nil, errors.New("invalid renewal role")
+	}
+	leaf := initial.Leaf
+	if leaf == nil || len(leaf.URIs) != 1 || leaf.URIs[0].Scheme != "spiffe" ||
+		!strings.HasPrefix(leaf.URIs[0].Path, "/"+string(role)+"/") {
+		return nil, errors.New("renewal requires a matching node certificate")
+	}
 	u, err := url.Parse(opts.origin)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" ||
 		u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
@@ -66,23 +96,26 @@ func newCertificateRenewal(opts renewalOptions, path string, initial tls.Certifi
 		return nil, err
 	}
 	if _, ok := initial.PrivateKey.(ed25519.PrivateKey); !ok {
-		return nil, errors.New("Executor renewal requires an Ed25519 TLS key")
+		return nil, errors.New("renewal requires an Ed25519 TLS key")
 	}
-	r := &certificateRenewal{
-		endpoint: strings.TrimRight(opts.origin, "/") + enrollmentprotocol.ExecutorRenewalPath, path: path, roots: nodeRoots,
+	r := &Manager{
+		role: role, endpoint: strings.TrimRight(opts.origin, "/") + route, path: path, roots: nodeRoots,
 	}
 	r.current.Store(&activeCertificate{cert: initial, changed: make(chan struct{})})
 	r.http = &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{
-		MinVersion: tls.VersionTLS13, RootCAs: serverRoots, GetClientCertificate: r.clientCertificate,
+		MinVersion: tls.VersionTLS13, RootCAs: serverRoots, GetClientCertificate: r.ClientCertificate,
 	}}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return r, nil
 }
 
-func (r *certificateRenewal) clientCertificate(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+func (r *Manager) ClientCertificate(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 	return &r.current.Load().cert, nil
 }
 
-func (r *certificateRenewal) renew(ctx context.Context) error {
+// Changed closes when the current certificate has been replaced on disk and in memory.
+func (r *Manager) Changed() <-chan struct{} { return r.current.Load().changed }
+
+func (r *Manager) renew(ctx context.Context) error {
 	old := r.current.Load()
 	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, old.cert.PrivateKey)
 	if err != nil {
@@ -95,7 +128,7 @@ func (r *certificateRenewal) renew(ctx context.Context) error {
 	leaf, err := x509.ParseCertificate(response.Certificate)
 	if err != nil || leaf.IsCA || len(leaf.URIs) != 1 || leaf.URIs[0].String() != old.cert.Leaf.URIs[0].String() ||
 		!bytes.Equal(leaf.RawSubjectPublicKeyInfo, old.cert.Leaf.RawSubjectPublicKeyInfo) || !leaf.NotAfter.After(old.cert.Leaf.NotAfter) {
-		return errors.New("invalid renewed Executor certificate")
+		return errors.New("invalid renewed node certificate")
 	}
 	if _, err := leaf.Verify(x509.VerifyOptions{Roots: r.roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
 		return err
@@ -121,7 +154,7 @@ func renewalTime(leaf *x509.Certificate) time.Time {
 	return leaf.NotAfter.Add(-lead)
 }
 
-func (r *certificateRenewal) run(ctx context.Context) {
+func (r *Manager) Run(ctx context.Context) {
 	defer r.http.CloseIdleConnections()
 	for ctx.Err() == nil {
 		leaf := r.current.Load().cert.Leaf
@@ -135,14 +168,14 @@ func (r *certificateRenewal) run(ctx context.Context) {
 			}
 			remaining := time.Until(leaf.NotAfter)
 			if remaining <= 0 {
-				slog.Error("Executor certificate expired", "not_after", leaf.NotAfter)
+				slog.Error("node certificate expired", "role", r.role, "not_after", leaf.NotAfter)
 				return
 			}
 			if err := r.renew(ctx); err == nil {
-				slog.Info("Executor certificate renewed", "not_after", r.current.Load().cert.Leaf.NotAfter)
+				slog.Info("node certificate renewed", "role", r.role, "not_after", r.current.Load().cert.Leaf.NotAfter)
 				break
 			} else if ctx.Err() == nil {
-				slog.Warn("Executor certificate renewal failed", "error", err, "remaining", time.Until(leaf.NotAfter))
+				slog.Warn("node certificate renewal failed", "role", r.role, "error", err, "remaining", time.Until(leaf.NotAfter))
 			}
 			retry = min(retry*2, 5*time.Minute)
 			next = time.Now().Add(retry/2 + randv2.N(retry/2))

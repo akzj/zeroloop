@@ -8,6 +8,7 @@ const RedemptionPath = "/v1/executor/enrollment/redeem"
 const WorkerRedemptionPath = "/v1/worker/enrollment/redeem"
 
 const ExecutorRenewalPath = "/v1/executor/enrollment/renew"
+const WorkerRenewalPath = "/v1/worker/enrollment/renew"
 
 type RenewalRequest struct {
 	CSR []byte `json:"csr_der"`

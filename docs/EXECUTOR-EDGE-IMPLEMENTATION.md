@@ -13,7 +13,7 @@
 - Executor 首次启动前将邀请 Token 通过 stdin 交给 `zeroloop-executor redeem -enroll-url URL -ca ENROLLMENT_SERVER_CA -invite-id ID -out-dir DIR`。部署 `-binding-root`、`-hpke-key`、`-outbox` 和独立的 Worker 验签配置。运行使用 Center 的服务端 CA。首次注册使用能独立验证签发服务的 TLS 信任配置。
 - Worker 启用任务工具时提供 `-binding-root`，沿用 `-key-service-socket` 和 Worker 服务凭据。Key Service 配置 `EdgeKeyDir` 和 Store 连接，并为签发服务提供 role 为 `authority` 的凭据。
 - 轮换 Executor 输入密钥时，停旧进程，把当前 `.key` 移到同一私有目录中的保留文件，再启动进程自动生成和登记新公钥。Key Service 输出密钥可以用 `zeroloop-executor hpke-keygen PRIVATE_KEY_FILE` 在受信机器生成，先为 Key Service 加载新旧密钥，再在独立管理页发布新公钥。用版本和任务保留期限决定旧密钥何时归档或销毁。
-- 密钥、TLS 证书和状态保留策略独立制定。开发签发器保持 24 小时节点证书期限，当前版本没有自动续签。运维可通过下述运维命令为同一已登记 TLS 公钥重签证书。
+- 密钥、TLS 证书和状态保留策略独立制定。开发签发器保持 24 小时节点证书期限。[Executor](EXECUTOR-EDGE-SECURITY.md#executor-证书续签) 和 [Worker](WORKER-INFERENCE.md#worker-证书续签) 均可启用自动续签。过期后运维可通过下述命令为同一已登记 TLS 公钥重签证书。
 
 ## 节点身份与吊销
 

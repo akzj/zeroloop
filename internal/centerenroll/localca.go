@@ -61,8 +61,7 @@ func (c *LocalCA) IssueExecutor(_ context.Context, n enrollmentprotocol.Executor
 	return c.issue(n.ID, "executor", pub)
 }
 
-// IssueWorker mints a development Worker leaf for fixtures. It is not an
-// enrollment HTTP route; production Worker provisioning is separate.
+// IssueWorker signs a Worker leaf for redemption or renewal.
 func (c *LocalCA) IssueWorker(_ context.Context, id string, pub ed25519.PublicKey) ([]byte, error) {
 	return c.issue(id, "worker", pub)
 }

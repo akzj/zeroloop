@@ -23,6 +23,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/keyservice"
+	"github.com/akzj/zeroloop/internal/noderenewal"
 	"github.com/akzj/zeroloop/internal/servicehttp"
 	"github.com/akzj/zeroloop/internal/storeclient"
 	"github.com/akzj/zeroloop/internal/telemetry"
@@ -44,13 +45,15 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	flags := flag.NewFlagSet("zeroloop-worker", flag.ContinueOnError)
 	flags.SetOutput(log)
 	flags.Usage = func() {
-		fmt.Fprintln(log, "usage: zeroloop-worker -url URL -cert FILE -key FILE -ca FILE -config FILE -state-dir DIR [-key-service-socket FILE | -key-service-network-config FILE] [-sign-key FILE -binding-root FILE] [-dev | -migrate-workspace-state] [-max-active N] [-store-network-config FILE]")
+		fmt.Fprintln(log, "usage: zeroloop-worker -url URL -cert FILE -key FILE -ca FILE -config FILE -state-dir DIR [-renew-url URL -renew-ca FILE -node-ca FILE] [-key-service-socket FILE | -key-service-network-config FILE] [-sign-key FILE -binding-root FILE] [-dev | -migrate-workspace-state] [-max-active N] [-store-network-config FILE]")
 		fmt.Fprintln(log, "       zeroloop-worker redeem -enroll-url URL -ca FILE -invite-id ID -token TOKEN -out-dir DIR")
 	}
 	base := flags.String("url", "", "Center Worker HTTPS origin")
 	certFile := flags.String("cert", "", "Worker client certificate PEM")
 	keyFile := flags.String("key", "", "Worker client key PEM")
 	caFile := flags.String("ca", "", "Center server CA PEM")
+	var renewalOpts noderenewal.Options
+	renewalOpts.Flags(flags)
 	config := flags.String("config", "", "model configuration (Codex TOML or Worker JSON)")
 	signKeyFile := flags.String("sign-key", "", "optional Ed25519 private key PEM for run_registered_task")
 	bindingRoot := flags.String("binding-root", "", "trusted HPKE binding signer public key PEM")
@@ -65,6 +68,10 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
+		return 2
+	}
+	if !renewalOpts.Valid() {
+		fmt.Fprintln(log, "-renew-url, -renew-ca and -node-ca must be configured together")
 		return 2
 	}
 	hasKeyService := *keySocket != "" || *keyNetwork != ""
@@ -97,6 +104,16 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	tr := &http.Transport{TLSClientConfig: &tls.Config{
 		MinVersion: tls.VersionTLS13, RootCAs: roots, Certificates: []tls.Certificate{cert},
 	}}
+	var renewal *noderenewal.Manager
+	if renewalOpts.Enabled() {
+		renewal, err = noderenewal.New(renewalOpts, centeridentity.Worker, *certFile, cert)
+		if err != nil {
+			fmt.Fprintln(log, err)
+			return 1
+		}
+		tr.TLSClientConfig.Certificates = nil
+		tr.TLSClientConfig.GetClientCertificate = renewal.ClientCertificate
+	}
 	defer tr.CloseIdleConnections()
 	httpClient := &http.Client{Transport: tr}
 	centerBase := strings.TrimRight(*base, "/")
@@ -174,6 +191,10 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		BaseURL:        centerBase,
 		Post:           sess.Post,
 		InspectContext: sess.ContextUsage,
+	}
+	if renewal != nil {
+		client.CertificateChanged = renewal.Changed
+		go renewal.Run(stateCtx)
 	}
 	if err := client.RunUntilStopped(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		fmt.Fprintln(log, err)

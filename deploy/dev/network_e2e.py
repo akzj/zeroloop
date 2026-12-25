@@ -63,11 +63,13 @@ class PKI:
         return str(cert), str(key)
 
 
-def age_executor_certificate(directory, node_dir, pki):
+def age_node_certificate(node_dir, pki, role, node):
     """Create an already-renewable leaf for the same enrolled key."""
+    directory = node_dir / "renewal-fixture"
+    directory.mkdir(mode=0o700)
     csr = directory / "renewal.csr"
     cert = node_dir / "certificate.pem"
-    openssl("req", "-new", "-key", node_dir / "key.pem", "-out", csr, "-subj", "/CN=executor-renewal")
+    openssl("req", "-new", "-key", node_dir / "key.pem", "-out", csr, "-subj", f"/CN={role}-renewal")
     (directory / "renewal-index").touch()
     (directory / "renewal-serial").write_text(secrets.token_hex(16) + "\n")
     config = directory / "renewal.cnf"
@@ -84,7 +86,7 @@ commonName = supplied
 basicConstraints = critical,CA:FALSE
 keyUsage = critical,digitalSignature
 extendedKeyUsage = clientAuth
-subjectAltName = URI:spiffe://zeroloop.test/executor/{EXECUTOR}
+subjectAltName = URI:spiffe://zeroloop.test/{role}/{node}
 """)
     now = datetime.now(timezone.utc)
     openssl("ca", "-config", config, "-batch", "-notext", "-md", "default", "-cert", pki.cert,
@@ -387,7 +389,7 @@ def run(state, dex):
             return ["-url", "https://" + ports["worker" if name == "replacement" else name], "-cert", dirs[name] / "certificate.pem",
                     "-key", dirs[name] / "key.pem", "-ca", public_pki.cert]
 
-        old_certificate = age_executor_certificate(cfg, dirs["executor"], enrollment_pki)
+        old_certificate = age_node_certificate(dirs["executor"], enrollment_pki, "executor", EXECUTOR)
         executor_args = [binary("executor"), *node_args("executor"), "-worker-trust", trust,
               "-renew-url", "https://" + ports["redeem"], "-renew-ca", public_pki.cert, "-node-ca", enrollment_pki.cert,
               "-binding-root", binding_pub, "-hpke-key", dirs["executor"] / "current.key",
@@ -401,11 +403,16 @@ def run(state, dex):
 
         def worker_args(name):
             return [binary("worker"), *node_args(name), "-config", model_cfg, "-sign-key", dirs[name] / "sign-key.pem",
+                    "-renew-url", "https://" + ports["redeem"], "-renew-ca", public_pki.cert, "-node-ca", enrollment_pki.cert,
                     "-key-service-network-config", dial(name, "key-service"), "-store-network-config", dial(name, "store"),
                     "-binding-root", binding_pub,
                     "-state-dir", dirs[name] / "state", "-dev"]
 
+        old_worker_certificate = age_node_certificate(dirs["worker"], enrollment_pki, "worker", WORKER)
         worker = start("worker", worker_args("worker"), osenv)
+        wait_for(lambda: (dirs["worker"] / "certificate.pem").read_bytes() != old_worker_certificate,
+                 "Worker certificate renewal through Center TCP passthrough")
+        print("Worker renewed its certificate through Center TCP passthrough", flush=True)
 
         def job(active="worker", scenario="normal", stream=None):
             nonlocal center, worker

@@ -1,4 +1,4 @@
-package main
+package noderenewal
 
 import (
 	"bytes"
@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/akzj/zeroloop/internal/center/centerschedule"
 	"github.com/akzj/zeroloop/internal/centerenroll"
 	"github.com/akzj/zeroloop/internal/centeridentity"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centertask"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
@@ -30,6 +32,10 @@ import (
 	"github.com/akzj/zeroloop/internal/store"
 	"github.com/akzj/zeroloop/internal/store/storetest"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
+	"github.com/akzj/zeroloop/internal/workeragent/centerworker"
+	"github.com/akzj/zeroloop/protocol"
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
 )
 
 type renewalRegistry struct {
@@ -89,6 +95,116 @@ func (p *testRenewalPKI) leaf(role, id string, pub ed25519.PublicKey, start, end
 func (p *testRenewalPKI) IssueExecutor(_ context.Context, node enrollmentprotocol.Executor, pub ed25519.PublicKey) ([]byte, error) {
 	p.issued.Add(1)
 	return p.leaf("executor", node.ID, pub, p.now.Add(-time.Second), p.now.Add(time.Hour))
+}
+
+func (p *testRenewalPKI) IssueWorker(_ context.Context, id string, pub ed25519.PublicKey) ([]byte, error) {
+	// Keep the first replacement inside its renewal window for a second rotation.
+	if p.issued.Add(1) == 1 {
+		return p.leaf("worker", id, pub, p.now.Add(-5*time.Minute), p.now.Add(time.Minute))
+	}
+	return p.leaf("worker", id, pub, p.now.Add(-time.Second), p.now.Add(time.Hour))
+}
+
+func TestWorkerRenewalDuringInboxDelivery(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	pki := newTestRenewalPKI(t)
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := testRenewalLeaf(t, pki, "worker", key, pki.now.Add(30*time.Second))
+	registry := &renewalRegistry{binding: centeridentity.Binding{
+		Node: centeridentity.Node{Role: centeridentity.Worker, ID: "node-a"}, PublicKeyHash: centeridentity.PublicKeyHash(old.Leaf),
+	}}
+	renewal, err := centerenroll.NewRenewal(filepath.Join(dir, "renewals.json"), registry, pki, pki.roots, "renewal.test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enrollment := httptest.NewUnstartedServer((centerenroll.Issuer{Renewal: renewal}).RedemptionHandler())
+	enrollment.TLS = &tls.Config{ClientAuth: tls.VerifyClientCertIfGiven, ClientCAs: pki.roots}
+	enrollment.StartTLS()
+	defer enrollment.Close()
+	opts := Options{enrollment.URL, filepath.Join(dir, "server.pem"), filepath.Join(dir, "ca.pem")}
+	renewalPEM(t, opts.serverCA, "CERTIFICATE", enrollment.Certificate().Raw)
+	renewalPEM(t, opts.nodeCA, "CERTIFICATE", pki.ca.Raw)
+	manager, err := New(opts, centeridentity.Worker, filepath.Join(dir, "certificate.pem"), old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.http.CloseIdleConnections()
+	var connections atomic.Uint64
+	receipts := make(chan uint64, 3)
+	center := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{centerprotocol.WorkerSubprotocol}})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.CloseNow()
+		seq := connections.Add(1)
+		if !r.TLS.PeerCertificates[0].Equal(manager.current.Load().cert.Leaf) || seq > 3 {
+			t.Errorf("unexpected Worker handshake %d", seq)
+			return
+		}
+		msg := centerprotocol.InboxDelivery{ChatRef: centerprotocol.ChatRef{WorkspaceID: "ws", AgentID: "a"},
+			Event: protocol.Event{ID: strconv.FormatUint(seq, 10), WorkspaceSeq: seq, AgentSeq: seq}}
+		if err := wsjson.Write(ctx, conn, []centerprotocol.InboxDelivery{msg}); err != nil {
+			t.Error(err)
+			return
+		}
+		var ack centerprotocol.WorkerReceipt
+		if err := wsjson.Read(ctx, conn, &ack); err != nil {
+			t.Error(err)
+			return
+		}
+		receipts <- ack.Through
+		// Only the Worker can initiate the reconnect.
+		_, _, _ = conn.Read(ctx)
+	}))
+	center.TLS = &tls.Config{ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: pki.roots}
+	center.StartTLS()
+	defer center.Close()
+	transport := center.Client().Transport.(*http.Transport).Clone()
+	transport.TLSClientConfig.GetClientCertificate = manager.ClientCertificate
+	defer transport.CloseIdleConnections()
+	client := centerworker.Client{HTTP: &http.Client{Transport: transport}, BaseURL: center.URL, CertificateChanged: manager.Changed,
+		Post: func(ctx context.Context, msg centerprotocol.InboxDelivery) error {
+			if msg.WorkspaceSeq <= 2 {
+				return manager.renew(ctx)
+			}
+			return nil
+		},
+	}
+	done := make(chan error, 1)
+	go func() { done <- client.RunUntilStopped(ctx) }()
+	for want := uint64(1); want <= 3; want++ {
+		select {
+		case got := <-receipts:
+			if got != want {
+				t.Fatalf("receipt %d, want %d", got, want)
+			}
+		case err := <-done:
+			t.Fatalf("Worker stopped during rotation: %v", err)
+		case <-ctx.Done():
+			t.Fatalf("missing receipt %d", want)
+		}
+	}
+	if pki.issued.Load() != 2 {
+		t.Fatal("expected two Worker certificates")
+	}
+	registry.revoked.Store(true)
+	retry, err := New(opts, centeridentity.Worker, manager.path, old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer retry.http.CloseIdleConnections()
+	if err := retry.renew(ctx); err == nil {
+		t.Fatal("revoked Worker retrieved a cached renewal")
+	}
+	cancel()
+	<-done
 }
 
 func testRenewalLeaf(t *testing.T, pki *testRenewalPKI, role string, key ed25519.PrivateKey, expires time.Time) tls.Certificate {
@@ -155,7 +271,7 @@ func TestCertificateRenewalAndDrainOverMTLS(t *testing.T) {
 	renewalPEM(t, keyPath, "PRIVATE KEY", rawKey)
 	renewalPEM(t, serverCA, "CERTIFICATE", enrollment.Certificate().Raw)
 	renewalPEM(t, nodeCA, "CERTIFICATE", pki.ca.Raw)
-	manager, err := newCertificateRenewal(renewalOptions{enrollment.URL, serverCA, nodeCA}, certPath, old)
+	manager, err := New(Options{enrollment.URL, serverCA, nodeCA}, centeridentity.Executor, certPath, old)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +337,7 @@ func TestCertificateRenewalAndDrainOverMTLS(t *testing.T) {
 	center.StartTLS()
 	defer center.Close()
 	transport := center.Client().Transport.(*http.Transport).Clone()
-	transport.TLSClientConfig.GetClientCertificate = manager.clientCertificate
+	transport.TLSClientConfig.GetClientCertificate = manager.ClientCertificate
 	defer transport.CloseIdleConnections()
 
 	started, release := make(chan struct{}), make(chan struct{})
@@ -291,7 +407,7 @@ func TestCertificateRenewalAndDrainOverMTLS(t *testing.T) {
 	changed := manager.current.Load().changed
 	renewCtx, stopRenewal := context.WithCancel(ctx)
 	defer stopRenewal()
-	go manager.run(renewCtx)
+	go manager.Run(renewCtx)
 	select {
 	case <-changed:
 	case <-ctx.Done():

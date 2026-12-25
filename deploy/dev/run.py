@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import shutil
 import signal
 import sys
 from pathlib import Path
@@ -99,6 +100,11 @@ async def main(role):
         deployment = json.loads((STACK / "deployment.json").read_text())
         base = deployment["browser_ports"][0]
         worker = STACK / "worker"
+        # The configuration mount is read-only. Renew the persistent bootstrap copy.
+        worker_cert = RUNTIME / "workers/bootstrap/certificate.pem"
+        if not worker_cert.exists() and (worker / "certificate.pem").exists():
+            worker_cert.parent.mkdir(mode=0o700, exist_ok=True)
+            shutil.copyfile(worker / "certificate.pem", worker_cert)
         store_socket = RUNTIME / "store/store.sock"
         enrollment_store = RUNTIME / "enrollment-store/store.sock"
         for socket in (store_socket, enrollment_store, KEY_SOCKET, ENROLL_SOCKET):
@@ -127,12 +133,14 @@ async def main(role):
                                  "-oidc-issuer", cfg["oidc_issuer"], "-oidc-client-id", "zeroloop-viewer-dev",
                                  "-embed-origin", cfg["web_origin"], "-key-service-socket", KEY_SOCKET],
                       ("ZEROLOOP_VIEWER_OIDC_SECRET",), role="viewer", requires=(KEY_SOCKET,)),
-            supervise("worker", ["-url", f"https://{cfg['worker']['address']}", "-cert", worker / "certificate.pem",
+            supervise("worker", ["-url", f"https://{cfg['worker']['address']}", "-cert", worker_cert,
+                                 "-renew-url", "https://center:28445", "-renew-ca", STACK / "redemption-ca.pem",
+                                 "-node-ca", STACK / "enroll-ca.pem",
                                  "-key", worker / "key.pem", "-ca", CA, "-sign-key", worker / "sign-key.pem",
                                  "-key-service-socket", KEY_SOCKET, "-binding-root", STACK / "binding-public.pem",
                                  "-state-dir", "/runtime/workers", "-config", STACK / "model.toml", *worker_mode],
                       (deployment["model_key_env"],), role="worker",
-                      requires=(worker / "certificate.pem", KEY_SOCKET)),
+                      requires=(worker / "certificate.pem", worker_cert, KEY_SOCKET)),
         ]
 
     tasks = asyncio.gather(*services)

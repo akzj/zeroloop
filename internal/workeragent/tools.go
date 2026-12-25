@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
@@ -166,6 +167,9 @@ func (t taskTools) recordToolCall(ctx context.Context, ref engine.AgentRef, sour
 var errToolInput = errors.New("invalid tool arguments")
 
 func (t taskTools) runTool(ctx context.Context, ref engine.AgentRef, d engine.Delivery) (any, error) {
+	if d.Message.ToolName == centerprotocol.ToolQueryJobOutput {
+		return t.queryJobOutput(ctx, ref, d)
+	}
 	var args struct {
 		Cursor     string `json:"cursor"`
 		ExecutorID string `json:"executor_id"`
@@ -241,9 +245,13 @@ func (t taskTools) runTool(ctx context.Context, ref engine.AgentRef, d engine.De
 		if err != nil {
 			return nil, err
 		}
+		if job["submission"] == "unknown" {
+			return job, nil
+		}
 		q.JobID = job["job_id"]
-		result, err := t.readJob(ctx, source, q, 0, 2048, execCommandWait, true)
+		result, err := t.readJob(ctx, source, q, 0, previewBytes, execCommandWait, true)
 		if err != nil {
+			job["output_status"] = "unavailable"
 			return job, nil
 		}
 		return result, nil
@@ -270,10 +278,16 @@ func (t taskTools) submitJob(ctx context.Context, d engine.Delivery, q toolReque
 	// Delivery IDs are stable across crashes. A retry can discover its prior
 	// accepted job without obtaining a second execution ID.
 	q.JobID = deliveryJobID(q.WorkspaceID, q.AgentID, d.ID)
-	result := map[string]string{"job_id": q.JobID, "executor_id": q.ExecutorID}
+	result := map[string]string{"job_id": q.JobID, "executor_id": q.ExecutorID, "submission": "accepted"}
 	check := func() error {
 		var existing centerprotocol.JobRead
-		return t.control.call(ctx, d.SourceEventID, centerprotocol.ToolReadJob, q, &existing)
+		if err := t.control.call(ctx, d.SourceEventID, centerprotocol.ToolReadJob, q, &existing); err != nil {
+			return err
+		}
+		if existing.Job.Spec.ID != q.JobID || existing.Job.Spec.ExecutorID != q.ExecutorID {
+			return errors.New("unexpected job lookup response")
+		}
+		return nil
 	}
 	if t.control != nil {
 		err := check()
@@ -288,6 +302,12 @@ func (t taskTools) submitJob(ctx context.Context, d engine.Delivery, q toolReque
 	ref := engine.AgentRef{WorkspaceID: engine.WorkspaceID(q.WorkspaceID), AgentID: engine.AgentID(q.AgentID)}
 	if _, err := t.jobs.submit(ctx, ref, q.ExecutorID, input, operation, version, d.SourceEventID, q.JobID); err != nil {
 		if t.control == nil || check() != nil {
+			// A new tool call would allocate a different execution ID. Preserve this one.
+			if errors.Is(err, errSubmissionUnknown) {
+				result["submission"] = "unknown"
+				result["guidance"] = "Check the original job_id; do not resubmit."
+				return result, nil
+			}
 			return nil, err
 		}
 		t.jobs.clearPendingInput(q.JobID)
@@ -296,6 +316,14 @@ func (t taskTools) submitJob(ctx context.Context, d engine.Delivery, q toolReque
 }
 
 func (t taskTools) readJob(ctx context.Context, source string, q toolRequest, offset, size int, timeout time.Duration, waitForFinish bool) (any, error) {
+	out, err := t.loadJobOutput(ctx, source, q, timeout, func(v *jobOutputView) (bool, error) { return !waitForFinish && len(v.data) > offset, nil })
+	if err != nil {
+		return nil, err
+	}
+	return out.page(offset, size, waitForFinish), nil
+}
+
+func (t taskTools) loadJobOutput(ctx context.Context, source string, q toolRequest, timeout time.Duration, ready func(*jobOutputView) (bool, error)) (*jobOutputView, error) {
 	if t.jobs == nil || t.jobs.KeyService == nil {
 		return nil, errors.New("job key service unavailable")
 	}
@@ -325,19 +353,19 @@ func (t taskTools) readJob(ctx context.Context, source string, q toolRequest, of
 		if !finished && read.Job.OutputBytes > 0 && len(plain) != read.Job.OutputBytes {
 			return nil, errors.New("invalid output length")
 		}
-		if (!waitForFinish && len(plain) > offset) || finished || read.Job.State == centerprotocol.ResultUnknown || !time.Now().Before(deadline) {
-			end := offset
-			chunk := ""
-			if offset < len(plain) {
-				end = min(offset+size, len(plain))
-				chunk = strings.ToValidUTF8(string(plain[offset:end]), "�")
-			}
-			return struct {
-				jobStatus
-				Output     string `json:"output"`
-				NextOffset int    `json:"next_offset"`
-				EOF        bool   `json:"eof"`
-			}{status(read.Job), chunk, end, finished && end >= len(plain)}, nil
+		kind := "none"
+		if finished && read.Job.Result.LogsRef != "" {
+			kind = "final"
+		} else if read.Output != nil {
+			kind = "snapshot"
+		}
+		view := &jobOutputView{status(read.Job), plain, kind, finished}
+		done, err := ready(view)
+		if err != nil {
+			return nil, err
+		}
+		if done || finished || read.Job.State == centerprotocol.ResultUnknown || !time.Now().Before(deadline) {
+			return view, nil
 		}
 		q.JobWait = centerprotocol.JobWait{
 			WaitMS:      min(centerprotocol.MaxJobWaitMS, max(1, time.Until(deadline).Milliseconds())),
@@ -346,6 +374,27 @@ func (t taskTools) readJob(ctx context.Context, source string, q toolRequest, of
 			AfterCancel: read.Job.CancelRequested,
 		}
 	}
+}
+
+// Offsets count source bytes. A tiny page may exceed size by up to three
+// bytes to fit its first rune. Leave an incomplete live tail for the next read.
+func outputPage(data []byte, offset, size int, final bool) (string, int) {
+	end := offset
+	for end < len(data) && end-offset < size {
+		tail := data[end:]
+		if !final && !utf8.FullRune(tail) {
+			break
+		}
+		_, width := utf8.DecodeRune(tail)
+		if end > offset && end-offset+width > size {
+			break
+		}
+		end += width
+	}
+	if end == offset {
+		return "", offset
+	}
+	return strings.ToValidUTF8(string(data[offset:end]), "�"), end
 }
 
 type toolDefinition struct {
@@ -370,14 +419,15 @@ func agentToolDefinitions(c Config) []toolDefinition {
 	}
 	if c.ToolHTTP != nil && c.Jobs != nil {
 		tools = append(tools,
-			toolDefinition{centerprotocol.ToolExecCommand, fmt.Sprintf("Run Bash in the authorized Executor's host working directory. Multiline scripts and here-documents are accepted, up to %d KiB of script text. After submission, waits up to %s for completion and returns the job_id and any available output.", centerprotocol.MaxShellBytes>>10, execCommandWait), schema(map[string]any{
+			toolDefinition{centerprotocol.ToolExecCommand, fmt.Sprintf("Run Bash in the authorized Executor's host working directory. Multiline scripts and here-documents are accepted, up to %d KiB of script text. After submission, waits up to %s for completion. Returns up to 8 KiB; longer terminal output includes separate head and tail. Use query_job_output for diagnostics.", centerprotocol.MaxShellBytes>>10, execCommandWait), schema(map[string]any{
 				"executor_id": text, "shell": text,
 				"intent": map[string]string{"type": "string", "description": fmt.Sprintf("One plain-language sentence, up to %d characters, explaining what this command will do. Use the user's language and omit credentials.", centerprotocol.MaxExecIntentChars)},
 			})},
 			toolDefinition{centerprotocol.ToolListExecutors, "Discover Executors and their allowed operations when no suitable executor_id is known, or refresh after a change in availability or authorization. Reuse a known executor_id for successive commands and job operations.", schema(map[string]any{})},
 			toolDefinition{centerprotocol.ToolJobs, "List this Agent's jobs on the given Executor. Use cursor=null for the first page and next_cursor for more. An empty next_cursor ends the list.", schema(map[string]any{"executor_id": text, "cursor": map[string]any{"type": []string{"string", "null"}}})},
 			toolDefinition{centerprotocol.ToolCancelJob, "Request cancellation of this Agent's job on the specified Executor.", schema(map[string]any{"executor_id": text, "job_id": text})},
-			toolDefinition{centerprotocol.ToolReadJob, "Read new output or check status while a job is pending or running. Stop calling once any tool response or job_finished event reports a terminal state. Use next_offset for subsequent reads while the job is active. timeout_sec=null defaults to 5; range 0–5 seconds, size 1–8192.", schema(map[string]any{"executor_id": text, "job_id": text, "offset": number, "size": number, "timeout_sec": map[string]any{"type": []string{"integer", "null"}}})},
+			queryToolDefinition(schema),
+			toolDefinition{centerprotocol.ToolReadJob, "Read unfiltered output by byte offset or wait for active job changes. For live filtering use query_job_output mode=follow. Stop waiting at terminal state. For unread output only, use next_offset and timeout_sec=0 until eof or no progress. Size is a byte target; the first UTF-8 character may exceed it. timeout_sec=null defaults to 5; range 0–5 seconds, size 1–8192.", schema(map[string]any{"executor_id": text, "job_id": text, "offset": number, "size": number, "timeout_sec": map[string]any{"type": []string{"integer", "null"}}})},
 		)
 	}
 	return tools

@@ -26,14 +26,14 @@ import (
 )
 
 func TestSessionRunRegisteredTaskReturnsJobID(t *testing.T) {
-	testSessionJob(t, centerprotocol.ToolRunRegisteredTask, centerpolicy.OperationTask, "uptime")
+	testSessionJob(t, centerprotocol.ToolRunRegisteredTask, centerpolicy.OperationTask, "uptime", false)
 }
 
 func TestSessionSubmitsLargeShellScript(t *testing.T) {
 	const header, end = "cat > output.txt <<'EOF'\n", "\nEOF"
 	shell := header + strings.Repeat("文", (centerprotocol.MaxShellBytes-len(header)-len(end))/len("文"))
 	shell += strings.Repeat("x", centerprotocol.MaxShellBytes-len(shell)-len(end)) + end
-	testSessionJob(t, centerprotocol.ToolExecCommand, centerpolicy.OperationShell, shell)
+	testSessionJob(t, centerprotocol.ToolExecCommand, centerpolicy.OperationShell, shell, false)
 }
 
 func TestExecCommandRejectsInvalidIntent(t *testing.T) {
@@ -51,7 +51,11 @@ func TestExecCommandRejectsInvalidIntent(t *testing.T) {
 	}
 }
 
-func testSessionJob(t *testing.T, tool, operation, input string) {
+func TestSessionUncertainSubmissionPreservesJob(t *testing.T) {
+	testSessionJob(t, centerprotocol.ToolExecCommand, centerpolicy.OperationShell, "pwd", true)
+}
+
+func testSessionJob(t *testing.T, tool, operation, input string, interrupted bool) {
 	t.Helper()
 	const intent = "写入测试文件以验证 heredoc 内容"
 	arguments := map[string]string{"executor_id": "node-a", operation: input}
@@ -65,6 +69,8 @@ func testSessionJob(t *testing.T, tool, operation, input string) {
 	t.Setenv("OPENAI_BASE_URL", "https://ambient.invalid/v1")
 	t.Setenv("OPENAI_API_KEY", "ambient")
 	var calls atomic.Int32
+	var submits atomic.Int32
+	modelResults := make(chan map[string]string, 1)
 	var gotBody map[string]any
 	var history []centerprotocol.ToolCallUpdate
 	jobsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -83,8 +89,17 @@ func testSessionJob(t *testing.T, tool, operation, input string) {
 			_, _ = io.WriteString(w, "{}")
 			return
 		}
+		if interrupted && r.URL.Path == "/v1/agent-tools/"+centerprotocol.ToolReadJob && submits.Load() != 0 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		if r.Method != http.MethodPost || r.URL.Path != "/v1/jobs" {
 			http.Error(w, "path", 404)
+			return
+		}
+		if submits.Add(1) != 1 {
+			t.Error("unexpected duplicate submission")
+			w.WriteHeader(409)
 			return
 		}
 		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
@@ -93,6 +108,10 @@ func testSessionJob(t *testing.T, tool, operation, input string) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if interrupted {
+			io.WriteString(w, `{"id":`)
+			return
+		}
 		fmt.Fprintf(w, `{"id":%q,"state":"queued"}`, gotBody["id"])
 	}))
 	defer jobsSrv.Close()
@@ -113,6 +132,31 @@ func testSessionJob(t *testing.T, tool, operation, input string) {
 		if n == 1 {
 			fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"queued","tool_calls":[{"type":"function","id":"call_task","function":{"name":%q,"arguments":%q}}]}}]}`, tool, args)
 			return
+		}
+		if n == 2 {
+			var request struct {
+				Messages []struct {
+					Role    string          `json:"role"`
+					Content json.RawMessage `json:"content"`
+					CallID  string          `json:"tool_call_id"`
+				} `json:"messages"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Error(err)
+			}
+			for _, msg := range request.Messages {
+				if msg.Role != "tool" || msg.CallID != "call_task" {
+					continue
+				}
+				var body string
+				var result map[string]string
+				if json.Unmarshal(msg.Content, &body) != nil || json.Unmarshal([]byte(body), &result) != nil {
+					t.Error("invalid tool result")
+					break
+				}
+				modelResults <- result
+				break
+			}
 		}
 		fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"done","tool_calls":[{"type":"function","id":"call_wait","function":{"name":"wait","arguments":"{}"}}]}}]}`)
 	}))
@@ -142,6 +186,27 @@ func testSessionJob(t *testing.T, tool, operation, input string) {
 	got, err := sess.testMessage(ctx, "ws1", "agent", "submit job", owner)
 	if err != nil || !strings.Contains(got, "done") {
 		t.Fatalf("turn: %q %v", got, err)
+	}
+	if submits.Load() != 1 {
+		t.Fatalf("expected one submission, got %d", submits.Load())
+	}
+	select {
+	case result := <-modelResults:
+		want := "accepted"
+		if interrupted {
+			want = "unknown"
+		}
+		if result["job_id"] != gotBody["id"] || result["submission"] != want || result["executor_id"] != "node-a" {
+			t.Fatalf("unexpected model result: %v", result)
+		}
+		if interrupted && result["guidance"] == "" {
+			t.Fatal("missing recovery instruction")
+		}
+		if !interrupted && tool == centerprotocol.ToolExecCommand && result["output_status"] != "unavailable" {
+			t.Fatal("missing output status")
+		}
+	default:
+		t.Fatal("model did not receive tool result")
 	}
 	if gotBody["executor_id"] != "node-a" {
 		t.Fatalf("submit body: %+v", gotBody)
@@ -228,5 +293,147 @@ func TestJobWaitCursorAndUnknown(t *testing.T) {
 	_, err := tool.readJob(t.Context(), "source", toolRequest{JobID: "job"}, 0, 128, execCommandWait, true)
 	if err != nil || calls.Load() != 2 {
 		t.Fatalf("calls=%d err=%v", calls.Load(), err)
+	}
+}
+
+func TestSubmissionReconciliation(t *testing.T) {
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		code  int
+		body  string
+		found bool
+		want  string
+	}{
+		{"interrupted", 200, `{"id":`, false, "unknown"},
+		{"wrong ID", 200, `{"id":"other"}`, false, "unknown"},
+		{"service unavailable", 503, "", false, "unknown"},
+		{"recovered", 200, `{"id":`, true, "accepted"},
+		{"rejected", 403, "", false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var submits atomic.Int32
+			d := engine.Delivery{ID: "delivery", SourceEventID: "source"}
+			q := toolRequest{ChatRef: centerprotocol.ChatRef{WorkspaceID: "ws", AgentID: "agent"}, ExecutorID: "node-a"}
+			id := deliveryJobID(q.WorkspaceID, q.AgentID, d.ID)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/jobs" {
+					submits.Add(1)
+					w.WriteHeader(tc.code)
+					io.WriteString(w, tc.body)
+					return
+				}
+				if submits.Load() == 0 {
+					w.WriteHeader(404)
+					return
+				}
+				if !tc.found {
+					w.WriteHeader(503)
+					return
+				}
+				json.NewEncoder(w).Encode(centerprotocol.JobRead{Job: centerprotocol.Job{Spec: centerprotocol.JobSpec{ID: id, ExecutorID: q.ExecutorID}}})
+			}))
+			defer srv.Close()
+			tool := taskTools{jobs: &JobClient{HTTP: srv.Client(), BaseURL: srv.URL, WorkerID: "worker-a", SignKey: key, KeyService: jobFixture{key: make([]byte, 32)}}, control: &toolClient{http: srv.Client(), base: srv.URL}}
+			submit := func() (map[string]string, error) {
+				return tool.submitJob(t.Context(), d, q, "uptime", centerpolicy.OperationTask, centertask.VersionTaskV1)
+			}
+			got, err := submit()
+			if tc.want == "" {
+				if err != toolHTTPError(tc.code) {
+					t.Fatalf("expected rejection, got %v", err)
+				}
+			} else if err != nil || got["submission"] != tc.want || got["job_id"] != id {
+				t.Fatalf("result=%v err=%v", got, err)
+			}
+			if tc.found {
+				if again, err := submit(); err != nil || again["job_id"] != id {
+					t.Fatalf("replay=%v err=%v", again, err)
+				}
+			}
+			if submits.Load() != 1 {
+				t.Fatalf("submitted %d times", submits.Load())
+			}
+		})
+	}
+}
+
+func TestOutputPageUTF8(t *testing.T) {
+	text := "中文🙂end"
+	for size := 1; size <= 8; size++ {
+		var got strings.Builder
+		for offset := 0; offset < len(text); {
+			chunk, next := outputPage([]byte(text), offset, size, true)
+			if next <= offset || next-offset > size+3 {
+				t.Fatalf("size=%d offset=%d next=%d", size, offset, next)
+			}
+			got.WriteString(chunk)
+			offset = next
+		}
+		if got.String() != text {
+			t.Fatalf("size %d: %q", size, got.String())
+		}
+	}
+	if chunk, next := outputPage([]byte("a中")[:3], 0, 8, false); chunk != "a" || next != 1 {
+		t.Fatalf("incomplete tail %q %d", chunk, next)
+	}
+	if chunk, next := outputPage([]byte{0xff}, 0, 1, true); chunk != "�" || next != 1 {
+		t.Fatalf("invalid byte %q %d", chunk, next)
+	}
+}
+
+type finalOutputFixture struct {
+	JobKeyService
+	data []byte
+}
+
+func (f finalOutputFixture) Read(context.Context, centerpolicy.Subject, keyservice.Job) ([]byte, error) {
+	return f.data, nil
+}
+
+func TestFinishedOutputPages(t *testing.T) {
+	text := strings.Repeat("a", 2047) + "中文🙂" + strings.Repeat("b", 4096) + "tail"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var q toolRequest
+		if err := json.NewDecoder(r.Body).Decode(&q); err != nil || q.WaitMS != 0 {
+			t.Errorf("unexpected wait: %+v %v", q, err)
+		}
+		json.NewEncoder(w).Encode(centerprotocol.JobRead{Job: centerprotocol.Job{State: centerprotocol.Finished, Spec: centerprotocol.JobSpec{ID: "job"}, Result: centerprotocol.Result{LogsRef: "final"}}})
+	}))
+	defer srv.Close()
+	tool := taskTools{jobs: &JobClient{KeyService: finalOutputFixture{data: []byte(text)}}, control: &toolClient{http: srv.Client(), base: srv.URL}}
+	var got strings.Builder
+	for offset := 0; ; {
+		result, err := tool.readJob(t.Context(), "source", toolRequest{JobID: "job"}, offset, 2048, 0, offset == 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var page struct {
+			Output string `json:"output"`
+			Next   int    `json:"next_offset"`
+			EOF    bool   `json:"eof"`
+			Bytes  int    `json:"output_bytes"`
+		}
+		if err := json.Unmarshal(raw, &page); err != nil {
+			t.Fatal(err)
+		}
+		if page.Bytes != len(text) || page.Next <= offset || page.EOF != (page.Next == len(text)) {
+			t.Fatalf("invalid page at %d", offset)
+		}
+		got.WriteString(page.Output)
+		if page.EOF {
+			break
+		}
+		offset = page.Next
+	}
+	if got.String() != text {
+		t.Fatal("lost output across pages")
 	}
 }

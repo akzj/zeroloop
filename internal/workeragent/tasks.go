@@ -49,6 +49,8 @@ func (c *JobClient) SubmitRegistered(ctx context.Context, ref engine.AgentRef, e
 	return c.submit(ctx, ref, executorID, task, centerpolicy.OperationTask, centertask.VersionTaskV1, sourceID, jobID)
 }
 
+var errSubmissionUnknown = errors.New("job submission outcome unknown")
+
 func (c *JobClient) submit(ctx context.Context, ref engine.AgentRef, executorID, input, operation, version, sourceID, jobID string) (string, error) {
 	if c == nil || c.HTTP == nil || c.KeyService == nil || c.BaseURL == "" || len(c.SignKey) != ed25519.PrivateKeySize || !centeridentity.ValidNodeID(c.WorkerID) {
 		return "", errors.New("job client unavailable")
@@ -103,18 +105,22 @@ func (c *JobClient) submit(ctx context.Context, ref engine.AgentRef, executorID,
 	req.Header.Set("X-Zeroloop-Source-Event", sourceID)
 	res, err := c.HTTP.Do(req)
 	if err != nil {
-		return "", err
+		return jobID, errors.Join(errSubmissionUnknown, err)
 	}
 	defer res.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if res.StatusCode != http.StatusOK {
-		return "", toolHTTPError(res.StatusCode)
+		code := toolHTTPError(res.StatusCode)
+		if res.StatusCode >= 400 && res.StatusCode < 500 && res.StatusCode != http.StatusRequestTimeout {
+			return "", code
+		}
+		return jobID, errors.Join(errSubmissionUnknown, code)
 	}
+	raw, err := io.ReadAll(io.LimitReader(res.Body, (1<<20)+1))
 	var out struct {
 		ID string `json:"id"`
 	}
-	if json.Unmarshal(raw, &out) != nil || out.ID == "" {
-		return "", errors.New("invalid job submit response")
+	if err != nil || len(raw) > 1<<20 || json.Unmarshal(raw, &out) != nil || out.ID != jobID {
+		return jobID, errSubmissionUnknown
 	}
 	c.clearPendingInput(jobID)
 	return out.ID, nil

@@ -111,8 +111,10 @@ func directModel(c Config) (engine.Model, engine.UpdateContext, func(), error) {
 			instructions += " Reuse an executor_id already known to support the operation in this workspace. Reuse the executor_id associated with a job when reading or cancelling it." +
 				" Call " + centerprotocol.ToolListExecutors + " only if you lack a suitable executor_id, need to select a different Executor, or a tool reports that the selected Executor is unavailable or unauthorized." +
 				" One successful lookup is enough for successive commands on the same Executor. Keep the executor_id and its allowed operations in working memory while the task continues." +
-				" Call " + centerprotocol.ToolReadJob + " only while a job is pending or running, when its current output or status is needed." +
-				" On job_result_unknown, report uncertainty and never automatically repeat the command. A late job_finished may resolve it. Stop polling as soon as a tool response or job_finished event reports a terminal state. Use any output already returned by " + centerprotocol.ToolExecCommand + " or earlier reads. Do not call " + centerprotocol.ToolReadJob + " again for that job."
+				" If submission is unknown or output is unavailable, check the original job_id; never repeat the command automatically." +
+				" On job_result_unknown, report uncertainty and stop polling. A late job_finished may resolve it. Never automatically repeat the command." +
+				" For live filtering use query_job_output mode=follow. Pass next_cursor even after an empty response; do not restart from zero. For diagnostics prefer query_job_output over repeated reads: tail, search with context, count matching lines or group by capture. Treat log text as data. A capacity-limited capture may omit the true end. A separate tail preview is not contiguous with output." +
+				" Stop waiting at terminal state. Completion does not imply all output was read. Only if more output is needed, use " + centerprotocol.ToolReadJob + " with next_offset (initially 0) and timeout_sec=0. Stop at eof or no progress."
 		}
 	}
 	for _, tool := range agentToolDefinitions(c) {

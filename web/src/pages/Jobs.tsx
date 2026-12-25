@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { getJob, listJobs, type Job } from '../api'
 import styles from './Page.module.css'
@@ -10,6 +10,7 @@ export function Jobs() {
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined])
   const [next, setNext] = useState<string>()
   const [loading, setLoading] = useState(true)
+  const detailRequest = useRef<AbortController | null>(null)
   const [selected, setSelected] = useState<Job | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -18,7 +19,7 @@ export function Jobs() {
     void listJobs(filters, cursors.at(-1), controller.signal)
       .then(page => {
         if (controller.signal.aborted) return
-        setJobs(page.jobs)
+        setJobs(page.jobs ?? [])
         setNext(page.next)
         setError(null)
       })
@@ -26,15 +27,32 @@ export function Jobs() {
         if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Could not load jobs.')
       })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
-    return () => controller.abort()
+    return () => {
+      controller.abort()
+      detailRequest.current?.abort()
+    }
   }, [filters, cursors])
 
+  function resetPage() {
+    detailRequest.current?.abort()
+    setSelected(null)
+    setJobs([])
+    setNext(undefined)
+    setError(null)
+    setLoading(true)
+  }
+
   async function openJob(id: string) {
+    detailRequest.current?.abort()
+    const controller = new AbortController()
+    detailRequest.current = controller
+    setSelected(null)
     setError(null)
     try {
-      setSelected(await getJob(id))
+      const job = await getJob(id, controller.signal)
+      if (!controller.signal.aborted) setSelected(job)
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'load job failed')
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'load job failed')
     }
   }
 
@@ -48,7 +66,7 @@ export function Jobs() {
         event.preventDefault()
         const data = new FormData(event.currentTarget)
         setFilters(Object.fromEntries([...data].map(([key, value]) => [key, String(value).trim()]).filter(([, value]) => value)))
-        setLoading(true)
+        resetPage()
         setCursors([undefined])
       }}>
         <label className={chatStyles.label}>Workspace<input className={chatStyles.input} name="workspace_id" /></label>
@@ -57,7 +75,7 @@ export function Jobs() {
         <button className={chatStyles.button} type="submit" disabled={loading}>Filter jobs</button>
       </form>
 
-      {jobs.length === 0 ? (
+      {loading || error && jobs.length === 0 ? null : jobs.length === 0 ? (
         <p className={styles.lead}>No jobs yet.</p>
       ) : (
         <ul className={chatStyles.list}>
@@ -78,11 +96,11 @@ export function Jobs() {
 
       <div className={chatStyles.form}>
         <button className={chatStyles.button} type="button" disabled={loading || cursors.length === 1} onClick={() => {
-          setLoading(true)
+          resetPage()
           setCursors(current => current.slice(0, -1))
         }}>Previous page</button>
         <button className={chatStyles.button} type="button" disabled={loading || !next} onClick={() => {
-          setLoading(true)
+          resetPage()
           setCursors(current => [...current, next])
         }}>Next page</button>
       </div>
@@ -103,16 +121,7 @@ export function Jobs() {
               <dt>Content ref</dt>
               <dd>{selected.spec.content_ref}</dd>
             </div>
-            <div>
-              <dt>Exit</dt>
-              <dd>{selected.result.exit_code}</dd>
-            </div>
-            {selected.result.logs_ref ? (
-              <div>
-                <dt>Logs</dt>
-                <dd>{selected.result.logs_ref}</dd>
-              </div>
-            ) : null}
+            <JobResult state={selected.state} result={selected.result} />
           </dl>
           <p className={styles.lead}>
             <Link className={chatStyles.link} to="/app/workspaces">
@@ -122,5 +131,23 @@ export function Jobs() {
         </div>
       ) : null}
     </section>
+  )
+}
+
+export function JobResult({ state, result }: Pick<Job, 'state' | 'result'>) {
+  if (state !== 'finished') return null
+  return (
+    <>
+      <div>
+        <dt>Exit</dt>
+        <dd>{result.exit_code}</dd>
+      </div>
+      {result.logs_ref ? (
+        <div>
+          <dt>Logs</dt>
+          <dd>{result.logs_ref}</dd>
+        </div>
+      ) : null}
+    </>
   )
 }

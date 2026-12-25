@@ -2,11 +2,13 @@ package center
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
@@ -59,5 +61,42 @@ func TestOwnerJobDetails(t *testing.T) {
 				t.Fatalf("failure disclosed internal data: %q", w.Body.String())
 			}
 		})
+	}
+}
+
+func TestWebJobPageV1(t *testing.T) {
+	job := storeprotocol.Job{Spec: storeprotocol.JobSpec{ID: "job"}, State: storeprotocol.Finished, DispatchID: "dispatch", Result: storeprotocol.Result{ExitCode: 1, LogsRef: "final"}, StartBy: time.Unix(42, 0).UTC(), CancelRequested: true, OutputBytes: 13}
+	job.IssuedTo.ExecutorID = "executor"
+	job.Deadline = job.StartBy.Add(time.Minute)
+	for _, page := range []storeprotocol.JobPage{{}, {Jobs: []storeprotocol.Job{}}, {Jobs: []storeprotocol.Job{job, {}}, Next: "next"}} {
+		want, err := json.Marshal(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := json.Marshal(toWebJobPage(page))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != string(want) {
+			t.Fatalf("v1 jobs response changed: got %s, want %s", got, want)
+		}
+	}
+}
+
+func TestOwnerPreviewBeforeFinish(t *testing.T) {
+	owner := centerpolicy.Subject{Issuer: "issuer", ID: "user"}
+	job := storeprotocol.Job{Spec: storeprotocol.JobSpec{ID: "job", Authorization: centerpolicy.Request{User: owner, WorkspaceID: "ws", AgentID: "agent"}}, State: "accepted", OutputBytes: 12, Result: storeprotocol.Result{LogsRef: "uncommitted"}}
+	r := httptest.NewRequest("GET", "/", nil)
+	r.SetPathValue("ws", "ws")
+	r.SetPathValue("agent", "agent")
+	r.SetPathValue("id", "job")
+	w := httptest.NewRecorder()
+	serveOwnerJobDetails(w, r, owner, func(context.Context, string) (storeprotocol.Job, error) { return job, nil }, "https://viewer.example.test", func(context.Context, string) bool { return true })
+	var view ownerJobDetails
+	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.PreviewViewerURL == "" || view.SnapshotBytes != 12 || view.ExitCode != nil || view.LogsRef != "" || view.ViewerURL != "" {
+		t.Fatalf("unexpected preview: %+v", view)
 	}
 }

@@ -6,9 +6,11 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/storeclient"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
@@ -19,6 +21,44 @@ func webJobDetailsHandler(web *centeroidc.Web, st *storeclient.Client, viewerOri
 		envelope, err := st.GetSealed(ctx, ref)
 		return err == nil && (envelope.Version == centersecret.EdgeVersion || centersecret.IsTransitWrap(envelope.WrappedKey))
 	})
+}
+
+// webJob pins the top-level v1 fields shared by the jobs list and detail page.
+// Result stays present for compatibility; its exit code is meaningful only when finished.
+type webJob struct {
+	Spec            centerprotocol.JobSpec  `json:"spec"`
+	State           centerprotocol.JobState `json:"state"`
+	DispatchID      string                  `json:"dispatch_id,omitempty"`
+	IssuedTo        centerprotocol.Session  `json:"issued_to"`
+	Result          centerprotocol.Result   `json:"result"`
+	Deadline        time.Time               `json:"deadline,omitempty"`
+	StartBy         time.Time               `json:"start_by,omitzero"`
+	CancelRequested bool                    `json:"cancel_requested,omitempty"`
+	OutputBytes     int                     `json:"output_bytes,omitempty"`
+}
+
+type webJobPage struct {
+	Jobs []webJob `json:"jobs"`
+	Next string   `json:"next,omitempty"`
+}
+
+func toWebJob(j storeprotocol.Job) webJob {
+	return webJob{
+		Spec: j.Spec, State: j.State, DispatchID: j.DispatchID, IssuedTo: j.IssuedTo,
+		Result: j.Result, Deadline: j.Deadline, StartBy: j.StartBy,
+		CancelRequested: j.CancelRequested, OutputBytes: j.OutputBytes,
+	}
+}
+
+func toWebJobPage(page storeprotocol.JobPage) webJobPage {
+	out := webJobPage{Next: page.Next}
+	if page.Jobs != nil {
+		out.Jobs = make([]webJob, len(page.Jobs))
+		for i, j := range page.Jobs {
+			out.Jobs[i] = toWebJob(j)
+		}
+	}
+	return out
 }
 
 func jobsListHandler(web *centeroidc.Web, st *storeclient.Client) http.HandlerFunc {
@@ -36,7 +76,7 @@ func jobsListHandler(web *centeroidc.Web, st *storeclient.Client) http.HandlerFu
 			chatWriteStoreErr(out, err)
 			return
 		}
-		chatWriteJSON(out, page)
+		chatWriteJSON(out, toWebJobPage(page))
 	}
 }
 
@@ -65,7 +105,7 @@ func jobsGetHandler(web *centeroidc.Web, st *storeclient.Client) http.HandlerFun
 			return
 		}
 		out.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(out).Encode(job)
+		_ = json.NewEncoder(out).Encode(toWebJob(job))
 	}
 }
 
@@ -112,7 +152,12 @@ func serveOwnerJobDetails(out http.ResponseWriter, r *http.Request, owner center
 		http.Error(out, "store unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	details := ownerJobDetails{State: job.State, ContentRef: job.Spec.ContentRef, LogsRef: job.Result.LogsRef, SnapshotBytes: job.OutputBytes}
+	details := ownerJobDetails{State: job.State, ContentRef: job.Spec.ContentRef, SnapshotBytes: job.OutputBytes}
+	if job.State == storeprotocol.Finished {
+		details.LogsRef = job.Result.LogsRef
+		details.ExitCode = &job.Result.ExitCode
+	}
+
 	if viewerOrigin != "" {
 		jobPath := "/jobs/" + url.PathEscape(scope.WorkspaceID) + "/" + url.PathEscape(scope.AgentID) + "/" + url.PathEscape(job.Spec.ID)
 		if details.ContentRef != "" && canView(r.Context(), details.ContentRef) {
@@ -125,9 +170,7 @@ func serveOwnerJobDetails(out http.ResponseWriter, r *http.Request, owner center
 			details.PreviewViewerURL = viewerOrigin + "/preview" + jobPath
 		}
 	}
-	if job.State == storeprotocol.Finished {
-		details.ExitCode = &job.Result.ExitCode
-	}
+
 	out.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(out).Encode(details)
 }

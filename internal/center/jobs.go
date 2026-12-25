@@ -15,6 +15,8 @@ import (
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centertask"
+	"github.com/akzj/zeroloop/internal/servicehttp"
+	"github.com/akzj/zeroloop/internal/storeclient"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
@@ -117,7 +119,9 @@ func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedu
 	})
 }
 
-func jobLogsHandler(identity *centeridentity.Authenticator, st storeprotocol.Dispatch, sealed sealedStore) http.Handler {
+// Uploading the sealed logs returns a reference. Only the executor Result frame
+// commits the exit code and logs reference through Finish.
+func uploadFinalLogsHandler(identity *centeridentity.Authenticator, st storeprotocol.Dispatch, sealed sealedStore) http.Handler {
 	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
 		out.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -166,5 +170,34 @@ func jobLogsHandler(identity *centeridentity.Authenticator, st storeprotocol.Dis
 		}
 		out.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(out).Encode(map[string]string{"logs_ref": logsRef})
+	})
+}
+
+// A published snapshot updates the preview, not the final result.
+func publishOutputSnapshotHandler(identity *centeridentity.Authenticator, st *storeclient.Client) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		p, err := identity.Verify(r.Context(), *r.TLS)
+		if err != nil {
+			http.Error(w, "node not admitted", http.StatusForbidden)
+			return
+		}
+		var q storeprotocol.JobOutputUpdate
+		if err := servicehttp.Decode(r.Body, 192<<10, &q); err != nil {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		q.ExecutorID = p.Node().ID
+		q.JobID = r.PathValue("id")
+		result, err := st.PublishJobOutput(r.Context(), q)
+		if err != nil {
+			writeAgentToolError(w, err)
+			return
+		}
+		chatWriteJSON(w, result)
 	})
 }

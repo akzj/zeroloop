@@ -49,6 +49,10 @@ func (b *agentStateBroker) publish(user centerpolicy.Subject, event protocol.Age
 		select {
 		case ch <- event:
 		default:
+			// A gap can leave a running badge stuck forever. End only this
+			// subscription so EventSource clears stale observations and reconnects.
+			delete(b.streams[user], ch)
+			close(ch)
 		}
 	}
 }
@@ -122,7 +126,10 @@ func streamAgentState(web *centeroidc.Web, broker *agentStateBroker) http.Handle
 				if err != nil || current != owner || write(": heartbeat\n\n") != nil {
 					return
 				}
-			case update := <-updates:
+			case update, ok := <-updates:
+				if !ok {
+					return
+				}
 				body, err := json.Marshal(update)
 				if err != nil || write("data: "+string(body)+"\n\n") != nil {
 					return

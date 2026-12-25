@@ -80,8 +80,8 @@ func newExecutorRouter(identity *centeridentity.Authenticator, issuer *edgeauth.
 	router := newRouter()
 	router.GET(centerprotocol.ExecutorPath, serveHTTP(executor))
 	jobs := router.Group("/v1/jobs/:id")
-	jobs.PUT("/logs", serveHTTP(jobLogsHandler(identity, store, store)))
-	jobs.POST("/output", serveHTTP(executorJobOutputHandler(identity, store)))
+	jobs.PUT("/logs", serveHTTP(uploadFinalLogsHandler(identity, store, store)))
+	jobs.POST("/output", serveHTTP(publishOutputSnapshotHandler(identity, store)))
 	getHTTP(router, "/v1/workers/:id/sign-pub", executorSignPubHandler(identity, store))
 
 	edge := edgeHandler(identity, issuer)

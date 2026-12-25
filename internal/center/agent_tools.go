@@ -142,31 +142,3 @@ func writeAgentToolError(w http.ResponseWriter, err error) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	}
 }
-
-func executorJobOutputHandler(identity *centeridentity.Authenticator, st *storeclient.Client) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
-			http.Error(w, "invalid request", http.StatusBadRequest)
-			return
-		}
-		p, err := identity.Verify(r.Context(), *r.TLS)
-		if err != nil {
-			http.Error(w, "node not admitted", http.StatusForbidden)
-			return
-		}
-		var q storeprotocol.JobOutputUpdate
-		if err := servicehttp.Decode(r.Body, 192<<10, &q); err != nil {
-			http.Error(w, "invalid request", http.StatusBadRequest)
-			return
-		}
-		q.ExecutorID = p.Node().ID
-		q.JobID = r.PathValue("id")
-		result, err := st.PublishJobOutput(r.Context(), q)
-		if err != nil {
-			writeAgentToolError(w, err)
-			return
-		}
-		chatWriteJSON(w, result)
-	})
-}

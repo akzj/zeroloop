@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
@@ -34,11 +35,11 @@ func TestChatOwnershipAndTranscript(t *testing.T) {
 		t.Fatalf("create agent: %+v %v", agent, err)
 	}
 
-	userMsg, err := s.AppendMessage(ctx, owner, storeprotocol.ChatMessage{WorkspaceID: "ws1", AgentID: "agent", Kind: storeprotocol.ChatUser, Text: "hello"})
+	userMsg, err := s.AppendMessage(ctx, owner, storeprotocol.ChatMessage{WorkspaceID: "ws1", AgentID: "agent", ID: "m1", Kind: storeprotocol.ChatUser, Images: testChatRef(storeprotocol.ChatUser)})
 	if err != nil || userMsg.ID == "" || userMsg.Author == nil || userMsg.Author.ID != "user-a" {
 		t.Fatalf("user message: %+v %v", userMsg, err)
 	}
-	asst, err := s.AppendMessage(ctx, owner, storeprotocol.ChatMessage{WorkspaceID: "ws1", AgentID: "agent", Kind: storeprotocol.ChatAssistant, Text: "echo: hello"})
+	asst, err := s.AppendMessage(ctx, owner, storeprotocol.ChatMessage{WorkspaceID: "ws1", AgentID: "agent", ID: "m2", Kind: storeprotocol.ChatAssistant, Images: testChatRef(storeprotocol.ChatAssistant)})
 	if err != nil || asst.Author != nil {
 		t.Fatalf("assistant: %+v %v", asst, err)
 	}
@@ -46,7 +47,7 @@ func TestChatOwnershipAndTranscript(t *testing.T) {
 		t.Fatalf("foreign list: %v", err)
 	}
 	got, err := s.ListMessages(ctx, owner, "ws1", "agent", 100)
-	if err != nil || len(got) != 2 || got[0].Text != "hello" || got[1].Kind != storeprotocol.ChatAssistant {
+	if err != nil || len(got) != 2 || got[0].Text != "" || got[0].Images == nil || got[1].Kind != storeprotocol.ChatAssistant {
 		t.Fatalf("list: %+v %v", got, err)
 	}
 
@@ -79,4 +80,8 @@ func TestChatOwnershipAndTranscript(t *testing.T) {
 		}
 		*q.After = page.Next
 	}
+}
+
+func testChatRef(kind centerprotocol.ChatKind) *centerprotocol.ImageRef {
+	return &centerprotocol.ImageRef{Direction: kind, Format: centerprotocol.SealedMessageFormat, Version: "0123456789abcdef0123456789abcdef", Wrapped: "d3JhcHBlZA==", Digest: centerprotocol.ImageDigest(make([]byte, 48))}
 }

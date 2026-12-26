@@ -20,6 +20,9 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
+	"github.com/akzj/zeroloop/internal/chatimages"
+	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/pkg/engine"
 )
@@ -164,8 +167,20 @@ func TestConversationDeliverySequence(t *testing.T) {
 						w.WriteHeader(http.StatusBadRequest)
 						return
 					}
-					timeline = append(timeline, "send:"+q.Message)
-					io.WriteString(w, `{"id":"user","status":"delivered"}`)
+					if q.Message != "" || q.Ref == nil {
+						t.Error("plaintext reply")
+						w.WriteHeader(400)
+						return
+					}
+					scope := centerprotocol.ImageScope{ChatRef: q.ChatRef, ID: centerprotocol.ReplyID(q.WorkspaceID, q.AgentID, q.Recipient, q.DeliveryID)}
+					opened, openErr := chatimages.Open(scope, *q.Ref, "", make([]byte, 32), q.Sealed)
+					if openErr != nil {
+						t.Error(openErr)
+						w.WriteHeader(400)
+						return
+					}
+					timeline = append(timeline, "send:"+opened.Text)
+					fmt.Fprintf(w, `{"id":"user","status":"delivered","message_id":%q}`, scope.ID)
 				case "/v1/agent-tools/list_executors":
 					timeline = append(timeline, "lookup")
 					if scenario.name == "tool failure" {
@@ -202,7 +217,7 @@ func TestConversationDeliverySequence(t *testing.T) {
 				t.Fatal(err)
 			}
 			session, err := Open(ctx, Config{
-				Provider: "responses", BaseURL: model.URL + "/v1", Model: "fixture",
+				ReplyKeys: testReplyKeys{}, Provider: "responses", BaseURL: model.URL + "/v1", Model: "fixture",
 				CAFile: ca, Timeout: 3 * time.Second, ToolHTTP: center.Client(), ToolBaseURL: center.URL,
 				Jobs: &JobClient{WorkerID: "worker-a", HTTP: center.Client(), BaseURL: center.URL,
 					SignKey: signKey, KeyService: jobFixture{key: make([]byte, 32)}},
@@ -253,5 +268,41 @@ func TestConversationDeliverySequence(t *testing.T) {
 					timeline, requests.Load(), scenario.want, len(scenario.turns))
 			}
 		})
+	}
+}
+
+type testReplyKeys struct{}
+
+func (testReplyKeys) CreateReplyKey(context.Context, centerprotocol.ImageScope) (*keyservice.ImageGrant, error) {
+	return &keyservice.ImageGrant{Key: make([]byte, 32), Ref: centerprotocol.ImageRef{Direction: centerprotocol.ChatAssistant, Format: 4, Version: strings.Repeat("a", 32), Wrapped: "dGVzdA=="}}, nil
+}
+
+type retryReplyKeys struct{ calls atomic.Int32 }
+
+func (k *retryReplyKeys) CreateReplyKey(ctx context.Context, s centerprotocol.ImageScope) (*keyservice.ImageGrant, error) {
+	if k.calls.Add(1) > 1 {
+		return &keyservice.ImageGrant{Committed: true}, nil
+	}
+	return testReplyKeys{}.CreateReplyKey(ctx, s)
+}
+func TestEncryptedReplyLostReceipt(t *testing.T) {
+	var sends atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sends.Add(1)
+		data, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(data), "private reply") {
+			t.Error("plaintext in request")
+		}
+		w.WriteHeader(200)
+	}))
+	defer srv.Close()
+	tool := taskTools{replyKeys: &retryReplyKeys{}, control: &toolClient{base: srv.URL, http: srv.Client()}}
+	q := toolRequest{ChatRef: centerprotocol.ChatRef{WorkspaceID: "ws", AgentID: "a"}, Recipient: "user", Message: "private reply", DeliveryID: "1"}
+	if _, err := tool.sendReply(t.Context(), "src", q); err != toolHTTPError(503) {
+		t.Fatal("expected ambiguous result", err)
+	}
+	got, err := tool.sendReply(t.Context(), "src", q)
+	if err != nil || got["status"] != "delivered" || sends.Load() != 1 {
+		t.Fatal("duplicate or lost reply", err)
 	}
 }

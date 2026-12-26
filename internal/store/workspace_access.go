@@ -78,7 +78,7 @@ func (j *JSON) ImageAccess(ctx context.Context, q centerprotocol.ImageScope) (ce
 			continue
 		}
 		out.Exists = true
-		if m.Kind == storeprotocol.ChatUser && m.FromAgent == "" && m.Images != nil && m.Author != nil && *m.Author == ws.Owner {
+		if m.FromAgent == "" && m.Images != nil && m.Images.Direction == m.Kind && m.Text == "" && (m.Kind == storeprotocol.ChatAssistant || m.Kind == storeprotocol.ChatUser && m.Author != nil && *m.Author == ws.Owner) {
 			out.Ref = *m.Images
 			out.Text = m.Text
 		}

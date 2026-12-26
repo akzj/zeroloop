@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -27,7 +28,7 @@ func Open(scope centerprotocol.ImageScope, ref centerprotocol.ImageRef, text str
 	if !scope.Valid() || !ref.Valid() || !centerprotocol.ValidContent(ref.Format, ref.Count, text) || len(key) != 32 || len(blob) <= header+16 || len(blob) > centerprotocol.MaxImageBundle || centerprotocol.ImageDigest(blob) != ref.Digest {
 		return nil, errImage
 	}
-	aad := scope.AAD(ref, text)
+	aad := scope.AAD(ref)
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, errImage
@@ -41,19 +42,15 @@ func Open(scope centerprotocol.ImageScope, ref centerprotocol.ImageRef, text str
 		return nil, errImage
 	}
 	defer clear(plain)
-	var images [][]byte
-	if ref.Format == centerprotocol.SealedMessageFormat {
-		var body struct {
-			Text   string   `json:"text"`
-			Images [][]byte `json:"images"`
-		}
-		if json.Unmarshal(plain, &body) != nil || len(body.Text) > 8192 || len(body.Images) == 0 && strings.TrimSpace(body.Text) == "" {
-			return nil, errImage
-		}
-		images, text = body.Images, body.Text
-	} else if json.Unmarshal(plain, &images) != nil {
+	var body struct {
+		Text   string   `json:"text"`
+		Images [][]byte `json:"images"`
+	}
+	if json.Unmarshal(plain, &body) != nil || len(body.Text) > 8192 || len(body.Images) == 0 && strings.TrimSpace(body.Text) == "" {
 		return nil, errImage
 	}
+	images := body.Images
+	text = body.Text
 	if len(images) != ref.Count {
 		return nil, errImage
 	}
@@ -67,4 +64,29 @@ func Open(scope centerprotocol.ImageScope, ref centerprotocol.ImageRef, text str
 		clear(data)
 	}
 	return &Content{Text: text, URLs: urls}, nil
+}
+
+// SealReply is used only by the assigned Worker. The DEK never goes to Center.
+func SealReply(scope centerprotocol.ImageScope, ref centerprotocol.ImageRef, key []byte, text string) ([]byte, error) {
+	if !scope.Valid() || ref.Direction != centerprotocol.ChatAssistant || ref.Format != centerprotocol.SealedMessageFormat || ref.Count != 0 || len(key) != 32 || len(text) > 8192 || strings.TrimSpace(text) == "" {
+		return nil, errImage
+	}
+	plain, err := json.Marshal(struct {
+		Text string `json:"text"`
+	}{text})
+	if err != nil {
+		return nil, err
+	}
+	defer clear(plain)
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, err
+	}
+	nonce := make([]byte, aead.NonceSize())
+	rand.Read(nonce)
+	return aead.Seal(nonce, nonce, plain, scope.AAD(ref)), nil
 }

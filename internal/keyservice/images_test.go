@@ -46,7 +46,7 @@ func TestImageKeyAuthorizationAndHandoff(t *testing.T) {
 	client := func(i int) *Client { return &Client{srv.URL, calls[i].Token, srv.Client()} }
 	viewer, old, next, executor := client(0), client(1), client(2), client(3)
 	scope := centerprotocol.ImageScope{ChatRef: centerprotocol.ChatRef{WorkspaceID: "ws", AgentID: "agent"}, ID: "m"}
-	req := ImageRequest{Scope: scope, Count: 2, Text: "caption"}
+	req := ImageRequest{Scope: scope, Count: 2, Format: 4}
 	deny := func(err error) {
 		t.Helper()
 		if !errors.Is(err, ErrDenied) {
@@ -116,7 +116,7 @@ func TestSealedTextKey(t *testing.T) {
 	db := &imageFixture{}
 	db.set(rec)
 	s := Service{key: "jobs", ImageKey: "messages", ImageAuthority: db, vault: testTransit{}}
-	req := ImageRequest{Format: 3, Scope: centerprotocol.ImageScope{ChatRef: centerprotocol.ChatRef{WorkspaceID: "ws", AgentID: "a"}, ID: "msg"}}
+	req := ImageRequest{Format: 4, Scope: centerprotocol.ImageScope{ChatRef: centerprotocol.ChatRef{WorkspaceID: "ws", AgentID: "a"}, ID: "msg"}}
 	who := Identity{Role: Viewer}
 	g, err := s.imageKey(t.Context(), who, owner, "create-image-key", req)
 	if err != nil {
@@ -133,5 +133,50 @@ func TestSealedTextKey(t *testing.T) {
 	opened, err := s.imageKey(t.Context(), who, owner, "open-image-key", ImageRequest{Scope: req.Scope})
 	if err != nil || !bytes.Equal(opened.Key, g.Key) {
 		t.Fatalf("text key %v", err)
+	}
+}
+
+func TestReplyKeyCommittedRetryAndDirection(t *testing.T) {
+	ctx := t.Context()
+	owner := centerpolicy.Subject{Issuer: "issuer", ID: "alice"}
+	record := centerprotocol.ImageAccess{Owner: owner, Worker: "active"}
+	db := &imageFixture{}
+	db.set(record)
+	s := Service{key: "jobs", ImageKey: "chat", ImageAuthority: db, WorkspaceRegistry: activeWorkers{"active": true}, vault: contextAgnosticTransit{testTransit{}}}
+	h, err := s.Routes([]Caller{{Identity{Worker, "active"}, strings.Repeat("w", 32)}, {Identity{Viewer, ""}, strings.Repeat("v", 32)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(h)
+	defer server.Close()
+	worker := &Client{server.URL, strings.Repeat("w", 32), server.Client()}
+	viewer := &Client{server.URL, strings.Repeat("v", 32), server.Client()}
+	scope := centerprotocol.ImageScope{ChatRef: centerprotocol.ChatRef{WorkspaceID: "ws", AgentID: "agent"}, ID: "reply"}
+	if _, err := viewer.CreateReplyKey(ctx, scope); !errors.Is(err, ErrDenied) {
+		t.Fatal("viewer issued reply")
+	}
+	grant, err := worker.CreateReplyKey(ctx, scope)
+	if err != nil || grant.Ref.Direction != centerprotocol.ChatAssistant {
+		t.Fatal("reply grant", err)
+	}
+	record.Ref = grant.Ref
+	record.Exists = true
+	record.Ref.Digest = centerprotocol.ImageDigest([]byte("sealed"))
+	db.set(record)
+	replay, err := worker.CreateReplyKey(ctx, scope)
+	if err != nil || !replay.Committed || len(replay.Key) != 0 {
+		t.Fatal("reissued after commit", err)
+	}
+	opened, err := viewer.OpenImageKey(ctx, owner, scope)
+	if err != nil || !bytes.Equal(opened.Key, grant.Key) {
+		t.Fatal("owner read", err)
+	}
+	if _, err := worker.OpenImageKey(ctx, owner, scope); !errors.Is(err, ErrDenied) {
+		t.Fatal("worker reopened historical response")
+	}
+	record.Ref.Direction = centerprotocol.ChatUser
+	db.set(record)
+	if _, err := viewer.OpenImageKey(ctx, owner, scope); !errors.Is(err, ErrDenied) {
+		t.Fatal("message direction changed")
 	}
 }

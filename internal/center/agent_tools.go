@@ -26,6 +26,8 @@ func agentToolsHandler(identity *centeridentity.Authenticator, st *storeclient.C
 		}
 		var q struct {
 			centerprotocol.JobWait
+			Ref    *centerprotocol.ImageRef `json:"ref,omitempty"`
+			Sealed []byte                   `json:"sealed,omitempty"`
 			storeprotocol.ChatRef
 			ExecutorID string `json:"executor_id"`
 			Cursor     string `json:"cursor"`
@@ -34,7 +36,7 @@ func agentToolsHandler(identity *centeridentity.Authenticator, st *storeclient.C
 			Message    string `json:"message"`
 			DeliveryID string `json:"delivery_id"`
 		}
-		if err := servicehttp.Decode(r.Body, 24<<10, &q); err != nil {
+		if err := servicehttp.Decode(r.Body, 80<<10, &q); err != nil {
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
 		}
@@ -87,7 +89,7 @@ func agentToolsHandler(identity *centeridentity.Authenticator, st *storeclient.C
 				result, err = st.ReadAgentJob(ctx, storeprotocol.JobReadRequest{Scope: scope, ID: q.JobID})
 			}
 		case centerprotocol.ToolSendTo:
-			result, err = sendAgentMessage(ctx, st, scope, q.Recipient, q.Message, q.DeliveryID)
+			result, err = sendAgentMessage(ctx, st, scope, q.Recipient, q.Message, q.DeliveryID, q.Ref, q.Sealed)
 		default:
 			http.NotFound(w, r)
 			return

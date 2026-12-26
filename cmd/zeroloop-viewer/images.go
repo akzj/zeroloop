@@ -25,8 +25,7 @@ type imageKeys interface {
 	OpenImageKey(context.Context, centerpolicy.Subject, centerprotocol.ImageScope) (*keyservice.ImageGrant, error)
 }
 
-// CORS is limited to creation of a fresh key. Historical keys and pixels never
-// cross back to the embedding application's origin.
+// Upload grants and decrypted history have independent origin lists.
 func imageCreate(web imageSession, keys imageKeys, origins []string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
@@ -64,17 +63,32 @@ func imageCreate(web imageSession, keys imageKeys, origins []string) http.Handle
 	}
 }
 
-var imagePage = template.Must(template.New("images").Parse(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Encrypted message</title><style>body{font:16px system-ui;margin:2rem}img{max-width:100%;height:auto}figure{margin:1rem 0}p{white-space:pre-wrap}</style></head><body><h1>Encrypted message</h1><p>{{.Text}}</p>{{range .Images}}<figure><img alt="Message attachment" src="{{.}}"></figure>{{end}}</body></html>`))
+var imagePage = template.Must(template.New("images").Parse(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Encrypted message</title><style>body{font:16px system-ui;margin:.5rem;color-scheme:light dark;overflow-wrap:anywhere}img{max-width:100%;height:auto}figure{margin:1rem 0}p{white-space:pre-wrap}</style></head><body><p>{{.Text}}</p>{{range .Images}}<figure><img alt="Message attachment" src="{{.}}"></figure>{{end}}</body></html>`))
 
-func imageHistory(web imageSession, keys imageKeys, root string) http.HandlerFunc {
+func imageHistory(web imageSession, keys imageKeys, root string, origins ...string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		scope := centerprotocol.ImageScope{ChatRef: centerprotocol.ChatRef{WorkspaceID: r.PathValue("workspace"), AgentID: r.PathValue("agent")}, ID: r.PathValue("message")}
-		if !scope.Valid() || r.URL.RawQuery != "" || !filepath.IsAbs(root) {
+		asJSON := r.URL.RawQuery == "format=json"
+		if asJSON {
+			origin := r.Header.Get("Origin")
+			w.Header().Set("Vary", "Origin")
+			if origin == "" || !slices.Contains(origins, origin) {
+				http.Error(w, "request denied", http.StatusForbidden)
+				return
+			}
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+		}
+		if !scope.Valid() || r.URL.RawQuery != "" && !asJSON || !filepath.IsAbs(root) {
 			http.NotFound(w, r)
 			return
 		}
 		user, err := web.User(r)
 		if err != nil {
+			if asJSON {
+				http.Error(w, "Sign in to Viewer, then reload.", 401)
+				return
+			}
 			setReturn(w, r.URL.EscapedPath(), 300)
 			http.Redirect(w, r, "/auth/login", 303)
 			return
@@ -103,6 +117,14 @@ func imageHistory(web imageSession, keys imageKeys, root string) http.HandlerFun
 		content, err := chatimages.Open(scope, grant.Ref, grant.Text, grant.Key, blob)
 		if err != nil {
 			http.Error(w, "Image unavailable", 503)
+			return
+		}
+		if asJSON {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(struct {
+				Text   string   `json:"text"`
+				Images []string `json:"images"`
+			}{content.Text, append([]string{}, content.URLs...)})
 			return
 		}
 		// chatimages.Open constructs only PNG/JPEG data URLs from validated bytes.

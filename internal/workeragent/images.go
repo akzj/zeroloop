@@ -40,7 +40,7 @@ func NewImageReader(keys imageKeyReader, c *http.Client, base string) (*ImageRea
 }
 
 func (r *ImageReader) load(ctx context.Context, ref protocol.AgentRef, msg centerprotocol.ImageMessage) (*chatimages.Content, error) {
-	if r == nil || !msg.Images.Valid() || !idPattern.MatchString(msg.ID) {
+	if r == nil || !msg.Images.Valid() || msg.Images.Direction != centerprotocol.ChatUser || !idPattern.MatchString(msg.ID) {
 		return nil, errImage
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -97,7 +97,7 @@ func (h imageHistory) ReadAfter(ctx context.Context, after history.Seq) ([]histo
 			continue
 		}
 		var msg centerprotocol.ImageMessage
-		if json.Unmarshal(e.Payload, &msg) != nil || !msg.Images.Valid() || e.EventID != "chat:"+msg.ID {
+		if json.Unmarshal(e.Payload, &msg) != nil || !msg.Images.Valid() || msg.Images.Direction != centerprotocol.ChatUser || e.EventID != "chat:"+msg.ID {
 			return nil, errImage
 		}
 		var content *chatimages.Content

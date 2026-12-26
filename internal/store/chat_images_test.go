@@ -35,7 +35,22 @@ func TestImageMessageFirstDeliveryAndIsolation(t *testing.T) {
 		t.Fatal(route, err)
 	}
 	digest := centerprotocol.ImageDigest([]byte("sealed"))
-	msg := storeprotocol.ChatMessage{ID: "pic", WorkspaceID: "ws", AgentID: "a", Kind: storeprotocol.ChatUser, Images: &centerprotocol.ImageRef{Version: "0123456789abcdef0123456789abcdef", Wrapped: "d3JhcHBlZA==", Digest: digest, Count: 2}}
+	msg := storeprotocol.ChatMessage{ID: "pic", WorkspaceID: "ws", AgentID: "a", Kind: storeprotocol.ChatUser, Images: &centerprotocol.ImageRef{Direction: centerprotocol.ChatUser, Format: 4, Version: "0123456789abcdef0123456789abcdef", Wrapped: "d3JhcHBlZA==", Digest: digest, Count: 2}}
+	legacy := msg
+	legacy.Images = nil
+	legacy.Text = "plaintext"
+	if _, e := s.AppendMessage(ctx, owner, legacy); !errors.Is(e, storeprotocol.ErrInvalid) {
+		t.Fatal("plaintext accepted")
+	}
+	for _, format := range []int{0, 3} {
+		bad := *msg.Images
+		bad.Format = format
+		legacy = msg
+		legacy.Images = &bad
+		if _, e := s.AppendMessage(ctx, owner, legacy); !errors.Is(e, storeprotocol.ErrInvalid) {
+			t.Fatal("old format accepted")
+		}
+	}
 	for range 2 {
 		if _, err = s.AppendMessage(ctx, owner, msg); err != nil {
 			t.Fatal(err)
@@ -70,7 +85,7 @@ func TestImageMessageFirstDeliveryAndIsolation(t *testing.T) {
 	if err != nil || record.Owner != owner || record.Worker != "a" || !record.Exists || record.Ref != ref.Images {
 		t.Fatalf("invalid image record: %v", err)
 	}
-	sealed := storeprotocol.ChatMessage{ID: "text", WorkspaceID: "ws", AgentID: "a", Kind: storeprotocol.ChatUser, Text: "reject plaintext", Images: &centerprotocol.ImageRef{Format: 3, Version: "0123456789abcdef0123456789abcdef", Wrapped: "d3JhcHBlZA==", Digest: digest}}
+	sealed := storeprotocol.ChatMessage{ID: "text", WorkspaceID: "ws", AgentID: "a", Kind: storeprotocol.ChatUser, Text: "reject plaintext", Images: &centerprotocol.ImageRef{Direction: centerprotocol.ChatUser, Format: 4, Version: "0123456789abcdef0123456789abcdef", Wrapped: "d3JhcHBlZA==", Digest: digest}}
 	if _, err = s.AppendMessage(ctx, owner, sealed); !errors.Is(err, storeprotocol.ErrInvalid) {
 		t.Fatalf("plaintext accepted: %v", err)
 	}

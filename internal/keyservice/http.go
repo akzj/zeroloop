@@ -160,7 +160,7 @@ func (s *Service) handle(ctx context.Context, principal Identity, operation stri
 	var r apiResponse
 	var err error
 	switch {
-	case operation == "create-image-key" || operation == "open-image-key":
+	case operation == "create-image-key" || operation == "create-reply-key" || operation == "open-image-key":
 		var req ImageRequest
 		if q.Image != nil {
 			req = *q.Image

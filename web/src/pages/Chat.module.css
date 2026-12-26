@@ -60,6 +60,7 @@
   height: 100%;
   min-height: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 47px minmax(0, 1fr) auto;
 }
 
@@ -185,4 +186,33 @@
 
 .attachments { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; padding:.5rem; }
 .attachments img { object-fit:contain; vertical-align:middle; }
-.attachments small { flex:1 1 220px; }
+.attachments small { flex: 1 1 220px; color: #a2a2aa; font-size: 12px; }
+.attachments a { white-space: nowrap; }
+.composeActions button:first-of-type { background: transparent; border: 1px solid #45454d; color: #dedee4; }
+.composeActions button:first-of-type:hover:not(:disabled) { background: #34343a; }
+
+.messageBody { min-width: 0; }
+.messageStatus {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: #acacb7;
+}
+.messageStatus :is(a, button), .attachments a {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: #acbffb;
+  text-decoration: none;
+  cursor: pointer;
+}
+.messageStatus :is(a, button):hover, .attachments a:hover { text-decoration: underline; }
+.gallery { display: flex; flex-wrap: wrap; gap: 8px; }
+.gallery:not(:first-child) { margin-top: 10px; }
+.gallery a { max-width: 100%; cursor: zoom-in; }
+.gallery img { display: block; max-width: 100%; max-height: min(45vh, 360px); border-radius: 8px; }
+.gallery a:not(:only-child) { max-width: calc(50% - 4px); }

@@ -40,10 +40,12 @@ async def listen(bind, port, host, upstream):
     return await asyncio.start_server(lambda r, w: relay(r, w, host, upstream), bind, port)
 
 
-async def supervise(name, args, secrets=(), *, role=None, requires=()):
+async def supervise(name, args, secrets=(), *, role=None, requires=(), settings=None):
     while True:
         if all(path.exists() for path in requires):
             env = dict(os.environ, SSL_CERT_FILE=str(CA))
+            if settings:
+                env.update(settings)
             if secrets or role:
                 credentials = json.loads((STACK / "secrets.json").read_text())
                 env.update({key: credentials[key] for key in secrets if key})
@@ -78,6 +80,8 @@ async def main(role):
     servers = []
     if role == "center":
         cfg = json.loads((STACK / "center.json").read_text())
+        if os.getenv("ZEROLOOP_IMAGE_ARCHIVE") == "/runtime/chat-images":
+            private_dirs("chat-images")
         base = int(cfg["web"]["address"].split(":")[1])
         for offset in range(4):
             servers.append(await listen("0.0.0.0", 28443 + offset, "127.0.0.1", base + offset))
@@ -121,6 +125,15 @@ async def main(role):
             worker_mode = ["-dev"]
         elif deployment.get("migrate_worker_state"):
             worker_mode = ["-migrate-workspace-state"]
+        image_model = deployment.get("image_model")
+        viewer_image_args, viewer_image_env, worker_image_env = [], {}, {}
+        if image_model:
+            viewer_image_args = ["-image-origin", cfg["web_origin"], "-message-origin", cfg["web_origin"]]
+            viewer_image_env = {"ZEROLOOP_IMAGE_ARCHIVE": "/runtime/chat-images"}
+            worker_image_env = {
+                "ZEROLOOP_IMAGE_MODEL": image_model["name"],
+                "ZEROLOOP_IMAGE_MODEL_URL": image_model["url"],
+            }
         services = [
             supervise("store", ["-dir", "/runtime/store", "-enrollment-socket", enrollment_store]),
             supervise("enrollment", ["-config", STACK / "enrollment.json"],
@@ -131,15 +144,16 @@ async def main(role):
             supervise("viewer", ["-listen", deployment["viewer_listen"], "-origin", cfg["viewer_origin"],
                                  "-tls-cert", STACK / "web.pem", "-tls-key", STACK / "web-key.pem",
                                  "-oidc-issuer", cfg["oidc_issuer"], "-oidc-client-id", "zeroloop-viewer-dev",
-                                 "-embed-origin", cfg["web_origin"], "-key-service-socket", KEY_SOCKET],
-                      ("ZEROLOOP_VIEWER_OIDC_SECRET",), role="viewer", requires=(KEY_SOCKET,)),
+                                 "-embed-origin", cfg["web_origin"], "-key-service-socket", KEY_SOCKET,
+                                 *viewer_image_args],
+                      ("ZEROLOOP_VIEWER_OIDC_SECRET",), role="viewer", requires=(KEY_SOCKET,), settings=viewer_image_env),
             supervise("worker", ["-url", f"https://{cfg['worker']['address']}", "-cert", worker_cert,
                                  "-renew-url", "https://center:28445", "-renew-ca", STACK / "redemption-ca.pem",
                                  "-node-ca", STACK / "enroll-ca.pem",
                                  "-key", worker / "key.pem", "-ca", CA, "-sign-key", worker / "sign-key.pem",
                                  "-key-service-socket", KEY_SOCKET, "-binding-root", STACK / "binding-public.pem",
                                  "-state-dir", "/runtime/workers", "-config", STACK / "model.toml", *worker_mode],
-                      (deployment["model_key_env"],), role="worker",
+                      (deployment["model_key_env"],), role="worker", settings=worker_image_env,
                       requires=(worker / "certificate.pem", worker_cert, KEY_SOCKET)),
         ]
 

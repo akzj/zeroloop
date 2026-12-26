@@ -197,21 +197,21 @@ export async function getImageKey(viewer: string, ws: string, agent: string, id:
   const res = await fetch(`${viewer}/v1/image-keys`, {
     method: 'POST', signal, cache: 'no-store', credentials: 'include', redirect: 'error', referrerPolicy: 'no-referrer',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ scope: { workspace_id: ws, agent_id: agent, id }, count, format: 3 }),
+    body: JSON.stringify({ scope: { workspace_id: ws, agent_id: agent, id }, count, format: 4 }),
   })
   if (res.status === 401) throw new Error('Sign in to Viewer in a new tab, then retry sending.')
   if (!res.ok) throw new Error('Viewer could not issue an image key. Check your session and workspace permissions.')
   return res.json()
 }
 
-export function postMessage(workspaceId: string, agentId: string, id: string, text: string, signal?: AbortSignal, images?: SealedImages): Promise<ChatMessage> {
+export function postMessage(workspaceId: string, agentId: string, id: string, images: SealedImages, signal?: AbortSignal): Promise<ChatMessage> {
   return api(
-    `/v1/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}/${images ? 'image-messages' : 'messages'}`,
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}/messages`,
     {
       method: 'POST',
       signal,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(images ? { id, ref: images.ref, sealed: images.sealed } : { id, text }),
+      body: JSON.stringify({ id, ref: images.ref, sealed: images.sealed }),
     },
   )
 }
@@ -316,4 +316,20 @@ export type AlertEvent = {
 
 export function listAlerts(): Promise<AlertEvent[]> {
   return api('/v1/admin/alerts')
+}
+
+export type MessageContent = { text: string; images: string[] }
+
+export async function readViewerMessage(url: string, signal: AbortSignal): Promise<MessageContent | null> {
+  const response = await fetch(url + '?format=json', {
+    signal, credentials: 'include', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer',
+  })
+  if (response.status === 401) return null
+  if (!response.ok) throw new Error('Message unavailable')
+  const content = await response.json()
+  if (typeof content?.text !== 'string' || !Array.isArray(content.images) || content.images.length > 4 ||
+      !content.images.every((src: unknown) => typeof src === 'string' && /^data:image\/(png|jpeg);base64,/.test(src))) {
+    throw new Error('Invalid message content')
+  }
+  return { text: content.text, images: content.images }
 }

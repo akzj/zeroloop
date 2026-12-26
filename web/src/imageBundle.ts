@@ -1,4 +1,4 @@
-export type ImageRef = { format?: number; version: string; wrapped: string; count: number; digest: string }
+export type ImageRef = { format: 4; direction: 'user' | 'assistant'; version: string; wrapped: string; count: number; digest: string }
 export type ImageKey = { key: string; ref: ImageRef }
 export type SealedImages = { ref: ImageRef; sealed: string }
 
@@ -40,8 +40,8 @@ export async function sealImages(key: ImageKey, workspace: string, agent: string
   const encoder = new TextEncoder()
   const { version, wrapped } = key.ref
   if (encoder.encode(text).length > 8192) throw new Error('Message exceeds 8192 bytes.')
-  if (key.ref.format !== 3 || key.ref.count !== count || !/^[0-9a-f]{32}$/.test(version) || !wrapped) throw new Error('Invalid image grant.')
-  const binding = encoder.encode(['zeroloop-message-v3', workspace, agent, id, version, count].join('\n'))
+  if (key.ref.format !== 4 || key.ref.direction !== 'user' || key.ref.count !== count || !/^[0-9a-f]{32}$/.test(version) || !wrapped) throw new Error('Invalid image grant.')
+  const binding = encoder.encode(['zeroloop-message-v4', workspace, agent, id, 'user', version, count].join('\n'))
   const raw = Uint8Array.from(atob(key.key), c => c.charCodeAt(0))
   key.key = ''
   if (raw.length !== 32) throw new Error('Invalid image key.')
@@ -54,7 +54,7 @@ export async function sealImages(key: ImageKey, workspace: string, agent: string
     const bytes = new Uint8Array(iv.length + encrypted.byteLength)
     bytes.set(iv)
     bytes.set(new Uint8Array(encrypted), iv.length)
-    return { ref: { format: 3, version, wrapped, count, digest: '' }, sealed: base64(bytes) }
+    return { ref: { format: 4, direction: 'user', version, wrapped, count, digest: '' }, sealed: base64(bytes) }
   } finally { plain.fill(0) }
 }
 

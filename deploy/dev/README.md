@@ -24,6 +24,8 @@ Store 内置[业务事件总线](../../docs/STORE-EVENTS.md)，Center 通过现�
 python3 deploy/dev/dev.py up
 ```
 
+启用[加密文本与图片消息](../../docs/IMAGE-INPUT.md)前，先用合成图片确认当前模型支持视觉输入。然后运行 `python3 deploy/dev/dev.py up --chat-images`。该选项为当前项目记录已验证的模型和端点，并配置独立 Vault Transit 密钥及 `chat-images` 归档卷。之后运行普通的 `up` 即可沿用配置。更换模型或端点后，重新验证并运行带此选项的命令。首次发送前在浏览器中登录 Viewer。
+
 也可以在 `up` 后加 `--model-config /path/to/model.toml`。模型 API 必须能从 Docker 容器访问。需要更新嵌入的前端时，先在 `web/` 下执行 `npm ci` 和 `npm run build:center`，然后再运行 `up`。
 
 Compose 默认使用 Vault Transit 加密 Worker 本地状态。需要检查明文 JSON 时，用独立的项目、状态目录和端口运行 `up --worker-dev`。已有明文状态的项目可在停止旧 Worker 并备份后运行 `up --migrate-worker-state`。完整配置见 [Worker 本地状态](../../docs/WORKER-INFERENCE.md#worker-本地状态)。

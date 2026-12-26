@@ -14,11 +14,14 @@ services:
       - internal:/runtime
       - store:/runtime/store
       - enrollment:/runtime/enrollment-gateway
+      - chat-images:/runtime/chat-images:ro
     networks: [services]
   center:
     image: python:3-alpine
     init: true
     command: [python, /runner/run.py, center]
+    environment:
+      ZEROLOOP_IMAGE_ARCHIVE: ${ZEROLOOP_DEV_IMAGE_ARCHIVE:-}
     ports:
       - "127.0.0.1:${ZEROLOOP_DEV_PORT_BASE}:28443"
     volumes:
@@ -28,6 +31,7 @@ services:
       - center:/runtime
       - store:/runtime/store
       - enrollment:/runtime/enrollment-gateway:ro
+      - chat-images:/runtime/chat-images
     networks: [services, edge]
   executor:
     build:
@@ -67,6 +71,7 @@ networks:
     internal: true
 
 volumes:
+  chat-images:
   internal:
   store:
   enrollment:

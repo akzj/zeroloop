@@ -2,8 +2,8 @@ package center
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
+
 	"errors"
 	"log/slog"
 	"strings"
@@ -14,19 +14,25 @@ import (
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
-func sendAgentMessage(ctx context.Context, st *storeclient.Client, scope storeprotocol.JobScope, recipient, text, deliveryID string) (map[string]string, error) {
-	if deliveryID == "" || len(deliveryID) > 512 || strings.TrimSpace(text) == "" || len(text) > 8<<10 ||
-		!chatID.MatchString(recipient) || (recipient != "user" && recipient == scope.AgentID) {
+func sendAgentMessage(ctx context.Context, st *storeclient.Client, scope storeprotocol.JobScope, recipient, text, deliveryID string, ref *centerprotocol.ImageRef, blob []byte) (map[string]string, error) {
+	if deliveryID == "" || len(deliveryID) > 512 || !chatID.MatchString(recipient) || recipient == scope.AgentID && recipient != "user" {
 		return nil, storeprotocol.ErrInvalid
 	}
-	key := sha256.Sum256([]byte(scope.WorkspaceID + "\x00" + scope.AgentID + "\x00" + recipient + "\x00" + deliveryID))
-	msg := storeprotocol.ChatMessage{ID: hex.EncodeToString(key[:]), WorkspaceID: scope.WorkspaceID, AgentID: scope.AgentID, Kind: storeprotocol.ChatAssistant, Text: text}
+	msg := storeprotocol.ChatMessage{ID: centerprotocol.ReplyID(scope.WorkspaceID, scope.AgentID, recipient, deliveryID), WorkspaceID: scope.WorkspaceID, AgentID: scope.AgentID, Kind: storeprotocol.ChatAssistant}
 	status := "delivered"
-	if recipient != "user" {
-		if scope.PeerDepth >= 8 {
+	if recipient == "user" {
+		if text != "" || ref == nil || !ref.Valid() || ref.Direction != centerprotocol.ChatAssistant || len(blob) <= 28 || len(blob) > 52<<10 || ref.Digest != centerprotocol.ImageDigest(blob) {
 			return nil, storeprotocol.ErrInvalid
 		}
-		msg.AgentID, msg.Kind, msg.FromAgent, msg.PeerDepth = recipient, storeprotocol.ChatUser, scope.AgentID, scope.PeerDepth+1
+		if _, err := archiveImage(imageDir(), blob); err != nil {
+			return nil, err
+		}
+		msg.Images = ref
+	} else {
+		if ref != nil || len(blob) != 0 || scope.PeerDepth >= 8 || strings.TrimSpace(text) == "" || len(text) > 8<<10 {
+			return nil, storeprotocol.ErrInvalid
+		}
+		msg.AgentID, msg.Kind, msg.FromAgent, msg.PeerDepth, msg.Text = recipient, storeprotocol.ChatUser, scope.AgentID, scope.PeerDepth+1, text
 		status = "queued"
 	}
 	saved, err := st.AppendMessage(ctx, scope.User, msg)

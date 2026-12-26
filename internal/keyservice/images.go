@@ -27,9 +27,10 @@ type ImageRequest struct {
 	Text   string                    `json:"text"`
 }
 type ImageGrant struct {
-	Key  []byte                  `json:"key"`
-	Ref  centerprotocol.ImageRef `json:"ref"`
-	Text string                  `json:"text,omitempty"`
+	Committed bool                    `json:"committed,omitempty"`
+	Key       []byte                  `json:"key"`
+	Ref       centerprotocol.ImageRef `json:"ref"`
+	Text      string                  `json:"text,omitempty"`
 }
 
 func ValidImageKey(name, job, state string) bool {
@@ -44,7 +45,7 @@ func (s *Service) imageKey(ctx context.Context, who Identity, user centerpolicy.
 	defer func() {
 		slog.InfoContext(ctx, "image key access", "operation", op, "purpose", purpose, "role", who.Role, "node", who.Node, "issuer", user.Issuer, "subject", user.ID, "workspace", q.Scope.WorkspaceID, "agent", q.Scope.AgentID, "message_id", q.Scope.ID, "allowed", err == nil)
 	}()
-	if !q.Scope.Valid() || who.Role != Viewer && who.Role != Worker || op == "create-image-key" && who.Role != Viewer {
+	if !q.Scope.Valid() || who.Role != Viewer && who.Role != Worker || op == "create-image-key" && who.Role != Viewer || op == "create-reply-key" && who.Role != Worker {
 		return nil, ErrDenied
 	}
 	if !ValidImageKey(s.ImageKey, s.key, s.WorkspaceStateKey) || s.ImageAuthority == nil || s.vault == nil {
@@ -77,21 +78,32 @@ func (s *Service) imageKey(ctx context.Context, who Identity, user centerpolicy.
 		}
 	}
 	ref, text := record.Ref, record.Text
-	create := op == "create-image-key"
+	create := op == "create-image-key" || op == "create-reply-key"
 	if create {
 		purpose = "upload"
+		direction := centerprotocol.ChatUser
+		if who.Role == Worker {
+			direction = centerprotocol.ChatAssistant
+			purpose = "agent-reply"
+			if q.Count != 0 {
+				return nil, ErrDenied
+			}
+			if record.Exists && record.Ref.Valid() && record.Ref.Direction == direction {
+				return &ImageGrant{Committed: true}, nil
+			}
+		}
 		if record.Exists || !centerprotocol.ValidContent(q.Format, q.Count, q.Text) {
 			return nil, ErrDenied
 		}
 		var id [16]byte
 		rand.Read(id[:])
-		ref = centerprotocol.ImageRef{Format: q.Format, Version: hex.EncodeToString(id[:]), Count: q.Count}
+		ref = centerprotocol.ImageRef{Direction: direction, Format: q.Format, Version: hex.EncodeToString(id[:]), Count: q.Count}
 		text = q.Text
-	} else if !record.Exists || !ref.Valid() || !centerprotocol.ValidContent(ref.Format, ref.Count, text) {
+	} else if who.Role == Worker && ref.Direction != centerprotocol.ChatUser || !record.Exists || !ref.Valid() || !centerprotocol.ValidContent(ref.Format, ref.Count, text) {
 		return nil, ErrDenied
 	}
-	// Authenticate stable ownership, message version, count and caption, never a transient worker ID.
-	material, _ := json.Marshal([]any{"image-dek-v2", record.Owner, q.Scope.AAD(ref, text)})
+	// Authenticate stable ownership, message version, direction and count, never a transient worker ID.
+	material, _ := json.Marshal([]any{"message-dek-v4", record.Owner, q.Scope.AAD(ref)})
 	binding := sha256.Sum256(material)
 	if create {
 		var payload [64]byte
@@ -131,8 +143,15 @@ func (c *Client) imageGrant(ctx context.Context, user centerpolicy.Subject, op s
 	if err != nil {
 		return nil, err
 	}
+	if r.Image != nil && r.Image.Committed && op == "create-reply-key" {
+		return r.Image, nil
+	}
 	if r.Image == nil || len(r.Image.Key) != 32 {
 		return nil, ErrUnavailable
 	}
 	return r.Image, nil
+}
+
+func (c *Client) CreateReplyKey(ctx context.Context, scope centerprotocol.ImageScope) (*ImageGrant, error) {
+	return c.imageGrant(ctx, centerpolicy.Subject{}, "create-reply-key", ImageRequest{Scope: scope, Format: centerprotocol.SealedMessageFormat})
 }

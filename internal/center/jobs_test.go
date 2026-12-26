@@ -426,7 +426,7 @@ func seedJobOrigin(ctx context.Context, t *testing.T, s *storeimpl.JSON, owner c
 	if _, err := s.CreateAgent(ctx, owner, "ws1", "agent", "agent"); err != nil && !errors.Is(err, storeprotocol.ErrConflict) {
 		t.Fatal(err)
 	}
-	if _, err := s.AppendMessage(ctx, owner, storeprotocol.ChatMessage{ID: "event-1", WorkspaceID: "ws1", AgentID: "agent", Kind: storeprotocol.ChatUser, Text: "fixture"}); err != nil {
+	if _, err := s.AppendMessage(ctx, owner, storeprotocol.ChatMessage{ID: "event-1", WorkspaceID: "ws1", AgentID: "agent", Kind: storeprotocol.ChatUser, Images: testChatRef(storeprotocol.ChatUser)}); err != nil {
 		t.Fatal(err)
 	}
 	batch, err := s.NextInbox(ctx, storeprotocol.InboxRequest{WorkerID: "worker-a"})

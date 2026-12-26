@@ -141,16 +141,15 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		}
 		defer keyClient.Close()
 	}
-	if os.Getenv("ZEROLOOP_IMAGE_MODEL") != "" || os.Getenv("ZEROLOOP_IMAGE_MODEL_URL") != "" {
-		if keyClient == nil || os.Getenv("ZEROLOOP_IMAGE_MODEL") != cfg.Model || os.Getenv("ZEROLOOP_IMAGE_MODEL_URL") != cfg.BaseURL {
-			fmt.Fprintln(log, "image input requires Key Service and approved model and endpoint")
-			return 2
-		}
-		cfg.Images, err = workeragent.NewImageReader(keyClient, httpClient, httpOrigin)
-		if err != nil {
-			fmt.Fprintln(log, err)
-			return 2
-		}
+	if keyClient == nil || os.Getenv("ZEROLOOP_IMAGE_MODEL") != cfg.Model || os.Getenv("ZEROLOOP_IMAGE_MODEL_URL") != cfg.BaseURL {
+		fmt.Fprintln(log, "encrypted chat requires Key Service and an approved model and endpoint")
+		return 2
+	}
+	cfg.ReplyKeys = keyClient
+	cfg.Images, err = workeragent.NewImageReader(keyClient, httpClient, httpOrigin)
+	if err != nil {
+		fmt.Fprintln(log, err)
+		return 2
 	}
 	if !*dev {
 		cfg.WorkspaceKeys, cfg.MigrateWorkspaceState = keyClient, *migrate

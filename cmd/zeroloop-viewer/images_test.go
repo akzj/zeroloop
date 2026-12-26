@@ -48,16 +48,16 @@ func TestImageViewerOriginAndHistory(t *testing.T) {
 	const origin = "https://center.test"
 	scope := centerprotocol.ImageScope{ChatRef: centerprotocol.ChatRef{WorkspaceID: "ws", AgentID: "a"}, ID: "m"}
 	key := bytes.Repeat([]byte{1}, 32)
-	ref := centerprotocol.ImageRef{Count: 1, Version: strings.Repeat("a", 32), Wrapped: "a2V5"}
+	ref := centerprotocol.ImageRef{Direction: centerprotocol.ChatUser, Format: 4, Count: 1, Version: strings.Repeat("a", 32), Wrapped: "a2V5"}
 	var img bytes.Buffer
 	if err := png.Encode(&img, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
 		t.Fatal(err)
 	}
-	plain, _ := json.Marshal([][]byte{img.Bytes()})
+	plain, _ := json.Marshal(map[string]any{"images": [][]byte{img.Bytes()}})
 	block, _ := aes.NewCipher(key)
 	gcm, _ := cipher.NewGCM(block)
 	nonce := make([]byte, gcm.NonceSize())
-	blob := gcm.Seal(nonce, nonce, plain, scope.AAD(ref, ""))
+	blob := gcm.Seal(nonce, nonce, plain, scope.AAD(ref))
 	ref.Digest = centerprotocol.ImageDigest(blob)
 	path := filepath.Join(dir, ref.Digest)
 	if err := os.WriteFile(path, blob, 0600); err != nil {
@@ -69,7 +69,7 @@ func TestImageViewerOriginAndHistory(t *testing.T) {
 		login  bool
 		want   int
 	}{{origin, true, 200}, {origin, false, 401}, {"https://other.test", true, 403}} {
-		r := httptest.NewRequest("POST", "/v1/image-keys", strings.NewReader(`{"scope":{"workspace_id":"ws","agent_id":"a","id":"m"},"count":1,"text":""}`))
+		r := httptest.NewRequest("POST", "/v1/image-keys", strings.NewReader(`{"scope":{"workspace_id":"ws","agent_id":"a","id":"m"},"count":1,"format":4}`))
 		r.Header.Set("Origin", tc.origin)
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
@@ -105,12 +105,12 @@ func TestImageViewerOriginAndHistory(t *testing.T) {
 
 func TestViewerSealedText(t *testing.T) {
 	scope := centerprotocol.ImageScope{ChatRef: centerprotocol.ChatRef{WorkspaceID: "ws", AgentID: "a"}, ID: "m"}
-	ref := centerprotocol.ImageRef{Format: 3, Version: strings.Repeat("b", 32), Wrapped: "a2V5"}
+	ref := centerprotocol.ImageRef{Direction: centerprotocol.ChatUser, Format: 4, Version: strings.Repeat("b", 32), Wrapped: "a2V5"}
 	key := bytes.Repeat([]byte{2}, 32)
 	block, _ := aes.NewCipher(key)
 	gcm, _ := cipher.NewGCM(block)
 	nonce := make([]byte, gcm.NonceSize())
-	blob := gcm.Seal(nonce, nonce, []byte(`{"text":"文字 <b>private</b>","images":[]}`), scope.AAD(ref, ""))
+	blob := gcm.Seal(nonce, nonce, []byte(`{"text":"文字 <b>private</b>","images":[]}`), scope.AAD(ref))
 	ref.Digest = centerprotocol.ImageDigest(blob)
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, ref.Digest), blob, 0600); err != nil {
@@ -118,10 +118,39 @@ func TestViewerSealedText(t *testing.T) {
 	}
 	keys := viewerImageFixture{keyservice.ImageGrant{Key: key, Ref: ref}}
 	mux := http.NewServeMux()
-	mux.Handle("GET /images/{workspace}/{agent}/{message}", imageHistory(imageLogin(true), keys, dir))
+	mux.Handle("GET /images/{workspace}/{agent}/{message}", imageHistory(imageLogin(true), keys, dir, "https://center.test"))
 	w := httptest.NewRecorder()
 	viewerHeaders(mux).ServeHTTP(w, httptest.NewRequest("GET", "/images/ws/a/m", nil))
 	if w.Code != 200 || !strings.Contains(w.Body.String(), "文字 &lt;b&gt;private&lt;/b&gt;") || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("text view %d", w.Code)
+	}
+	for _, tc := range []struct {
+		origin string
+		login  bool
+		want   int
+	}{
+		{"", true, 403}, {"https://other.test", true, 403}, {"https://center.test", false, 401}, {"https://center.test", true, 200},
+	} {
+		m := http.NewServeMux()
+		m.Handle("GET /images/{workspace}/{agent}/{message}", imageHistory(imageLogin(tc.login), keys, dir, "https://center.test"))
+		req := httptest.NewRequest("GET", "/images/ws/a/m?format=json", nil)
+		req.Header.Set("Origin", tc.origin)
+		out := httptest.NewRecorder()
+		viewerHeaders(m).ServeHTTP(out, req)
+		if out.Code != tc.want || out.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("origin %q: %d", tc.origin, out.Code)
+		}
+		if tc.want == 403 && out.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Fatal("unexpected CORS grant")
+		}
+		if tc.want == 200 {
+			var data struct {
+				Text   string
+				Images []string
+			}
+			if out.Header().Get("Access-Control-Allow-Origin") != tc.origin || out.Header().Get("Access-Control-Allow-Credentials") != "true" || json.Unmarshal(out.Body.Bytes(), &data) != nil || data.Text != "文字 <b>private</b>" || data.Images == nil || len(data.Images) != 0 {
+				t.Fatal("invalid message JSON")
+			}
+		}
 	}
 }

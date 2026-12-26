@@ -44,7 +44,7 @@ func CheckChat(t *testing.T, open Open) {
 	}
 	for _, id := range []string{"first", "second"} {
 		if _, err := j.AppendMessage(ctx, owner, storeprotocol.ChatMessage{
-			WorkspaceID: ref.WorkspaceID, AgentID: ref.AgentID, ID: id, Kind: storeprotocol.ChatAssistant, Text: id,
+			WorkspaceID: ref.WorkspaceID, AgentID: ref.AgentID, ID: id, Kind: storeprotocol.ChatAssistant, Images: &centerprotocol.ImageRef{Direction: centerprotocol.ChatAssistant, Format: centerprotocol.SealedMessageFormat, Version: "0123456789abcdef0123456789abcdef", Digest: centerprotocol.ImageDigest([]byte(id)), Wrapped: "dGVzdA=="},
 		}); err != nil {
 			t.Fatal(err)
 		}

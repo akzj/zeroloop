@@ -98,7 +98,7 @@ func imageUpload(web *centeroidc.Web, st *storeclient.Client, origin, viewer str
 			return
 		}
 		body.Ref.Digest = centerprotocol.ImageDigest(body.Sealed)
-		if !body.Ref.Valid() || !centerprotocol.ValidContent(body.Ref.Format, body.Ref.Count, body.Text) {
+		if body.Ref.Direction != centerprotocol.ChatUser || !body.Ref.Valid() || !centerprotocol.ValidContent(body.Ref.Format, body.Ref.Count, body.Text) {
 			http.Error(w, "invalid image metadata", 400)
 			return
 		}

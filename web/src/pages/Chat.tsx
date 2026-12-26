@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { MessageMarkdown } from './MessageMarkdown'
-import { getImageKey, getImageViewer, postMessage } from '../api'
+import { getImageKey, getImageViewer, postMessage, readViewerMessage, type MessageContent } from '../api'
 import { prepareImages, type SealedImages } from '../imageBundle'
 import type { AgentEvents } from '../layout/useAgentEvents'
 import { useCatalog } from '../layout/catalog'
@@ -27,19 +27,16 @@ function Conversation({ workspace, agent, name, state, events }: {
   const [busy, setBusy] = useState(false)
   const [files, setFiles] = useState<File[]>([])
   const [viewer, setViewer] = useState('')
-  const [encryptText, setEncryptText] = useState(false)
-  const encrypted = encryptText || files.length > 0
-  const needsViewer = encrypted || messages.some(message => message.images)
   useEffect(() => {
-    if (!needsViewer || viewer) return
+    if (viewer) return
     const controller = new AbortController()
     void getImageViewer(workspace, agent, controller.signal).then(setViewer).catch(() => {
-      // Text chat remains usable when image viewing is disabled.
+      if (!controller.signal.aborted) setSendError('Encrypted messaging unavailable. Retry when Viewer is available.')
     })
     return () => controller.abort()
-  }, [workspace, agent, needsViewer, viewer])
+  }, [workspace, agent, viewer])
   const picker = useRef<HTMLInputElement>(null)
-  const sending = useRef<{ text: string; id: string; files: File[]; encrypted: boolean; images?: SealedImages } | null>(null)
+  const sending = useRef<{ text: string; id: string; files: File[]; images?: SealedImages } | null>(null)
   const sendRequest = useRef<AbortController | null>(null)
   const transcript = useRef<HTMLDivElement>(null)
   const keepBottom = useRef(true)
@@ -50,6 +47,16 @@ function Conversation({ workspace, agent, name, state, events }: {
     const area = transcript.current
     if (area && keepBottom.current) area.scrollTop = area.scrollHeight
   }, [messages.length])
+
+  useLayoutEffect(() => {
+    const area = transcript.current
+    if (!area || !area.lastElementChild) return
+    const observer = new ResizeObserver(() => {
+      if (keepBottom.current) area.scrollTop = area.scrollHeight
+    })
+    observer.observe(area.lastElementChild)
+    return () => observer.disconnect()
+  }, [])
 
   function attach(list: FileList) {
     if (busy || !list.length) return
@@ -71,11 +78,11 @@ function Conversation({ workspace, agent, name, state, events }: {
     setBusy(true)
     setSendError(null)
     try {
-      if (sending.current?.text !== body || sending.current.files !== files || sending.current.encrypted !== encrypted) {
-        sending.current = { text: body, id: crypto.randomUUID(), files, encrypted }
+      if (sending.current?.text !== body || sending.current.files !== files) {
+        sending.current = { text: body, id: crypto.randomUUID(), files }
       }
       const draft = sending.current
-      if (encrypted && !draft.images) {
+      if (!draft.images) {
         const origin = viewer || await getImageViewer(workspace, agent, controller.signal)
         setViewer(origin)
         draft.images = await prepareImages(
@@ -83,7 +90,7 @@ function Conversation({ workspace, agent, name, state, events }: {
           workspace, agent, draft.id, body, files,
         )
       }
-      const next = await postMessage(workspace, agent, draft.id, encrypted ? '' : body, controller.signal, draft.images)
+      const next = await postMessage(workspace, agent, draft.id, draft.images, controller.signal)
       if (controller.signal.aborted) return
       sending.current = null
       addReceipt(next)
@@ -127,7 +134,7 @@ function Conversation({ workspace, agent, name, state, events }: {
           </div>
         )}
         <div className={styles.messages} role="log" aria-label="Messages">
-          {messages.map(message => {
+          {messages.map((message, index) => {
             const [sender, avatar] = {
               user: [message.from_agent ?? 'You', message.from_agent ? '↳' : 'Y'],
               assistant: [name, '✦'],
@@ -143,10 +150,11 @@ function Conversation({ workspace, agent, name, state, events }: {
                     {new Date(message.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
                   </time>
                 </header>
-                {message.images && <p>🔒 {message.images.count ? `Encrypted message · ${message.images.count} image(s)` : 'Encrypted text'} · {viewer ? (
-                  <a target="_blank" rel="noopener noreferrer" href={`${viewer}/images/${[workspace, agent, message.id].map(encodeURIComponent).join('/')}`}>View in Viewer</a>
-                ) : 'Viewer unavailable'}</p>}
-                <MessageMarkdown preserveLineBreaks={message.kind === 'user'}>{message.text}</MessageMarkdown>
+                {message.kind === 'system' || message.from_agent ? (
+                  <MessageMarkdown preserveLineBreaks={message.kind === 'user'}>{message.text}</MessageMarkdown>
+                ) : message.images?.format === 4 && viewer ? (
+                  <PrivateMessage eager={index >= messages.length - 4} user={message.kind === 'user'} url={`${viewer}/images/${[workspace, agent, message.id].map(encodeURIComponent).join('/')}`} />
+                ) : <span className={styles.messageStatus}>{sendError ? 'Message unavailable' : 'Loading message…'}</span>}
               </article>
             )
           })}
@@ -155,13 +163,13 @@ function Conversation({ workspace, agent, name, state, events }: {
 
       <div className={styles.composerArea}>
         {sendError && <p className={styles.chatError} role="alert">{sendError}</p>}
-        {encrypted && <div className={styles.attachments}>
+        <div className={styles.attachments}>
           {files.map((file, index) => <LocalImage key={index} file={file} disabled={busy}
             remove={() => setFiles(files.filter((_, i) => i !== index))} />)}
-          <small>The Worker decrypts your message for the AI model. The Agent’s replies are not encrypted by this option.{' '}
+          <small>🔒 Encrypted chat · Your Worker and model can read messages.{' '}
             {viewer && <a href={`${viewer}/auth/login`} target="_blank" rel="noopener noreferrer">Sign in to Viewer</a>}
           </small>
-        </div>}
+        </div>
         <form className={styles.compose} onSubmit={e => void onSend(e)}
           onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); attach(e.dataTransfer.files) }}>
           <input hidden ref={picker} type="file" accept="image/png,image/jpeg,image/webp" multiple disabled={busy}
@@ -185,9 +193,7 @@ function Conversation({ workspace, agent, name, state, events }: {
           />
           <div className={styles.composeActions}>
             <button type="button" disabled={busy || files.length >= 4} onClick={() => picker.current?.click()}>+ Image</button>
-            <label><input type="checkbox" checked={encrypted} disabled={busy || files.length > 0}
-              onChange={e => setEncryptText(e.target.checked)} /> Encrypt message</label>
-            <button type="submit" disabled={busy || (!text.trim() && !files.length)}>{busy ? 'Sending…' : encrypted ? 'Send encrypted ↑' : 'Send ↑'}</button>
+            <button type="submit" disabled={busy || (!text.trim() && !files.length)}>{busy ? 'Sending…' : 'Send encrypted ↑'}</button>
           </div>
         </form>
       </div>
@@ -205,4 +211,64 @@ function LocalImage({ file, disabled, remove }: { file: File; disabled: boolean;
   return <button type="button" disabled={disabled} onClick={remove} aria-label="Remove image">
     <img ref={ref} width={72} height={60} alt="Attachment preview" /> ×
   </button>
+}
+
+function PrivateMessage({ url, user, eager }: { url: string; user: boolean; eager: boolean }) {
+  const immediate = useRef(eager)
+  const container = useRef<HTMLDivElement>(null)
+  const [content, setContent] = useState<MessageContent | 'login' | 'failed' | null>(null)
+  const [attempt, setAttempt] = useState(0)
+  useEffect(() => {
+    const controller = new AbortController()
+    function load() {
+      void readViewerMessage(url, controller.signal).then(data => {
+        if (!controller.signal.aborted) setContent(data ?? 'login')
+      }).catch(() => {
+        if (!controller.signal.aborted) setContent('failed')
+      })
+    }
+    if (immediate.current || attempt > 0) {
+      load()
+      return () => controller.abort()
+    }
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return
+      observer.disconnect()
+      load()
+    }, { rootMargin: '400px' })
+    observer.observe(container.current!)
+    return () => { observer.disconnect(); controller.abort() }
+  }, [url, attempt])
+
+  function retry() {
+    setContent(null)
+    setAttempt(n => n + 1)
+  }
+  useEffect(() => {
+    if (content !== 'login') return
+    window.addEventListener('focus', retry)
+    return () => window.removeEventListener('focus', retry)
+  }, [content])
+
+  return <div ref={container} className={styles.messageBody}>
+    {!content ? <span className={styles.messageStatus} role="status">Loading message…</span>
+      : typeof content === 'string' ? (
+        <div className={styles.messageStatus}>
+          {content === 'login' ? 'Sign in to read this message.' : 'Could not load this message.'}
+          <a href={url} target="_blank" rel="noopener noreferrer">Open in Viewer</a>
+          <button type="button" onClick={retry}>Retry</button>
+        </div>
+      ) : <>
+        {content.text && <MessageMarkdown preserveLineBreaks={user}>{content.text}</MessageMarkdown>}
+        {content.images.length > 0 && (
+          <div className={styles.gallery}>
+            {content.images.map((src, index) => (
+              <a key={index} href={url} target="_blank" rel="noopener noreferrer" title="Open in Viewer">
+                <img src={src} alt={`Attachment ${index + 1}`} loading="lazy" />
+              </a>
+            ))}
+          </div>
+        )}
+      </>}
+  </div>
 }

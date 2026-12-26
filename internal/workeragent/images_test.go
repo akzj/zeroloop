@@ -55,7 +55,7 @@ func TestBrowserToWorkerImages(t *testing.T) {
 	}
 	key := make([]byte, 32)
 	rand.Read(key)
-	meta := centerprotocol.ImageRef{Format: 3, Version: "0123456789abcdef0123456789abcdef", Wrapped: "d3JhcHBlZA==", Count: 2}
+	meta := centerprotocol.ImageRef{Direction: centerprotocol.ChatUser, Format: 4, Version: "0123456789abcdef0123456789abcdef", Wrapped: "d3JhcHBlZA==", Count: 2}
 	var pics [][]byte
 	for _, c := range []color.RGBA{{255, 0, 0, 255}, {0, 255, 0, 255}} {
 		im := image.NewRGBA(image.Rect(0, 0, 3, 2))
@@ -178,7 +178,7 @@ func TestBrowserSealedText(t *testing.T) {
 		t.Skip("requires Node with TypeScript support")
 	}
 	const text = "机密文字 <b>test</b> 🐾"
-	ref := centerprotocol.ImageRef{Format: 3, Version: strings.Repeat("d", 32), Wrapped: "d3JhcHBlZA=="}
+	ref := centerprotocol.ImageRef{Direction: centerprotocol.ChatUser, Format: 4, Version: strings.Repeat("d", 32), Wrapped: "d3JhcHBlZA=="}
 	key := make([]byte, 32)
 	rand.Read(key)
 	input, _ := json.Marshal(keyservice.ImageGrant{Key: key, Ref: ref})

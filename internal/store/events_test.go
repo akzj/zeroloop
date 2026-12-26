@@ -150,7 +150,7 @@ func TestUnknownAndLateResultDurable(t *testing.T) {
 			must(err)
 			_, err = s.RegisterWorker(ctx, "worker", [32]byte{1})
 			must(err)
-			_, err = s.AppendMessage(ctx, auth.User, storeprotocol.ChatMessage{ID: "source", WorkspaceID: "ws", AgentID: "agent", Kind: storeprotocol.ChatUser, Text: "run"})
+			_, err = s.AppendMessage(ctx, auth.User, storeprotocol.ChatMessage{ID: "source", WorkspaceID: "ws", AgentID: "agent", Kind: storeprotocol.ChatUser, Images: testChatRef(storeprotocol.ChatUser)})
 			must(err)
 			req := storeprotocol.InboxRequest{WorkerID: "worker"}
 			_, err = s.NextInbox(ctx, req)

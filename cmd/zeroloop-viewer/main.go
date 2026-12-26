@@ -28,7 +28,7 @@ func main() {
 	clientID := flag.String("oidc-client-id", "", "Viewer OIDC client ID")
 	keySocket := flag.String("key-service-socket", "", "Key Service Unix socket")
 	keyNetwork := flag.String("key-service-network-config", "", "Key Service mTLS client configuration")
-	var ancestors, imageOrigins []string
+	var ancestors, imageOrigins, messageOrigins []string
 	addOrigin := func(list *[]string) func(string) error {
 		return func(raw string) error {
 			u, err := url.Parse(raw)
@@ -42,6 +42,7 @@ func main() {
 	}
 	flag.Func("embed-origin", "HTTPS Center origin allowed to frame read-only job previews (repeatable)", addOrigin(&ancestors))
 	flag.Func("image-origin", "HTTPS Center origin allowed to request fresh image keys (repeatable)", addOrigin(&imageOrigins))
+	flag.Func("message-origin", "HTTPS Web UI origin trusted to read decrypted chat JSON (repeatable)", addOrigin(&messageOrigins))
 	flag.Parse()
 	secret := os.Getenv("ZEROLOOP_VIEWER_OIDC_SECRET")
 	if *addr == "" || *origin == "" || *cert == "" || *key == "" || *issuer == "" || *clientID == "" || secret == "" || flag.NArg() != 0 {
@@ -57,7 +58,7 @@ func main() {
 		log.Fatal(err)
 	}
 	sameSite := http.SameSiteLaxMode
-	if len(ancestors) != 0 || len(imageOrigins) != 0 {
+	if len(ancestors) != 0 || len(imageOrigins) != 0 || len(messageOrigins) != 0 {
 		sameSite = http.SameSiteNoneMode
 	}
 	web, err := centeroidc.NewWeb(login, new(centeroidc.MemorySessions), *origin, sameSite)
@@ -82,7 +83,7 @@ func main() {
 		create := imageCreate(web, keyClient, imageOrigins)
 		mux.Handle("POST /v1/image-keys", create)
 		mux.Handle("OPTIONS /v1/image-keys", create)
-		mux.Handle("GET /images/{workspace}/{agent}/{message}", imageHistory(web, keyClient, root))
+		mux.Handle("GET /images/{workspace}/{agent}/{message}", imageHistory(web, keyClient, root, messageOrigins...))
 	}
 	if keyClient != nil && len(ancestors) != 0 {
 		mux.Handle("GET /preview/jobs/{workspace}/{agent}/{job}", previewJob(web, keyClient.ReadInput, keyClient.ReadOwnerOutput, ancestors))

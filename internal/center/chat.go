@@ -4,12 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
+
 	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
-	"strings"
 
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
@@ -213,39 +212,5 @@ func chatListToolCalls(web *centeroidc.Web, st *storeclient.Client) http.Handler
 			return
 		}
 		chatWriteJSON(out, calls)
-	}
-}
-
-func chatPostMessage(web *centeroidc.Web, st *storeclient.Client) http.HandlerFunc {
-	return func(out http.ResponseWriter, r *http.Request) {
-		sub, ok := chatRequireUser(web, out, r)
-		if !ok {
-			return
-		}
-		wsID, aid := r.PathValue("ws"), r.PathValue("agent")
-		var body struct {
-			ID   string `json:"id"`
-			Text string `json:"text"`
-		}
-		dec := json.NewDecoder(io.LimitReader(r.Body, 64<<10))
-		dec.DisallowUnknownFields()
-		if dec.Decode(&body) != nil || !chatID.MatchString(wsID) || !chatID.MatchString(aid) || strings.TrimSpace(body.Text) == "" || len(body.Text) > 8<<10 || (body.ID != "" && !chatID.MatchString(body.ID)) {
-			http.Error(out, "invalid message", http.StatusBadRequest)
-			return
-		}
-		user, err := st.AppendMessage(r.Context(), sub, storeprotocol.ChatMessage{
-			ID: body.ID, WorkspaceID: wsID,
-			AgentID: aid,
-			Kind:    storeprotocol.ChatUser,
-			Text:    body.Text,
-		})
-		if err != nil {
-			chatWriteStoreErr(out, err)
-			return
-		}
-		out.Header().Set("Content-Type", "application/json")
-		slog.Info("chat.accepted", "workspace_id", wsID, "agent_id", aid, "message_id", user.ID)
-		out.WriteHeader(http.StatusAccepted)
-		_ = json.NewEncoder(out).Encode(user)
 	}
 }

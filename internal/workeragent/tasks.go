@@ -135,6 +135,7 @@ func newJobID() (string, error) {
 }
 
 type taskTools struct {
+	replyKeys     replyKeyIssuer
 	jobs          *JobClient
 	post          func(context.Context, engine.AgentRef, engine.Event) (engine.EventSeq, error)
 	control       *toolClient

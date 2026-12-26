@@ -33,13 +33,15 @@ type toolClient struct {
 }
 
 type toolRequest struct {
+	Ref    *centerprotocol.ImageRef `json:"ref,omitempty"`
+	Sealed []byte                   `json:"sealed,omitempty"`
 	centerprotocol.JobWait
 	Cursor string `json:"cursor,omitempty"`
 	centerprotocol.ChatRef
 	ExecutorID string `json:"executor_id"`
 	JobID      string `json:"job_id"`
 	Recipient  string `json:"id"`
-	Message    string `json:"message"`
+	Message    string `json:"message,omitempty"`
 	DeliveryID string `json:"delivery_id"`
 }
 type jobStatus struct {
@@ -247,6 +249,9 @@ func (t taskTools) runTool(ctx context.Context, ref engine.AgentRef, d engine.De
 		return nil, errors.New("Center tools unavailable")
 	}
 	if action == centerprotocol.ToolSendTo {
+		if q.Recipient == "user" {
+			return t.sendReply(ctx, source, q)
+		}
 		var result map[string]string
 		err := t.control.call(ctx, source, action, q, &result)
 		return result, err

@@ -112,7 +112,7 @@ func TestChatDeliveryIsDurableOrderedAndBoundToWorker(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	other := storeprotocol.ChatMessage{ID: "between", WorkspaceID: "ws", AgentID: "a", Kind: storeprotocol.ChatUser, Text: "other"}
+	other := storeprotocol.ChatMessage{ID: "between", WorkspaceID: "ws", AgentID: "a", Kind: storeprotocol.ChatUser, Images: testChatRef(storeprotocol.ChatUser)}
 	if _, err := store.AppendMessage(ctx, user, other); err != nil {
 		t.Fatal(err)
 	}

@@ -16,14 +16,15 @@ type ImageScope struct {
 	ID string `json:"id"`
 }
 
-const SealedMessageFormat = 3
+const SealedMessageFormat = 4
 
 type ImageRef struct {
-	Format  int    `json:"format,omitempty"`
-	Digest  string `json:"digest"`
-	Count   int    `json:"count"`
-	Version string `json:"version"`
-	Wrapped string `json:"wrapped"`
+	Direction ChatKind `json:"direction"`
+	Format    int      `json:"format,omitempty"`
+	Digest    string   `json:"digest"`
+	Count     int      `json:"count"`
+	Version   string   `json:"version"`
+	Wrapped   string   `json:"wrapped"`
 }
 
 var imageDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -34,25 +35,18 @@ func (q ImageScope) Valid() bool {
 	return imageID.MatchString(q.WorkspaceID) && imageID.MatchString(q.AgentID) && imageID.MatchString(q.ID)
 }
 func (r ImageRef) Valid() bool {
-	return imageDigest.MatchString(r.Digest) && imageVersion.MatchString(r.Version) && ValidContent(r.Format, r.Count, "") && len(r.Wrapped) > 0 && len(r.Wrapped) <= 2048
+	return (r.Direction == ChatUser || r.Direction == ChatAssistant && r.Count == 0) && imageDigest.MatchString(r.Digest) && imageVersion.MatchString(r.Version) && ValidContent(r.Format, r.Count, "") && len(r.Wrapped) > 0 && len(r.Wrapped) <= 2048
 }
 
-// Format zero is the original v2 image array with a public caption.
 func ValidContent(format, count int, text string) bool {
-	switch format {
-	case 0:
-		return count >= 1 && count <= 4 && len(text) <= 8192
-	case SealedMessageFormat:
-		return count >= 0 && count <= 4 && text == ""
-	}
-	return false
+	return format == SealedMessageFormat && count >= 0 && count <= 4 && text == ""
+}
+func ReplyID(ws, agent, recipient, delivery string) string {
+	return ImageDigest([]byte(ws + "\x00" + agent + "\x00" + recipient + "\x00" + delivery))
 }
 func ImageDigest(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
-func (q ImageScope) AAD(r ImageRef, text string) []byte {
-	if r.Format == SealedMessageFormat {
-		return []byte(fmt.Sprintf("zeroloop-message-v3\n%s\n%s\n%s\n%s\n%d", q.WorkspaceID, q.AgentID, q.ID, r.Version, r.Count))
-	}
-	return []byte(fmt.Sprintf("zeroloop-images-v2\n%s\n%s\n%s\n%s\n%d\n%s", q.WorkspaceID, q.AgentID, q.ID, r.Version, r.Count, text))
+func (q ImageScope) AAD(r ImageRef) []byte {
+	return []byte(fmt.Sprintf("zeroloop-message-v4\n%s\n%s\n%s\n%s\n%s\n%d", q.WorkspaceID, q.AgentID, q.ID, r.Direction, r.Version, r.Count))
 }
 
 type ImageMessage struct {

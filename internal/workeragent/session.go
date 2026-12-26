@@ -3,6 +3,7 @@ package workeragent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$`)
 
 type Session struct {
+	sealedInbox      bool
 	closeModel       func()
 	tempDir          string
 	inboxMu          sync.Mutex
@@ -38,7 +40,7 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 		closeModel()
 		return nil, err
 	}
-	s := &Session{closeModel: closeModel, tempDir: tempDir, st: st, contextWindow: c.ContextWindow, autoCompactLimit: c.AutoCompactLimit}
+	s := &Session{sealedInbox: c.Images != nil, closeModel: closeModel, tempDir: tempDir, st: st, contextWindow: c.ContextWindow, autoCompactLimit: c.AutoCompactLimit}
 	guard := &guardedModel{Model: model, images: c.Images, allowed: make(map[string]bool)}
 	if c.Jobs != nil {
 		guard.allowed[centerprotocol.ToolRunRegisteredTask] = true
@@ -47,7 +49,7 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 		guard.allowed[tool.name] = true
 	}
 	ready := make(chan struct{})
-	handler := taskTools{jobs: c.Jobs, listExecutors: c.ListExecutors, post: func(ctx context.Context, ref engine.AgentRef, event engine.Event) (engine.EventSeq, error) {
+	handler := taskTools{replyKeys: c.ReplyKeys, jobs: c.Jobs, listExecutors: c.ListExecutors, post: func(ctx context.Context, ref engine.AgentRef, event engine.Event) (engine.EventSeq, error) {
 		select {
 		case <-ready:
 		case <-ctx.Done():
@@ -89,6 +91,12 @@ func (s *Session) Post(ctx context.Context, msg centerprotocol.InboxDelivery) er
 		msg.WorkspaceSeq == 0 || msg.AgentSeq == 0 || msg.Event.ID == "" || len(msg.Event.ID) > 140 || len(msg.Event.Payload) > 48<<10 ||
 		(msg.Event.Kind != engine.UserMessage && msg.Event.Kind != engine.ExternalEvent) {
 		return engine.ErrInvalid
+	}
+	if s.sealedInbox && msg.Event.Kind == engine.UserMessage {
+		var m centerprotocol.ImageMessage
+		if json.Unmarshal(msg.Event.Payload, &m) != nil || m.Text != "" || !m.Images.Valid() || m.Images.Direction != centerprotocol.ChatUser || msg.Event.ID != "chat:"+m.ID || !idPattern.MatchString(m.ID) {
+			return engine.ErrInvalid
+		}
 	}
 	ref := engine.AgentRef{WorkspaceID: engine.WorkspaceID(msg.WorkspaceID), AgentID: engine.AgentID(msg.AgentID)}
 	s.inboxMu.Lock()

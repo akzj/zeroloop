@@ -12,7 +12,7 @@ import (
 	"slices"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
-	"github.com/akzj/zeroloop/internal/centerprotocol"
+
 	"github.com/akzj/zeroloop/internal/event"
 	"github.com/akzj/zeroloop/internal/jsonfile"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
@@ -21,7 +21,7 @@ import (
 
 const (
 	maxChatText         = 8 << 10
-	workspaceChatFormat = 1
+	workspaceChatFormat = 2
 )
 
 type workspaceChat struct {
@@ -238,12 +238,15 @@ func (j *JSON) AppendMessage(ctx context.Context, owner centerpolicy.Subject, ms
 	if err != nil {
 		return storeprotocol.ChatMessage{}, err
 	}
-	if msg.Images != nil {
-		if msg.Kind != storeprotocol.ChatUser || msg.FromAgent != "" || msg.ID == "" || !msg.Images.Valid() || !centerprotocol.ValidContent(msg.Images.Format, msg.Images.Count, msg.Text) {
+	// User-facing messages never enter the transcript as plaintext.
+	if msg.FromAgent == "" && (msg.Kind == storeprotocol.ChatUser || msg.Kind == storeprotocol.ChatAssistant) {
+		if msg.ID == "" || msg.Text != "" || msg.Images == nil || !msg.Images.Valid() || msg.Images.Direction != msg.Kind {
 			return storeprotocol.ChatMessage{}, storeprotocol.ErrInvalid
 		}
 		ref := *msg.Images
 		msg.Images = &ref
+	} else if msg.Images != nil {
+		return storeprotocol.ChatMessage{}, storeprotocol.ErrInvalid
 	}
 	if msg.FromAgent != "" {
 		if msg.Kind != storeprotocol.ChatUser || msg.FromAgent == msg.AgentID || msg.PeerDepth < 1 || msg.PeerDepth > 8 {

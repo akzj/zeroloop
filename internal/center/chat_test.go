@@ -30,6 +30,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centeroidc/statewire"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/event"
 	storeimpl "github.com/akzj/zeroloop/internal/store"
 	"github.com/akzj/zeroloop/internal/store/rpc"
@@ -124,7 +125,8 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	ports := centerTestPorts(t)
 	cert, keyPath := write("server.pem", "CERTIFICATE", serverDER), write("server-key.pem", "PRIVATE KEY", keyDER)
 	caPath, caKeyPath := write("ca.pem", "CERTIFICATE", caDER), write("ca-key.pem", "PRIVATE KEY", caKeyDER)
-	cfg := config{
+	t.Setenv("ZEROLOOP_IMAGE_ARCHIVE", t.TempDir())
+	cfg := config{ViewerOrigin: "https://viewer.example.test",
 		CenterID: "local-center", StoreSocket: path,
 		Web: listenerConfig{ports[0], cert, keyPath}, Executor: listenerConfig{ports[1], cert, keyPath},
 		Enrollment: listenerConfig{ports[2], cert, keyPath}, Worker: listenerConfig{ports[3], cert, keyPath},
@@ -404,7 +406,9 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		t.Fatalf("empty tool event: %s", data)
 	}
 
-	raw := doJSON(ownerClient, http.MethodPost, chatURL, `{"id":"event-1","text":"hello"}`, http.StatusAccepted)
+	doJSON(ownerClient, http.MethodPost, chatURL, `{"id":"event-1","text":"hello"}`, http.StatusBadRequest)
+	upload, _ := json.Marshal(map[string]any{"id": "event-1", "ref": testChatRef(storeprotocol.ChatUser), "sealed": make([]byte, 48)})
+	raw := doJSON(ownerClient, http.MethodPost, chatURL, string(upload), http.StatusAccepted)
 	var queued storeprotocol.ChatMessage
 	if json.Unmarshal(raw, &queued) != nil || queued.ID != "event-1" || queued.Delivery != "pending" || queued.WorkspaceSeq != 1 || queued.AgentSeq != 1 {
 		t.Fatalf("receipt: %s", raw)
@@ -420,7 +424,7 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	close(startWorker)
 	select {
 	case msg := <-inbox:
-		if msg.Event.ID != "chat:"+queued.ID || string(msg.Event.Payload) != `"hello"` || msg.WorkspaceSeq != 1 || msg.AgentSeq != 1 {
+		if msg.Event.ID != "chat:"+queued.ID || !bytes.Contains(msg.Event.Payload, []byte(queued.Images.Digest)) || msg.WorkspaceSeq != 1 || msg.AgentSeq != 1 {
 			t.Fatalf("worker inbox: %+v", msg)
 		}
 	case <-ctx.Done():
@@ -430,8 +434,9 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	if id, data := readSSE("chat-page"); id != "1:1" || !strings.Contains(data, `"messages":[]`) {
 		t.Fatalf("receipt-only chat event %s %s", id, data)
 	}
+	reply, _ := json.Marshal(map[string]any{"workspace_id": "ws1", "agent_id": "agent", "id": "user", "delivery_id": "1", "ref": testChatRef(storeprotocol.ChatAssistant), "sealed": make([]byte, 48)})
 	send, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+cfg.Worker.Address+"/v1/agent-tools/send_to",
-		strings.NewReader(`{"workspace_id":"ws1","agent_id":"agent","id":"user","message":"worker: hello","delivery_id":"1"}`))
+		bytes.NewReader(reply))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -444,13 +449,13 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("send_to status: %d", res.StatusCode)
 	}
-	if id, data := readSSE("chat-page"); id != "2:1" || !strings.Contains(data, "worker: hello") {
+	if id, data := readSSE("chat-page"); id != "2:1" || !strings.Contains(data, `"direction":"assistant"`) {
 		t.Fatalf("assistant chat event %s %s", id, data)
 	}
 	raw = doJSON(ownerClient, http.MethodGet, chatURL, "", http.StatusOK)
 	var msgs []storeprotocol.ChatMessage
 	if json.Unmarshal(raw, &msgs) != nil || len(msgs) != 2 || msgs[0].Kind != storeprotocol.ChatUser ||
-		msgs[1].Kind != storeprotocol.ChatAssistant || msgs[1].Text != "worker: hello" {
+		msgs[1].Kind != storeprotocol.ChatAssistant || msgs[1].Text != "" || msgs[1].Images == nil {
 		t.Fatalf("transcript: %s", raw)
 	}
 	doJSON(otherClient, http.MethodGet, cfg.WebOrigin+"/v1/workspaces/ws1/agents/agent/messages", "", http.StatusNotFound)
@@ -581,7 +586,7 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := store.AppendMessage(ctx, centerpolicy.Subject{Issuer: idp.URL, ID: "user-a"}, storeprotocol.ChatMessage{
-		WorkspaceID: "ws1", AgentID: "agent", Kind: storeprotocol.ChatAssistant, Text: "private after logout",
+		WorkspaceID: "ws1", AgentID: "agent", ID: "after-logout", Kind: storeprotocol.ChatAssistant, Images: testChatRef(storeprotocol.ChatAssistant),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -602,3 +607,7 @@ func (j jar) SetCookies(u *url.URL, cookies []*http.Cookie) {
 }
 
 func (j jar) Cookies(u *url.URL) []*http.Cookie { return j[u.Host] }
+
+func testChatRef(kind centerprotocol.ChatKind) *centerprotocol.ImageRef {
+	return &centerprotocol.ImageRef{Direction: kind, Format: centerprotocol.SealedMessageFormat, Version: "0123456789abcdef0123456789abcdef", Wrapped: "d3JhcHBlZA==", Digest: centerprotocol.ImageDigest(make([]byte, 48))}
+}

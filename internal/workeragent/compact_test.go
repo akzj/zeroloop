@@ -14,16 +14,19 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/workeragent/compact"
 	"github.com/akzj/zeroloop/protocol"
 )
 
 func TestResponsesSessionCompactsAtThreshold(t *testing.T) {
 	for _, manual := range []bool{false, true} {
-		t.Run(fmt.Sprintf("manual=%v", manual), func(t *testing.T) { testCompact(t, manual) })
+		for _, dev := range []bool{false, true} {
+			t.Run(fmt.Sprintf("manual=%v/dev=%v", manual, dev), func(t *testing.T) { testCompact(t, manual, dev) })
+		}
 	}
 }
 
-func testCompact(t *testing.T, manual bool) {
+func testCompact(t *testing.T, manual, dev bool) {
 	var requests atomic.Int32
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -115,7 +118,8 @@ func testCompact(t *testing.T, manual bool) {
 		limit = 0
 	}
 	result := make(chan string, 2)
-	session, err := Open(ctx, Config{
+	stateDir := t.TempDir()
+	session, err := Open(ctx, Config{StateDir: stateDir, DevCompactDumps: dev,
 		Provider: "responses", BaseURL: srv.URL + "/v1", Model: "fixture", ReasoningEffort: "medium",
 		CAFile: ca, Timeout: 5 * time.Second, AutoCompactLimit: limit,
 		OnStateChange: func(change protocol.AgentStateChange) {
@@ -152,5 +156,48 @@ func testCompact(t *testing.T, manual bool) {
 	}
 	if got := requests.Load(); got != 9 {
 		t.Fatalf("got %d Responses calls, want 7 turns and two IGC calls", got)
+	}
+
+	root := filepath.Join(stateDir, "compact")
+	runs, err := os.ReadDir(root)
+	if !dev {
+		if !os.IsNotExist(err) {
+			t.Fatalf("unexpected dump without dev: %v", err)
+		}
+		return
+	}
+	if err != nil || len(runs) != 1 {
+		t.Fatalf("runs=%v err=%v", runs, err)
+	}
+	read := func(name string) compact.Snapshot {
+		t.Helper()
+		file := filepath.Join(root, runs[0].Name(), name)
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var snap compact.Snapshot
+		if err := json.Unmarshal(b, &snap); err != nil {
+			t.Fatal(err)
+		}
+		if snap.Manual != manual || snap.Agent.AgentID != "agent" || snap.Agent.WorkspaceID != "ws" {
+			t.Fatalf("wrong metadata in %s", name)
+		}
+		return snap
+	}
+	before, after := read("before.json"), read("after.json")
+	if before.LastModelInputThrough != after.LastModelInputThrough || after.Intent != "preserve middle" || after.Summary != "saved memory" || fmt.Sprint(after.Removed) != "[1 7]" || fmt.Sprint(after.BlocksToRemove) != "[1 7]" || len(before.Entries) != len(after.Entries)+2 {
+		t.Fatal("unexpected IGC decision or context delta")
+	}
+	if !manual && before.Protected[before.Entries[len(before.Entries)-1].Seq] != "new_input" {
+		t.Error("missing new input protection")
+	}
+	for i, e := range after.Entries {
+		if e.Seq == 1 || e.Seq == 7 || (i > 0 && e.Seq <= after.Entries[i-1].Seq) {
+			t.Fatal("wrong retained history")
+		}
+	}
+	if !manual && !strings.Contains(string(after.Entries[len(after.Entries)-1].Payload), "next-turn") {
+		t.Fatal("lost unprocessed input")
 	}
 }

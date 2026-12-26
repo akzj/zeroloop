@@ -23,6 +23,7 @@ type Input struct {
 }
 
 type Result struct {
+	Intent         string
 	Summary        string
 	BlocksToRemove []string
 	Remove         []history.Seq

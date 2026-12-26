@@ -44,6 +44,7 @@ Use ` + centerprotocol.ToolSendTo + ` with id="user" for every message the user 
 )
 
 type Config struct {
+	DevCompactDumps                             bool `json:"-"`
 	ReplyKeys                                   replyKeyIssuer
 	Images                                      *ImageReader
 	Provider, BaseURL, Model, APIKeyEnv, CAFile string

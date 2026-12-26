@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"log"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/akzj/zeroloop/internal/workeragent/compact"
 	"github.com/akzj/zeroloop/internal/workeragent/openairesponses"
@@ -39,7 +41,8 @@ func autoCompact(cfg Config, client openairesponses.Client, agent *openairespons
 			return
 		}
 		engine.SetCompacting(ctx, true)
-		result, err := compact.Compact(ctx, compact.Input{
+		started := time.Now().UTC()
+		input := compact.Input{
 			RequestIntent: func(ctx context.Context, instruction string, limit int) (string, error) {
 				fork := in
 				fork.History = imageHistory{in.History, cfg.Images, in.Agent, in.LastModelInputThrough}
@@ -51,7 +54,8 @@ func autoCompact(cfg Config, client openairesponses.Client, agent *openairespons
 			},
 			PreviousSummary: in.ContextSummary, LastModelInputThrough: in.LastModelInputThrough,
 			Entries: entries, Completer: completer, TotalTokens: usage.TotalTokens,
-		})
+		}
+		result, err := compact.Compact(ctx, input)
 		if err != nil {
 			if errors.Is(err, compact.ErrNothingToCompact) {
 				outcome = "empty"
@@ -65,6 +69,12 @@ func autoCompact(cfg Config, client openairesponses.Client, agent *openairespons
 			return
 		}
 		outcome = "compacted"
+		// Only dump committed changes; a debug I/O failure must not change the outcome.
+		if cfg.DevCompactDumps && cfg.StateDir != "" && cfg.WorkspaceKeys == nil {
+			if err := compact.DumpApplied(filepath.Join(cfg.StateDir, "compact"), in.Agent, in.ManualCompact, started, input, result); err != nil {
+				log.Print("Worker could not write dev compaction snapshots")
+			}
+		}
 	}
 }
 

@@ -78,7 +78,7 @@ func Compact(ctx context.Context, in Input) (Result, error) {
 		return Result{}, ErrNothingToCompact
 	}
 
-	result := Result{Summary: strings.TrimSpace(plan.Summary), BlocksToRemove: plan.BlocksToRemove}
+	result := Result{Intent: strings.TrimSpace(handoff.Intent), Summary: strings.TrimSpace(plan.Summary), BlocksToRemove: plan.BlocksToRemove}
 	if result.Summary == "" {
 		result.Summary = in.PreviousSummary
 	}

@@ -55,7 +55,7 @@ func TestBrowserToWorkerImages(t *testing.T) {
 	}
 	key := make([]byte, 32)
 	rand.Read(key)
-	meta := centerprotocol.ImageRef{Version: "0123456789abcdef0123456789abcdef", Wrapped: "d3JhcHBlZA==", Count: 2}
+	meta := centerprotocol.ImageRef{Format: 3, Version: "0123456789abcdef0123456789abcdef", Wrapped: "d3JhcHBlZA==", Count: 2}
 	var pics [][]byte
 	for _, c := range []color.RGBA{{255, 0, 0, 255}, {0, 255, 0, 255}} {
 		im := image.NewRGBA(image.Rect(0, 0, 3, 2))
@@ -84,7 +84,7 @@ func TestBrowserToWorkerImages(t *testing.T) {
 	}
 	ref := protocol.AgentRef{WorkspaceID: "ws", AgentID: "agent"}
 	meta.Digest = centerprotocol.ImageDigest(data)
-	msg := centerprotocol.ImageMessage{ID: "msg", Text: "比较两张图", Images: meta}
+	msg := centerprotocol.ImageMessage{ID: "msg", Images: meta}
 	archive := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/image-read" {
 			t.Errorf("unexpected path %s", r.URL.Path)
@@ -96,10 +96,11 @@ func TestBrowserToWorkerImages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	urls, err := reader.load(t.Context(), ref, msg)
-	if err != nil || len(urls) != 2 {
+	content, err := reader.load(t.Context(), ref, msg)
+	if err != nil || content.Text != "比较两张图" || len(content.URLs) != 2 {
 		t.Fatal("Web Crypto interop failed", err)
 	}
+	urls := content.URLs
 	for i, url := range urls {
 		if url != "data:image/png;base64,"+base64.StdEncoding.EncodeToString(pics[i]) {
 			t.Fatal("image changed")
@@ -139,7 +140,7 @@ func TestBrowserToWorkerImages(t *testing.T) {
 				body := string(b)
 				a := strings.Index(body, urls[0])
 				z := strings.Index(body, urls[1])
-				seen <- a >= 0 && z > a && strings.Contains(body, msg.Text) && !strings.Contains(body, msg.Images.Digest)
+				seen <- a >= 0 && z > a && strings.Contains(body, content.Text) && !strings.Contains(body, msg.Images.Digest)
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(400)
 				w.Write([]byte(`{"error":{"message":"fixture"}}`))
@@ -168,5 +169,52 @@ func TestBrowserToWorkerImages(t *testing.T) {
 				t.Fatal("no model request")
 			}
 		})
+	}
+}
+
+func TestBrowserSealedText(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil || exec.Command(node, "--experimental-strip-types", "-e", "void crypto.subtle").Run() != nil {
+		t.Skip("requires Node with TypeScript support")
+	}
+	const text = "机密文字 <b>test</b> 🐾"
+	ref := centerprotocol.ImageRef{Format: 3, Version: strings.Repeat("d", 32), Wrapped: "d3JhcHBlZA=="}
+	key := make([]byte, 32)
+	rand.Read(key)
+	input, _ := json.Marshal(keyservice.ImageGrant{Key: key, Ref: ref})
+	cmd := exec.CommandContext(t.Context(), node, "--experimental-strip-types", "--input-type=module", "-e", `
+ import {sealImages} from '../../web/src/imageBundle.ts';import {readFileSync} from 'node:fs';
+ const grant=JSON.parse(readFileSync(0,'utf8'));
+ process.stdout.write(JSON.stringify(await sealImages(grant,'ws','a','msg','机密文字 <b>test</b> 🐾',[])))`)
+	cmd.Stdin = bytes.NewReader(input)
+	cmd.Stderr = os.Stderr
+	raw, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Ref    centerprotocol.ImageRef `json:"ref"`
+		Sealed []byte                  `json:"sealed"`
+	}
+	if json.Unmarshal(raw, &body) != nil || body.Ref != ref || bytes.Contains(raw, []byte("机密文字")) {
+		t.Fatal("bad sealed text request")
+	}
+	ref.Digest = centerprotocol.ImageDigest(body.Sealed)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(body.Sealed) }))
+	defer server.Close()
+	reader, err := NewImageReader(imageTestKeys{keyservice.ImageGrant{Key: key, Ref: ref}}, server.Client(), server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := storeprotocol.ChatDelivery(storeprotocol.ChatMessage{ID: "msg", WorkspaceID: "ws", AgentID: "a", Images: &ref, Kind: storeprotocol.ChatUser}).Event
+	hist := imageTestHistory{{Seq: 1, Message: protocol.Message{EventID: event.ID, Kind: event.Kind, Payload: event.Payload}}}
+	private := imageHistory{History: hist, reader: reader, ref: protocol.AgentRef{WorkspaceID: "ws", AgentID: "a"}}
+	entries, err := private.ReadAfter(t.Context(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if json.Unmarshal(entries[0].Payload, &got) != nil || got != text || bytes.Contains(hist[0].Payload, []byte("机密文字")) {
+		t.Fatal("sealed message not isolated")
 	}
 }

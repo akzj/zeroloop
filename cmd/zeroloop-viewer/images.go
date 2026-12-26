@@ -49,7 +49,7 @@ func imageCreate(web imageSession, keys imageKeys, origins []string) http.Handle
 			return
 		}
 		var q keyservice.ImageRequest
-		if r.Method != "POST" || r.Header.Get("Content-Type") != "application/json" || servicehttp.Decode(r.Body, 64<<10, &q) != nil || !q.Scope.Valid() || q.Count < 1 || q.Count > 4 || len(q.Text) > 8192 {
+		if r.Method != "POST" || r.Header.Get("Content-Type") != "application/json" || servicehttp.Decode(r.Body, 64<<10, &q) != nil || !q.Scope.Valid() || !centerprotocol.ValidContent(q.Format, q.Count, q.Text) {
 			http.Error(w, "Invalid image request", 400)
 			return
 		}
@@ -64,7 +64,7 @@ func imageCreate(web imageSession, keys imageKeys, origins []string) http.Handle
 	}
 }
 
-var imagePage = template.Must(template.New("images").Parse(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Encrypted attachments</title><style>body{font:16px system-ui;margin:2rem}img{max-width:100%;height:auto}figure{margin:1rem 0}p{white-space:pre-wrap}</style></head><body><h1>Message attachments</h1><p>{{.Text}}</p>{{range .Images}}<figure><img alt="Message attachment" src="{{.}}"></figure>{{end}}</body></html>`))
+var imagePage = template.Must(template.New("images").Parse(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Encrypted message</title><style>body{font:16px system-ui;margin:2rem}img{max-width:100%;height:auto}figure{margin:1rem 0}p{white-space:pre-wrap}</style></head><body><h1>Encrypted message</h1><p>{{.Text}}</p>{{range .Images}}<figure><img alt="Message attachment" src="{{.}}"></figure>{{end}}</body></html>`))
 
 func imageHistory(web imageSession, keys imageKeys, root string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -100,14 +100,14 @@ func imageHistory(web imageSession, keys imageKeys, root string) http.HandlerFun
 			http.Error(w, "Image unavailable", 503)
 			return
 		}
-		urls, err := chatimages.Open(scope, grant.Ref, grant.Text, grant.Key, blob)
+		content, err := chatimages.Open(scope, grant.Ref, grant.Text, grant.Key, blob)
 		if err != nil {
 			http.Error(w, "Image unavailable", 503)
 			return
 		}
 		// chatimages.Open constructs only PNG/JPEG data URLs from validated bytes.
-		images := make([]template.URL, len(urls))
-		for i, url := range urls {
+		images := make([]template.URL, len(content.URLs))
+		for i, url := range content.URLs {
 			images[i] = template.URL(url)
 		}
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
@@ -117,6 +117,6 @@ func imageHistory(web imageSession, keys imageKeys, root string) http.HandlerFun
 		_ = imagePage.Execute(w, struct {
 			Text   string
 			Images []template.URL
-		}{grant.Text, images})
+		}{content.Text, images})
 	}
 }

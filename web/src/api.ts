@@ -193,11 +193,11 @@ export async function getImageViewer(ws: string, agent: string, signal: AbortSig
   return viewer
 }
 
-export async function getImageKey(viewer: string, ws: string, agent: string, id: string, text: string, count: number, signal: AbortSignal): Promise<ImageKey> {
+export async function getImageKey(viewer: string, ws: string, agent: string, id: string, count: number, signal: AbortSignal): Promise<ImageKey> {
   const res = await fetch(`${viewer}/v1/image-keys`, {
     method: 'POST', signal, cache: 'no-store', credentials: 'include', redirect: 'error', referrerPolicy: 'no-referrer',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ scope: { workspace_id: ws, agent_id: agent, id }, count, text }),
+    body: JSON.stringify({ scope: { workspace_id: ws, agent_id: agent, id }, count, format: 3 }),
   })
   if (res.status === 401) throw new Error('Sign in to Viewer in a new tab, then retry sending.')
   if (!res.ok) throw new Error('Viewer could not issue an image key. Check your session and workspace permissions.')
@@ -211,7 +211,7 @@ export function postMessage(workspaceId: string, agentId: string, id: string, te
       method: 'POST',
       signal,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id, text, ...images }),
+      body: JSON.stringify(images ? { id, ref: images.ref, sealed: images.sealed } : { id, text }),
     },
   )
 }

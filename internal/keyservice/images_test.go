@@ -109,3 +109,29 @@ func TestImageKeyAuthorizationAndHandoff(t *testing.T) {
 		t.Fatal("key domains overlap")
 	}
 }
+
+func TestSealedTextKey(t *testing.T) {
+	owner := centerpolicy.Subject{Issuer: "issuer", ID: "alice"}
+	rec := centerprotocol.ImageAccess{Owner: owner}
+	db := &imageFixture{}
+	db.set(rec)
+	s := Service{key: "jobs", ImageKey: "messages", ImageAuthority: db, vault: testTransit{}}
+	req := ImageRequest{Format: 3, Scope: centerprotocol.ImageScope{ChatRef: centerprotocol.ChatRef{WorkspaceID: "ws", AgentID: "a"}, ID: "msg"}}
+	who := Identity{Role: Viewer}
+	g, err := s.imageKey(t.Context(), who, owner, "create-image-key", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Text = "must not appear"
+	if _, err = s.imageKey(t.Context(), who, owner, "create-image-key", req); !errors.Is(err, ErrDenied) {
+		t.Fatal("accepted public text")
+	}
+	rec.Ref = g.Ref
+	rec.Ref.Digest = centerprotocol.ImageDigest([]byte("blob"))
+	rec.Exists = true
+	db.set(rec)
+	opened, err := s.imageKey(t.Context(), who, owner, "open-image-key", ImageRequest{Scope: req.Scope})
+	if err != nil || !bytes.Equal(opened.Key, g.Key) {
+		t.Fatalf("text key %v", err)
+	}
+}

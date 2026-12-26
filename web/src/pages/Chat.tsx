@@ -27,7 +27,9 @@ function Conversation({ workspace, agent, name, state, events }: {
   const [busy, setBusy] = useState(false)
   const [files, setFiles] = useState<File[]>([])
   const [viewer, setViewer] = useState('')
-  const needsViewer = files.length > 0 || messages.some(message => message.images)
+  const [encryptText, setEncryptText] = useState(false)
+  const encrypted = encryptText || files.length > 0
+  const needsViewer = encrypted || messages.some(message => message.images)
   useEffect(() => {
     if (!needsViewer || viewer) return
     const controller = new AbortController()
@@ -37,7 +39,7 @@ function Conversation({ workspace, agent, name, state, events }: {
     return () => controller.abort()
   }, [workspace, agent, needsViewer, viewer])
   const picker = useRef<HTMLInputElement>(null)
-  const sending = useRef<{ text: string; id: string; files: File[]; images?: SealedImages } | null>(null)
+  const sending = useRef<{ text: string; id: string; files: File[]; encrypted: boolean; images?: SealedImages } | null>(null)
   const sendRequest = useRef<AbortController | null>(null)
   const transcript = useRef<HTMLDivElement>(null)
   const keepBottom = useRef(true)
@@ -69,19 +71,19 @@ function Conversation({ workspace, agent, name, state, events }: {
     setBusy(true)
     setSendError(null)
     try {
-      if (sending.current?.text !== body || sending.current.files !== files) {
-        sending.current = { text: body, id: crypto.randomUUID(), files }
+      if (sending.current?.text !== body || sending.current.files !== files || sending.current.encrypted !== encrypted) {
+        sending.current = { text: body, id: crypto.randomUUID(), files, encrypted }
       }
       const draft = sending.current
-      if (files.length && !draft.images) {
+      if (encrypted && !draft.images) {
         const origin = viewer || await getImageViewer(workspace, agent, controller.signal)
         setViewer(origin)
         draft.images = await prepareImages(
-          () => getImageKey(origin, workspace, agent, draft.id, body, files.length, controller.signal),
+          () => getImageKey(origin, workspace, agent, draft.id, files.length, controller.signal),
           workspace, agent, draft.id, body, files,
         )
       }
-      const next = await postMessage(workspace, agent, draft.id, body, controller.signal, draft.images)
+      const next = await postMessage(workspace, agent, draft.id, encrypted ? '' : body, controller.signal, draft.images)
       if (controller.signal.aborted) return
       sending.current = null
       addReceipt(next)
@@ -141,7 +143,7 @@ function Conversation({ workspace, agent, name, state, events }: {
                     {new Date(message.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
                   </time>
                 </header>
-                {message.images && <p>🔒 {message.images.count} encrypted image(s) · {viewer ? (
+                {message.images && <p>🔒 {message.images.count ? `Encrypted message · ${message.images.count} image(s)` : 'Encrypted text'} · {viewer ? (
                   <a target="_blank" rel="noopener noreferrer" href={`${viewer}/images/${[workspace, agent, message.id].map(encodeURIComponent).join('/')}`}>View in Viewer</a>
                 ) : 'Viewer unavailable'}</p>}
                 <MessageMarkdown preserveLineBreaks={message.kind === 'user'}>{message.text}</MessageMarkdown>
@@ -153,10 +155,10 @@ function Conversation({ workspace, agent, name, state, events }: {
 
       <div className={styles.composerArea}>
         {sendError && <p className={styles.chatError} role="alert">{sendError}</p>}
-        {files.length > 0 && <div className={styles.attachments}>
+        {encrypted && <div className={styles.attachments}>
           {files.map((file, index) => <LocalImage key={index} file={file} disabled={busy}
             remove={() => setFiles(files.filter((_, i) => i !== index))} />)}
-          <small>Images will be decrypted by this workspace’s Worker and sent to its configured AI model. Sent images cannot be removed.{' '}
+          <small>The Worker decrypts your message for the AI model. The Agent’s replies are not encrypted by this option.{' '}
             {viewer && <a href={`${viewer}/auth/login`} target="_blank" rel="noopener noreferrer">Sign in to Viewer</a>}
           </small>
         </div>}
@@ -183,8 +185,9 @@ function Conversation({ workspace, agent, name, state, events }: {
           />
           <div className={styles.composeActions}>
             <button type="button" disabled={busy || files.length >= 4} onClick={() => picker.current?.click()}>+ Image</button>
-            <span>Shift + Enter for a new line</span>
-            <button type="submit" disabled={busy || (!text.trim() && !files.length)}>{busy ? 'Sending…' : 'Send ↑'}</button>
+            <label><input type="checkbox" checked={encrypted} disabled={busy || files.length > 0}
+              onChange={e => setEncryptText(e.target.checked)} /> Encrypt message</label>
+            <button type="submit" disabled={busy || (!text.trim() && !files.length)}>{busy ? 'Sending…' : encrypted ? 'Send encrypted ↑' : 'Send ↑'}</button>
           </div>
         </form>
       </div>

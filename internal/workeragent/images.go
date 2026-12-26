@@ -39,7 +39,7 @@ func NewImageReader(keys imageKeyReader, c *http.Client, base string) (*ImageRea
 	return &ImageReader{keys, &client, strings.TrimRight(base, "/") + "/v1/image-read"}, nil
 }
 
-func (r *ImageReader) load(ctx context.Context, ref protocol.AgentRef, msg centerprotocol.ImageMessage) ([]string, error) {
+func (r *ImageReader) load(ctx context.Context, ref protocol.AgentRef, msg centerprotocol.ImageMessage) (*chatimages.Content, error) {
 	if r == nil || !msg.Images.Valid() || !idPattern.MatchString(msg.ID) {
 		return nil, errImage
 	}
@@ -100,23 +100,30 @@ func (h imageHistory) ReadAfter(ctx context.Context, after history.Seq) ([]histo
 		if json.Unmarshal(e.Payload, &msg) != nil || !msg.Images.Valid() || e.EventID != "chat:"+msg.ID {
 			return nil, errImage
 		}
-		var urls []string
+		var content *chatimages.Content
 		if remaining > 0 {
-			urls, err = h.reader.load(ctx, h.ref, msg)
+			content, err = h.reader.load(ctx, h.ref, msg)
 		} else {
 			err = errImage
 		}
-		for _, url := range urls {
-			remaining -= len(url)
+		if err == nil {
+			remaining -= len(content.Text)
+			for _, url := range content.URLs {
+				remaining -= len(url)
+			}
 		}
 		if err != nil || remaining < 0 {
 			if e.Seq > h.through {
 				return nil, errImage
 			}
-			e.Payload, _ = json.Marshal(msg.Text + " [prior images unavailable; do not infer their contents]")
+			e.Payload, _ = json.Marshal(msg.Text + " [prior encrypted message unavailable; do not infer their contents]")
 			continue
 		}
-		e.Payload, _ = json.Marshal(map[string]any{"text": msg.Text, "input_images": urls})
+		if len(content.URLs) == 0 {
+			e.Payload, _ = json.Marshal(content.Text)
+		} else {
+			e.Payload, _ = json.Marshal(map[string]any{"text": content.Text, "input_images": content.URLs})
+		}
 	}
 	return entries, nil
 }

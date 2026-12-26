@@ -70,6 +70,14 @@ func TestImageMessageFirstDeliveryAndIsolation(t *testing.T) {
 	if err != nil || record.Owner != owner || record.Worker != "a" || !record.Exists || record.Ref != ref.Images {
 		t.Fatalf("invalid image record: %v", err)
 	}
+	sealed := storeprotocol.ChatMessage{ID: "text", WorkspaceID: "ws", AgentID: "a", Kind: storeprotocol.ChatUser, Text: "reject plaintext", Images: &centerprotocol.ImageRef{Format: 3, Version: "0123456789abcdef0123456789abcdef", Wrapped: "d3JhcHBlZA==", Digest: digest}}
+	if _, err = s.AppendMessage(ctx, owner, sealed); !errors.Is(err, storeprotocol.ErrInvalid) {
+		t.Fatalf("plaintext accepted: %v", err)
+	}
+	sealed.Text = ""
+	if _, err = s.AppendMessage(ctx, owner, sealed); err != nil {
+		t.Fatal(err)
+	}
 	for _, field := range []*string{&origin.WorkerID, &origin.AgentID, &origin.EventID, &origin.ImageDigest, &origin.WorkspaceID} {
 		old := *field
 		*field = "b"

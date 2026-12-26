@@ -163,6 +163,9 @@ func entryContent(entry history.Entry) string {
 		return payloadText(entry.Payload)
 	}
 	if env.Images != nil {
+		if env.Images.Count == 0 {
+			return "[encrypted user message; body not included in summary]"
+		}
 		return env.Text + " [" + strconv.Itoa(env.Images.Count) + " encrypted images; pixels not included in summary]"
 	}
 	if env.From != "" || env.Text != "" || env.Type != "" {

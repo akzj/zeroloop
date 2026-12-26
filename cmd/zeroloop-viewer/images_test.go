@@ -102,3 +102,26 @@ func TestImageViewerOriginAndHistory(t *testing.T) {
 		t.Fatal("tampering not detected")
 	}
 }
+
+func TestViewerSealedText(t *testing.T) {
+	scope := centerprotocol.ImageScope{ChatRef: centerprotocol.ChatRef{WorkspaceID: "ws", AgentID: "a"}, ID: "m"}
+	ref := centerprotocol.ImageRef{Format: 3, Version: strings.Repeat("b", 32), Wrapped: "a2V5"}
+	key := bytes.Repeat([]byte{2}, 32)
+	block, _ := aes.NewCipher(key)
+	gcm, _ := cipher.NewGCM(block)
+	nonce := make([]byte, gcm.NonceSize())
+	blob := gcm.Seal(nonce, nonce, []byte(`{"text":"文字 <b>private</b>","images":[]}`), scope.AAD(ref, ""))
+	ref.Digest = centerprotocol.ImageDigest(blob)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ref.Digest), blob, 0600); err != nil {
+		t.Fatal(err)
+	}
+	keys := viewerImageFixture{keyservice.ImageGrant{Key: key, Ref: ref}}
+	mux := http.NewServeMux()
+	mux.Handle("GET /images/{workspace}/{agent}/{message}", imageHistory(imageLogin(true), keys, dir))
+	w := httptest.NewRecorder()
+	viewerHeaders(mux).ServeHTTP(w, httptest.NewRequest("GET", "/images/ws/a/m", nil))
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "文字 &lt;b&gt;private&lt;/b&gt;") || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("text view %d", w.Code)
+	}
+}

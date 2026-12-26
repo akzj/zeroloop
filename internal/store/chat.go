@@ -12,6 +12,7 @@ import (
 	"slices"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/event"
 	"github.com/akzj/zeroloop/internal/jsonfile"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
@@ -238,7 +239,7 @@ func (j *JSON) AppendMessage(ctx context.Context, owner centerpolicy.Subject, ms
 		return storeprotocol.ChatMessage{}, err
 	}
 	if msg.Images != nil {
-		if msg.Kind != storeprotocol.ChatUser || msg.FromAgent != "" || msg.ID == "" || !msg.Images.Valid() {
+		if msg.Kind != storeprotocol.ChatUser || msg.FromAgent != "" || msg.ID == "" || !msg.Images.Valid() || !centerprotocol.ValidContent(msg.Images.Format, msg.Images.Count, msg.Text) {
 			return storeprotocol.ChatMessage{}, storeprotocol.ErrInvalid
 		}
 		ref := *msg.Images

@@ -12,13 +12,19 @@ import (
 	"image"
 	_ "image/jpeg"
 	_ "image/png"
+	"strings"
 )
 
 var errImage = errors.New("invalid encrypted image")
 
-func Open(scope centerprotocol.ImageScope, ref centerprotocol.ImageRef, text string, key, blob []byte) ([]string, error) {
+type Content struct {
+	Text string
+	URLs []string
+}
+
+func Open(scope centerprotocol.ImageScope, ref centerprotocol.ImageRef, text string, key, blob []byte) (*Content, error) {
 	const header = centerprotocol.ImageNonceBytes
-	if !scope.Valid() || !ref.Valid() || len(key) != 32 || len(blob) <= header+16 || len(blob) > centerprotocol.MaxImageBundle || centerprotocol.ImageDigest(blob) != ref.Digest {
+	if !scope.Valid() || !ref.Valid() || !centerprotocol.ValidContent(ref.Format, ref.Count, text) || len(key) != 32 || len(blob) <= header+16 || len(blob) > centerprotocol.MaxImageBundle || centerprotocol.ImageDigest(blob) != ref.Digest {
 		return nil, errImage
 	}
 	aad := scope.AAD(ref, text)
@@ -36,7 +42,19 @@ func Open(scope centerprotocol.ImageScope, ref centerprotocol.ImageRef, text str
 	}
 	defer clear(plain)
 	var images [][]byte
-	if json.Unmarshal(plain, &images) != nil || len(images) != ref.Count {
+	if ref.Format == centerprotocol.SealedMessageFormat {
+		var body struct {
+			Text   string   `json:"text"`
+			Images [][]byte `json:"images"`
+		}
+		if json.Unmarshal(plain, &body) != nil || len(body.Text) > 8192 || len(body.Images) == 0 && strings.TrimSpace(body.Text) == "" {
+			return nil, errImage
+		}
+		images, text = body.Images, body.Text
+	} else if json.Unmarshal(plain, &images) != nil {
+		return nil, errImage
+	}
+	if len(images) != ref.Count {
 		return nil, errImage
 	}
 	var urls []string
@@ -48,5 +66,5 @@ func Open(scope centerprotocol.ImageScope, ref centerprotocol.ImageRef, text str
 		urls = append(urls, "data:image/"+format+";base64,"+base64.StdEncoding.EncodeToString(data))
 		clear(data)
 	}
-	return urls, nil
+	return &Content{Text: text, URLs: urls}, nil
 }

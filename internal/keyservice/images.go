@@ -21,9 +21,10 @@ type ImageAuthority interface {
 	ImageAccess(context.Context, centerprotocol.ImageScope) (centerprotocol.ImageAccess, error)
 }
 type ImageRequest struct {
-	Scope centerprotocol.ImageScope `json:"scope"`
-	Count int                       `json:"count"`
-	Text  string                    `json:"text"`
+	Format int                       `json:"format,omitempty"`
+	Scope  centerprotocol.ImageScope `json:"scope"`
+	Count  int                       `json:"count"`
+	Text   string                    `json:"text"`
 }
 type ImageGrant struct {
 	Key  []byte                  `json:"key"`
@@ -79,14 +80,14 @@ func (s *Service) imageKey(ctx context.Context, who Identity, user centerpolicy.
 	create := op == "create-image-key"
 	if create {
 		purpose = "upload"
-		if record.Exists || q.Count < 1 || q.Count > 4 || len(q.Text) > 8192 {
+		if record.Exists || !centerprotocol.ValidContent(q.Format, q.Count, q.Text) {
 			return nil, ErrDenied
 		}
 		var id [16]byte
 		rand.Read(id[:])
-		ref = centerprotocol.ImageRef{Version: hex.EncodeToString(id[:]), Count: q.Count}
+		ref = centerprotocol.ImageRef{Format: q.Format, Version: hex.EncodeToString(id[:]), Count: q.Count}
 		text = q.Text
-	} else if !record.Exists || !ref.Valid() {
+	} else if !record.Exists || !ref.Valid() || !centerprotocol.ValidContent(ref.Format, ref.Count, text) {
 		return nil, ErrDenied
 	}
 	// Authenticate stable ownership, message version, count and caption, never a transient worker ID.

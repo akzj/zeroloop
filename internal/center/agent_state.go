@@ -10,11 +10,46 @@ import (
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/servicehttp"
 	"github.com/akzj/zeroloop/internal/storeclient"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/protocol"
 )
+
+func receiveAgentFailure(identity *centeridentity.Authenticator, store *storeclient.Client) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		worker, err := identity.Verify(r.Context(), *r.TLS)
+		if err != nil {
+			http.Error(w, "node not admitted", http.StatusForbidden)
+			return
+		}
+		var report centerprotocol.AgentRunFailure
+		if err := servicehttp.Decode(r.Body, 1024, &report); err != nil ||
+			len(report.NoticeID) > 64 || !chatID.MatchString(report.NoticeID) {
+			http.Error(w, "invalid failure notice", http.StatusBadRequest)
+			return
+		}
+		owner, err := store.ResolveAgentOwner(r.Context(), report.ChatRef, worker.Node().ID)
+		if err != nil {
+			writeAgentToolError(w, err)
+			return
+		}
+		_, err = store.AppendMessage(r.Context(), owner, storeprotocol.ChatMessage{
+			ID: "system-" + report.NoticeID, WorkspaceID: report.WorkspaceID, AgentID: report.AgentID,
+			Kind: storeprotocol.ChatSystem, Text: "The Agent encountered a system error while processing this conversation.",
+		})
+		if err != nil {
+			writeAgentToolError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
 
 type agentStateBroker struct {
 	mu      sync.Mutex

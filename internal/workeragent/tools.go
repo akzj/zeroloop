@@ -64,6 +64,38 @@ func (e toolHTTPError) Error() string {
 	return fmt.Sprintf("Center tool request returned HTTP %d", int(e))
 }
 
+func (c *toolClient) reportRunFailure(ctx context.Context, ref engine.AgentRef, id string) error {
+	report := centerprotocol.AgentRunFailure{
+		ChatRef:  centerprotocol.ChatRef{WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID)},
+		NoticeID: id,
+	}
+	body, err := json.Marshal(report)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/v1/agent-failure", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case http.StatusNoContent:
+		return nil
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict:
+		slog.Warn("agent.failure_notice_rejected", "workspace_id", ref.WorkspaceID, "agent_id", ref.AgentID, "http_status", res.StatusCode)
+		return nil
+	default:
+		return toolHTTPError(res.StatusCode)
+	}
+}
+
 func (c *toolClient) call(ctx context.Context, source, action string, q any, result any) error {
 	if c == nil || source == "" {
 		return errors.New("no Center source event")

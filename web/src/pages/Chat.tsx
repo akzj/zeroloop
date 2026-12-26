@@ -91,19 +91,26 @@ function Conversation({ workspace, agent, name, state, events }: {
           </div>
         )}
         <div className={styles.messages} role="log" aria-label="Messages">
-          {messages.map(message => (
-            <article key={message.id} className={styles[message.kind]}>
-              <header className={styles.kind}>
-                <span className={styles.avatar} aria-hidden="true">{message.kind === 'assistant' ? '✦' : message.from_agent ? '↳' : 'Y'}</span>
-                <strong>{message.from_agent ?? (message.kind === 'assistant' ? name : 'You')}</strong>
-                {message.delivery === 'pending' && <span className={styles.queued}>Queued</span>}
-                <time dateTime={message.at} title={new Date(message.at).toLocaleString()}>
-                  {new Date(message.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
-                </time>
-              </header>
-              <MessageMarkdown preserveLineBreaks={message.kind === 'user'}>{message.text}</MessageMarkdown>
-            </article>
-          ))}
+          {messages.map(message => {
+            const [sender, avatar] = {
+              user: [message.from_agent ?? 'You', message.from_agent ? '↳' : 'Y'],
+              assistant: [name, '✦'],
+              system: ['System', '!'],
+            }[message.kind]
+            return (
+              <article key={message.id} className={styles[message.kind]}>
+                <header className={styles.kind}>
+                  <span className={styles.avatar} aria-hidden="true">{avatar}</span>
+                  <strong>{sender}</strong>
+                  {message.delivery === 'pending' && <span className={styles.queued}>Queued</span>}
+                  <time dateTime={message.at} title={new Date(message.at).toLocaleString()}>
+                    {new Date(message.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
+                  </time>
+                </header>
+                <MessageMarkdown preserveLineBreaks={message.kind === 'user'}>{message.text}</MessageMarkdown>
+              </article>
+            )
+          })}
         </div>
       </div>
 

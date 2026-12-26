@@ -49,6 +49,7 @@ type Checkpoint struct {
 	State           State             `json:"state"`
 	ResumeRequested bool              `json:"resume_requested,omitempty"`
 	Failure         string            `json:"failure,omitempty"`
+	FailureNoticeID string            `json:"failure_notice_id,omitempty"`
 	HistoryThrough  history.Seq       `json:"history_through,omitempty"`
 	ConsumedThrough protocol.EventSeq `json:"consumed_through,omitempty"`
 	SourceEventID   string            `json:"source_event_id,omitempty"`

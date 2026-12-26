@@ -122,8 +122,10 @@
 .placeholder, .chatError { font-size: 13px; margin: 14px auto; padding: 0 14px; max-width: 690px; color: #a2a2aa; }
 .chatError { color: #f1a89f; }
 
-.user, .assistant { margin-bottom: 20px; padding: 10px 12px; min-width: 0; }
+.user, .assistant, .system { margin-bottom: 20px; padding: 10px 12px; min-width: 0; }
 .user { background: #26262b; border: 1px solid #343438; border-radius: 8px; }
+.system { background: #2c2521; border: 1px solid #654d37; border-radius: 8px; }
+.system .kind { color: #f0c589; }
 .kind { display: flex; gap: 8px; align-items: center; margin-bottom: 7px; color: #dcdce1; line-height: 1.3; font-size: 12px; }
 .kind strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .kind time { margin-left: auto; white-space: nowrap; color: #a2a2aa; font-size: 11px; }
@@ -140,6 +142,7 @@
   font-size: 11px;
 }
 .user .avatar { background: #38383e; color: #d2d2d8; }
+.system .avatar { background: #473526; color: #f0c589; }
 .queued { color: #f0c589; font-size: 11px; }
 
 .composerArea { width: min(100%, 750px); margin: 0 auto; padding: 12px clamp(14px, 4vw, 36px) 18px; }

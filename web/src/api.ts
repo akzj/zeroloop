@@ -20,7 +20,7 @@ export type ChatMessage = {
   id: string
   workspace_id: string
   agent_id: string
-  kind: 'user' | 'assistant'
+  kind: 'user' | 'assistant' | 'system'
   text: string
   at: string
   author?: Session

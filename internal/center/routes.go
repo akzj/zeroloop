@@ -68,6 +68,7 @@ func newWorkerRouter(identity *centeridentity.Authenticator, issuer *edgeauth.In
 	router.GET(centerprotocol.WorkerPath, serveHTTP(workers))
 	api := router.Group("/v1")
 	api.POST("/agent-state", serveHTTP(receiveAgentState(identity, store, broker)))
+	api.POST("/agent-failure", serveHTTP(receiveAgentFailure(identity, store)))
 	api.POST("/jobs", serveHTTP(jobSubmitHandler(identity, scheduler, store, store, store.ResolveAgentScope)))
 	tools := api.Group("/agent-tools")
 	tools.POST("/history", serveHTTP(recordToolCallHandler(identity, store)))

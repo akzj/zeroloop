@@ -550,6 +550,20 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		readFrame("data: " + statusBody(state))
 	}
 
+	failureURL := "https://" + cfg.Worker.Address + "/v1/agent-failure"
+	failureNotice := `{"workspace_id":"ws1","agent_id":"agent","notice_id":"ABCDEFGHIJKLMNOPQRSTUVWXYZ"}`
+	doJSON(workerHTTP, http.MethodPost, failureURL, `{"workspace_id":"ws1","agent_id":"missing","notice_id":"ABCDEFGHIJKLMNOPQRSTUVWXYZ"}`, http.StatusNotFound)
+	doJSON(workerHTTP, http.MethodPost, failureURL, failureNotice, http.StatusNoContent)
+	if id, data := readSSE("chat-page"); id != "3:1" || !strings.Contains(data, `"kind":"system"`) {
+		t.Fatalf("system chat event %s %s", id, data)
+	}
+	doJSON(workerHTTP, http.MethodPost, failureURL, failureNotice, http.StatusNoContent)
+	raw = doJSON(ownerClient, http.MethodGet, chatURL, "", http.StatusOK)
+	if json.Unmarshal(raw, &msgs) != nil || len(msgs) != 3 || msgs[2].Kind != storeprotocol.ChatSystem ||
+		msgs[2].Author != nil || msgs[2].Delivery != "" || msgs[2].WorkspaceSeq != 0 {
+		t.Fatalf("system notice transcript: %s", raw)
+	}
+
 	contextURL := cfg.WebOrigin + "/v1/workspaces/ws1/context-usage"
 	doJSON(client, http.MethodGet, contextURL, "", http.StatusUnauthorized)
 	doJSON(otherClient, http.MethodGet, contextURL, "", http.StatusNotFound)

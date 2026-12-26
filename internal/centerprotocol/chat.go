@@ -11,7 +11,13 @@ type ChatKind string
 const (
 	ChatUser      ChatKind = "user"
 	ChatAssistant ChatKind = "assistant"
+	ChatSystem    ChatKind = "system"
 )
+
+type AgentRunFailure struct {
+	ChatRef
+	NoticeID string `json:"notice_id"`
+}
 
 type ChatMessage struct {
 	ID           string                `json:"id"`

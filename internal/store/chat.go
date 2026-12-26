@@ -216,7 +216,8 @@ func (j *JSON) ListAgents(ctx context.Context, owner centerpolicy.Subject, works
 
 func (j *JSON) AppendMessage(ctx context.Context, owner centerpolicy.Subject, msg storeprotocol.ChatMessage) (storeprotocol.ChatMessage, error) {
 	if !validSubject(owner) || !validID.MatchString(msg.WorkspaceID) || !validID.MatchString(msg.AgentID) ||
-		(msg.Kind != storeprotocol.ChatUser && msg.Kind != storeprotocol.ChatAssistant) || msg.Text == "" || len(msg.Text) > maxChatText ||
+		(msg.Kind != storeprotocol.ChatUser && msg.Kind != storeprotocol.ChatAssistant && msg.Kind != storeprotocol.ChatSystem) ||
+		msg.Text == "" || len(msg.Text) > maxChatText ||
 		(msg.ID != "" && !validID.MatchString(msg.ID)) || msg.Delivery != "" || msg.WorkspaceSeq != 0 || msg.AgentSeq != 0 {
 		return storeprotocol.ChatMessage{}, storeprotocol.ErrInvalid
 	}

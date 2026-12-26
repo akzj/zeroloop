@@ -206,7 +206,7 @@ func (s *Store) ContextUsage(ctx context.Context, ref protocol.AgentRef) (*model
 
 func runnable(r *record) bool {
 	cp := r.Checkpoint
-	return cp.State == checkpoint.Running || (cp.State == checkpoint.Waiting && cp.Failure == "" &&
+	return cp.FailureNoticeID != "" || cp.State == checkpoint.Running || (cp.State == checkpoint.Waiting && cp.Failure == "" &&
 		(cp.ResumeRequested || len(r.Pending) != 0))
 }
 

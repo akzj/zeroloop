@@ -26,9 +26,20 @@ import (
 )
 
 const (
-	prompt          = "Process available messages and events. Call " + centerprotocol.ToolWait + " when there is no work left."
-	promptWithTasks = prompt + " You may call " + centerprotocol.ToolRunRegisteredTask + " with executor_id and task (registry name only)."
-	continuePrompt  = "Continue processing the inbox and tool results. Call " + centerprotocol.ToolWait + " when idle."
+	prompt             = "Process available messages and events. Call " + centerprotocol.ToolWait + " when there is no work left."
+	promptWithTasks    = prompt + " You may call " + centerprotocol.ToolRunRegisteredTask + " with executor_id and task (registry name only)."
+	continuePrompt     = "Continue processing the inbox and tool results. Call " + centerprotocol.ToolWait + " when idle."
+	conversationPrompt = `
+Use ` + centerprotocol.ToolSendTo + ` with id="user" for every message the user should see. Ordinary assistant text stays in model history. Use the user's language.
+
+- For a request you can answer from the available context, send the answer directly before calling ` + centerprotocol.ToolWait + `.
+- For a new user request that needs investigation, work tools, changes, or a noticeable wait, first send a brief message with your understanding of the goal, your approach, and the expected deliverable or verification. Make that send the first tool call, by itself, and check that it succeeded before starting work. If an answer from the user is essential, send the specific question before waiting.
+- Treat tool results, background receipts and job events as continuations of the same user request. Send progress when a finding changes the plan, you encounter a blocker, or the user would otherwise wait without knowing what is pending. Answer status questions with the current state of the work. Peer-only messages and routine events can be handled silently.
+- When the user's request is complete, partially complete, blocked, or has an uncertain outcome, send a user-visible closeout before waiting. Start with the actual answer or result. Include what you did and verified, any requested work still open, and the next step when there is one. Keep simple answers short. A completed tool or job is only one step in the user's request.
+- Before your first ` + centerprotocol.ToolWait + ` on pending work, send a status update once the work is underway. Confirm what has happened, such as a job being queued, and name the event you are waiting for. Send this update even if the opening message mentioned the planned wait. When the result arrives, resume the original request and send the outcome without requiring another user message. Update the user if later evidence changes the reported outcome.
+`
+	conversationContinuePrompt = "Continue the current user request across inbox events and tool results. Before calling " + centerprotocol.ToolWait +
+		", publish the answer, closeout, or the reason you are waiting when the user still needs an update."
 	maxProviderBody = 1 << 20
 	// A decoded script byte can occupy six bytes as an escaped JSON argument.
 	maxShellArguments = 6*centerprotocol.MaxShellBytes + 12*centerprotocol.MaxExecIntentChars + 1024
@@ -93,7 +104,7 @@ func directModel(c Config) (engine.Model, engine.UpdateContext, func(), error) {
 		"required":             []string{"executor_id", "task"},
 		"additionalProperties": false,
 	}
-	instructions := prompt
+	instructions, continuation := prompt, continuePrompt
 	chatTools := []chatcompletions.Tool{{Name: centerprotocol.ToolWait, Description: "Yield execution until new input arrives.", Parameters: waitSchema}}
 	respTools := []openairesponses.Tool{{Name: centerprotocol.ToolWait, Description: "Yield execution until new input arrives.", Parameters: waitSchema}}
 	if c.Jobs != nil {
@@ -106,7 +117,8 @@ func directModel(c Config) (engine.Model, engine.UpdateContext, func(), error) {
 		})
 	}
 	if c.ToolHTTP != nil {
-		instructions += " Use " + centerprotocol.ToolSendTo + " to publish user-visible messages (id=user) or to message a peer Agent. You can send zero or more messages for any input."
+		instructions += "\n" + conversationPrompt
+		continuation = conversationContinuePrompt
 		if c.Jobs != nil {
 			instructions += " Reuse an executor_id already known to support the operation in this workspace. Reuse the executor_id associated with a job when reading or cancelling it." +
 				" Call " + centerprotocol.ToolListExecutors + " only if you lack a suitable executor_id, need to select a different Executor, or a tool reports that the selected Executor is unavailable or unauthorized." +
@@ -125,11 +137,11 @@ func directModel(c Config) (engine.Model, engine.UpdateContext, func(), error) {
 	var update engine.UpdateContext
 	if c.Provider == "chat" {
 		svc := openai.NewChatCompletionService(opts...)
-		model, err = chatcompletions.New(&svc, chatcompletions.Options{Model: c.Model, Instructions: instructions, ContinuationInstruction: continuePrompt, WaitToolName: centerprotocol.ToolWait, Tools: chatTools})
+		model, err = chatcompletions.New(&svc, chatcompletions.Options{Model: c.Model, Instructions: instructions, ContinuationInstruction: continuation, WaitToolName: centerprotocol.ToolWait, Tools: chatTools})
 	} else {
 		svc := responses.NewResponseService(opts...)
 		effort := responses.ReasoningEffort(c.ReasoningEffort)
-		model, err = openairesponses.New(&svc, openairesponses.Options{Model: c.Model, ReasoningEffort: effort, Instructions: instructions, ContinuationInstruction: continuePrompt, WaitToolName: centerprotocol.ToolWait, Tools: respTools})
+		model, err = openairesponses.New(&svc, openairesponses.Options{Model: c.Model, ReasoningEffort: effort, Instructions: instructions, ContinuationInstruction: continuation, WaitToolName: centerprotocol.ToolWait, Tools: respTools})
 		if c.AutoCompactLimit > 0 {
 			update = autoCompact(c, &svc)
 		}

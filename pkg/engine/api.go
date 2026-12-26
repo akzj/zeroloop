@@ -111,4 +111,7 @@ type Options struct {
 	// OnStateChange receives live transitions in order for each Agent.
 	// Implementations must be nonblocking and may drop observations.
 	OnStateChange func(protocol.AgentStateChange)
+	// ReportRunFailure delivers a persisted notice identified within the Agent.
+	// An error retries the same notice. Receivers must deduplicate by ID.
+	ReportRunFailure func(context.Context, AgentRef, string) error
 }

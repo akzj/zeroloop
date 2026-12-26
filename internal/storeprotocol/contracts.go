@@ -25,6 +25,7 @@ type (
 const (
 	ChatUser      = centerprotocol.ChatUser
 	ChatAssistant = centerprotocol.ChatAssistant
+	ChatSystem    = centerprotocol.ChatSystem
 	Pending       = centerprotocol.Pending
 	Claimed       = centerprotocol.Claimed
 	Accepted      = centerprotocol.Accepted

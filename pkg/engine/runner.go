@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"strconv"
@@ -105,11 +106,17 @@ func (e *engine) claim(ref AgentRef, a *agent) (context.Context, bool) {
 		return nil, false
 	}
 	cp := record.Checkpoint
-	if cp.State == Stopped || cp.Failure != "" {
-		return nil, true
-	}
 	if time.Now().Before(cp.RetryAfter) {
 		return nil, false
+	}
+	if cp.FailureNoticeID != "" {
+		a.mu.Unlock()
+		recheck := e.deliverFailureNotice(ref, a, cp.FailureNoticeID)
+		a.mu.Lock()
+		return nil, recheck
+	}
+	if cp.State == Stopped || cp.Failure != "" {
+		return nil, true
 	}
 	if cp.State != Running {
 		pending, err := e.options.Store.PendingCount(e.ctx, ref, cp.ConsumedThrough)
@@ -474,6 +481,10 @@ func (e *engine) failLocked(ref AgentRef, a *agent, failure error) bool {
 	// explicit Stop. Only Stop() parks an agent in stopped.
 	next := record.Checkpoint
 	next.State, next.ResumeRequested, next.Failure = Waiting, false, message
+	if e.options.ReportRunFailure != nil {
+		next.FailureNoticeID = rand.Text()
+		next.RetryAfter = time.Time{}
+	}
 	if _, err := e.options.Store.Commit(e.ctx, ref, record.Revision, next, nil); err != nil {
 		a.failure = message
 		return false
@@ -481,4 +492,29 @@ func (e *engine) failLocked(ref AgentRef, a *agent, failure error) bool {
 	a.failure = ""
 	e.reportState(ref, protocol.AgentWaiting)
 	return true
+}
+
+func (e *engine) deliverFailureNotice(ref AgentRef, a *agent, id string) bool {
+	var err error
+	if report := e.options.ReportRunFailure; report != nil {
+		err = report(e.ctx, ref, id)
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	current, loadErr := e.options.Store.Load(e.ctx, ref)
+	if loadErr != nil {
+		return false
+	}
+	next := current.Checkpoint
+	if next.FailureNoticeID != id {
+		return true
+	}
+	if err != nil {
+		next.RetryAfter = time.Now().UTC().Add(time.Second)
+	} else {
+		next.FailureNoticeID = ""
+		next.RetryAfter = time.Time{}
+	}
+	_, commitErr := e.options.Store.Commit(e.ctx, ref, current.Revision, next, nil)
+	return err == nil && commitErr == nil
 }

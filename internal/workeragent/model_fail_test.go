@@ -1,6 +1,7 @@
 package workeragent
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -15,6 +16,8 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
+	"github.com/akzj/zeroloop/pkg/engine"
 )
 
 func TestSessionFailsClosedOnBadModel(t *testing.T) {
@@ -151,5 +154,98 @@ func TestWaitWithoutTextParksAndNextEventRestarts(t *testing.T) {
 	text, err = sess.testMessage(ctx, "ws", "agent", "next-event", centerpolicy.Subject{})
 	if err != nil || text != "你好" || calls.Load() != 2 {
 		t.Fatalf("reply=%q err=%v calls=%d", text, err, calls.Load())
+	}
+}
+
+func TestRunFailureNoticeSurvivesWorkerRestart(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	reports := make(chan centerprotocol.AgentRunFailure, 4)
+	var requests atomic.Int32
+	var available atomic.Bool
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/responses":
+			requests.Add(1)
+			http.Error(w, "private upstream detail", http.StatusBadGateway)
+		case "/v1/agent-failure":
+			var report centerprotocol.AgentRunFailure
+			decoder := json.NewDecoder(r.Body)
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&report); err != nil || report.NoticeID == "" {
+				t.Errorf("invalid failure notice: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if available.Load() {
+				w.WriteHeader(http.StatusNoContent)
+			} else {
+				w.WriteHeader(http.StatusServiceUnavailable)
+			}
+			reports <- report
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{
+		Provider: "responses", BaseURL: server.URL + "/v1", Model: "fixture", CAFile: ca,
+		Timeout: time.Second, StateDir: t.TempDir(), ToolHTTP: server.Client(), ToolBaseURL: server.URL,
+	}
+	first, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { first.Close(t.Context()) })
+	if _, err := first.testMessage(ctx, "ws", "agent", "hello", centerpolicy.Subject{}); err == nil {
+		t.Fatal("expected model request to fail")
+	}
+	receive := func() centerprotocol.AgentRunFailure {
+		t.Helper()
+		select {
+		case report := <-reports:
+			return report
+		case <-ctx.Done():
+			t.Fatal("no failure notice")
+			return centerprotocol.AgentRunFailure{}
+		}
+	}
+	before := receive()
+	if err := first.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	available.Store(true)
+	second, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close(t.Context())
+	if after := receive(); after != before || after.WorkspaceID != "ws" || after.AgentID != "agent" {
+		t.Fatalf("failure notice changed after restart: %+v, want %+v", after, before)
+	}
+	ref := engine.AgentRef{WorkspaceID: "ws", AgentID: "agent"}
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		record, err := second.st.Load(ctx, ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if record.Checkpoint.FailureNoticeID == "" {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("failure notice was not acknowledged")
+		case <-tick.C:
+		}
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("notice delivery retried model inference: %d calls", got)
 	}
 }

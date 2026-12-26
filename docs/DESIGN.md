@@ -41,7 +41,7 @@ flowchart TD
 | `pkg/engine/history/` | 定义稳定的历史序号和独立的范围读取接口。 |
 | `pkg/engine/modelcontext/` | 定义模型接口和固定到已提交历史尾部的只读视图。适配器按需读取，不依赖存储实现。 |
 | `internal/workeragent/jsonstore/` | Worker 的本地持久化适配器。每个 Agent 独立保存 checkpoint、邮箱和历史。就绪目录只索引有工作或需要恢复的 Agent。 |
-| `internal/workeragent/compact/` | Worker 调用模型生成 `blocks_to_remove` 和可选工作记忆，校验后更新模型的历史视图。 |
+| `internal/workeragent/compact/` | Worker 通过两阶段 IGC 交接意图，再选出 `blocks_to_remove` 和可选工作记忆，校验后更新模型的历史视图。 |
 | 模型适配器 | 将通用消息和控制信号映射到模型协议。模型选择、会话续接、prompt、工具 schema 和流式响应都在此层。 |
 | 消息处理器 | 把面向用户的输出和工具请求交给宿主。工具的返回通过独立的邮箱事件到达。 |
 
@@ -166,7 +166,7 @@ dispatcher 不执行模型调用或工具交付，也不分配固定的 worker �
 
 Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、历史尾序号、已消费的邮箱序号、最近一次成功响应所处理的历史尾序号（`LastModelInputThrough`）、**模型面向的 active context**（`ContextSummary` 和 `ContextRemoved`）、模型适配器续接状态、最近一次模型请求/响应调试快照（`last_exchange`）、工具调用与结果的关联索引，以及已经提交但尚未确认的交付。会话历史独立按序追加，历史序号从 1 开始，不等于邮箱序号；完整 transcript 可仍由宿主侧存储保留，引擎正确性依赖 checkpoint + active context，而不是“永远完整的历史文件”。AgentRecord 返回 checkpoint 和当前版本。Commit 比较期望版本，版本相符时，原子地追加新历史、更新 checkpoint、清理已消费的邮箱项并递增版本。交付 ID 基于稳定的历史序号。邮箱追加独立分配序号，不推进 checkpoint 版本。Resume 把状态提交为 `waiting` 并记录恢复请求，新运行取得执行权时提交 `running` 并清除恢复请求。即使进程在两次提交之间退出，空邮箱的显式 Resume 也能恢复。`last_exchange` 在每次模型调用后覆盖写入（请求失败时仍尽量保留已发出的请求体），仅供调试，不参与恢复。
 
-宿主可通过 `ApplyActiveContext` 在 agent 空闲（`waiting`、无未确认交付）时写入工作记忆并追加要从模型视图移出的历史序号，也可通过可选的 `Options.UpdateContext` 在模型调用边界更新。在执行回调时不持有 agent 锁；提交时校验 checkpoint 版本和运行状态，再清空 `ModelState`，让适配器用更新后的历史重新构建请求。触发策略由宿主决定。Worker 到达用量阈值后，调用模型生成 `blocks_to_remove` 和可选的 `summary`。Worker 先从邮箱读取并固定本次输入，再在正常推理前压缩。尚未被成功响应处理的用户消息、其他 Agent 消息、外部事件和工具结果标为 `new_input`。工具结果与对应调用受同样保护，未返回结果的调用标为 `pending_tool_call`。提示词提供保护标记，提交时再次校验。压缩期间到达的事件进入下一批。Agent 执行 `wait` 后若邮箱为空，直接进入等待。
+宿主可通过 `ApplyActiveContext` 在 agent 空闲（`waiting`、无未确认交付）时写入工作记忆并追加要从模型视图移出的历史序号，也可通过可选的 `Options.UpdateContext` 在模型调用边界更新。在执行回调时不持有 agent 锁；提交时校验 checkpoint 版本和运行状态，再清空 `ModelState`，让适配器用更新后的历史重新构建请求。触发策略由宿主决定。Responses Worker 到达用量阈值或收到手动请求时执行两阶段 IGC。第一阶段只读回放工作 Agent 的当前上下文（含新输入），只生成 `intent`，不执行工具、不提交模型轮次、不推进已处理输入游标。第二阶段基于意图、旧工作记忆和带保护标记的历史块独立生成非连续的 `blocks_to_remove` 和可选的 `summary`。任一阶段失败均不应用变更；没有可移除块则跳过两阶段。Worker 先从邮箱读取并固定本次输入，再在正常推理前压缩。尚未被成功响应处理的用户消息、其他 Agent 消息、外部事件和工具结果标为 `new_input`。工具结果与对应调用受同样保护，未返回结果的调用标为 `pending_tool_call`。提示词提供保护标记，提交时再次校验。压缩期间到达的事件进入下一批。Agent 执行 `wait` 后若邮箱为空，直接进入等待。
 
 - **邮箱追加** 由 Mailbox 原子分配序号。读取不移除事件。Checkpoint 提交时把会话消息和新消费位置一起保存，只有这次提交成功，已消费的事件才可从待处理队列清理。提交期间到达的新消息继续保留。
 - **模型调用前** 提交本次请求将使用的完整逻辑输入。存储失败时不请求模型，已经收到的事件还可从邮箱或最后提交的 checkpoint 取回。

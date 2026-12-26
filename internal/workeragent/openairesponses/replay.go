@@ -11,10 +11,22 @@ import (
 	"github.com/openai/openai-go/v4/responses"
 )
 
+// IntentInput forks the active conversation without scheduling a normal turn,
+// advancing the continuation or replacing the agent's reasoning state.
+func (m *Model) IntentInput(ctx context.Context, in modelcontext.Input) (responses.ResponseInputParam, error) {
+	var state continuation
+	if len(in.ModelState) != 0 {
+		if err := json.Unmarshal(in.ModelState, &state); err != nil {
+			return nil, err
+		}
+	}
+	return m.replay(ctx, in.History, state.Reasoning, in.ContextSummary, "")
+}
+
 // replay rebuilds locally retained conversation items and encrypted reasoning.
 // Emit a receipt for an async call if the next recorded item isn't its result.
 // The eventual result is then represented by an event, not a second tool output.
-func (m *Model) replay(ctx context.Context, hist modelcontext.History, reasoning []reasoningChunk, summary string) (responses.ResponseInputParam, error) {
+func (m *Model) replay(ctx context.Context, hist modelcontext.History, reasoning []reasoningChunk, summary, resume string) (responses.ResponseInputParam, error) {
 	entries, err := hist.ReadAfter(ctx, 0)
 	if err != nil {
 		return nil, err
@@ -95,8 +107,8 @@ func (m *Model) replay(ctx context.Context, hist modelcontext.History, reasoning
 	}
 	hadWait := state.WaitCallID != ""
 	ackWait()
-	if len(entries) == 0 || (latestOutput && !hadWait && entries[len(entries)-1].Kind == protocol.AssistantMessage) {
-		items = append(items, responses.ResponseInputItemParamOfMessage(m.options.ContinuationInstruction, responses.EasyInputMessageRoleDeveloper))
+	if resume != "" && (len(entries) == 0 || (latestOutput && !hadWait && entries[len(entries)-1].Kind == protocol.AssistantMessage)) {
+		items = append(items, responses.ResponseInputItemParamOfMessage(resume, responses.EasyInputMessageRoleDeveloper))
 	}
 	return items, nil
 }

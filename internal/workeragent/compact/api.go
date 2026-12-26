@@ -13,6 +13,8 @@ type Completer interface {
 }
 
 type Input struct {
+	// RequestIntent replays the working agent without committing a model turn.
+	RequestIntent         func(ctx context.Context, instruction string, maxTokens int) (string, error)
 	PreviousSummary       string
 	LastModelInputThrough history.Seq
 	Entries               []history.Entry

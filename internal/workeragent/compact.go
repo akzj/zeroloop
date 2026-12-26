@@ -16,7 +16,7 @@ import (
 	"github.com/openai/openai-go/v4/responses"
 )
 
-func autoCompact(cfg Config, client openairesponses.Client) engine.UpdateContext {
+func autoCompact(cfg Config, client openairesponses.Client, agent *openairesponses.Model) engine.UpdateContext {
 	completer := responsesCompleter{client: client, model: cfg.Model, effort: responses.ReasoningEffort(cfg.ReasoningEffort)}
 	return func(ctx context.Context, in engine.ModelInput, usage *modelcontext.Usage, apply func(string, []history.Seq) error) {
 		if !in.ManualCompact && (cfg.AutoCompactLimit <= 0 || usage.TotalTokens < cfg.AutoCompactLimit) {
@@ -40,6 +40,15 @@ func autoCompact(cfg Config, client openairesponses.Client) engine.UpdateContext
 		}
 		engine.SetCompacting(ctx, true)
 		result, err := compact.Compact(ctx, compact.Input{
+			RequestIntent: func(ctx context.Context, instruction string, limit int) (string, error) {
+				fork := in
+				fork.History = imageHistory{in.History, cfg.Images, in.Agent, in.LastModelInputThrough}
+				items, err := agent.IntentInput(ctx, fork)
+				if err != nil {
+					return "", err
+				}
+				return completer.complete(ctx, instruction, responses.ResponseNewParamsInputUnion{OfInputItemList: items}, limit)
+			},
 			PreviousSummary: in.ContextSummary, LastModelInputThrough: in.LastModelInputThrough,
 			Entries: entries, Completer: completer, TotalTokens: usage.TotalTokens,
 		})
@@ -66,9 +75,13 @@ type responsesCompleter struct {
 }
 
 func (c responsesCompleter) Complete(ctx context.Context, system, user string, maxTokens int) (string, error) {
+	return c.complete(ctx, system, responses.ResponseNewParamsInputUnion{OfString: openai.String(user)}, maxTokens)
+}
+
+func (c responsesCompleter) complete(ctx context.Context, system string, input responses.ResponseNewParamsInputUnion, maxTokens int) (string, error) {
 	r, err := c.client.New(ctx, responses.ResponseNewParams{
 		Model: c.model, Instructions: openai.String(system),
-		Input:           responses.ResponseNewParamsInputUnion{OfString: openai.String(user)},
+		Input:           input,
 		MaxOutputTokens: openai.Int(int64(maxTokens)),
 		Reasoning:       responses.ReasoningParam{Effort: c.effort},
 		Store:           openai.Bool(false),

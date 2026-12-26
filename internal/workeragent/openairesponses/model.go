@@ -107,7 +107,7 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 		}
 		items, err = m.inputs(messages, &state)
 	} else {
-		items, err = m.replay(ctx, input.History, state.Reasoning, input.ContextSummary)
+		items, err = m.replay(ctx, input.History, state.Reasoning, input.ContextSummary, m.options.ContinuationInstruction)
 	}
 	if err != nil {
 		return modelcontext.Output{}, err

@@ -20,6 +20,8 @@ func (f completer) Complete(_ context.Context, _, user string, _ int) (string, e
 	return f(user)
 }
 
+func intent(context.Context, string, int) (string, error) { return `{"intent":"retain middle"}`, nil }
+
 func selectedEntries() []history.Entry {
 	entries := []history.Entry{
 		{Seq: 1, Message: protocol.Message{Kind: protocol.UserMessage, Payload: mustJSON("current goal")}},
@@ -44,11 +46,11 @@ func selectedEntries() []history.Entry {
 
 func TestCompactRemovesOnlySelectedBlocks(t *testing.T) {
 	calls := 0
-	result, err := compact.Compact(t.Context(), compact.Input{
+	result, err := compact.Compact(t.Context(), compact.Input{RequestIntent: intent,
 		PreviousSummary: "retained memory", Entries: selectedEntries(), TotalTokens: 244_800, LastModelInputThrough: 20,
 		Completer: completer(func(user string) (string, error) {
 			calls++
-			if !strings.Contains(user, `"total_tokens":244800`) || !strings.Contains(user, "retained memory") || !strings.Contains(user, "obsolete result") {
+			if !strings.Contains(user, `"intent":"retain middle"`) || !strings.Contains(user, `"total_tokens":244800`) || !strings.Contains(user, "retained memory") || !strings.Contains(user, "obsolete result") {
 				t.Fatal("missing planning inputs")
 			}
 			var prompt struct {
@@ -83,7 +85,7 @@ func TestCompactRemovesOnlySelectedBlocks(t *testing.T) {
 func TestCompactionRejectsInvalidPlans(t *testing.T) {
 	for _, ids := range []string{`null`, `["22"]`, `["4"]`, `["5"]`, `["7"]`, `["23"]`, `["2","2"]`, `["99"]`} {
 		t.Run(ids, func(t *testing.T) {
-			result, err := compact.Compact(t.Context(), compact.Input{
+			result, err := compact.Compact(t.Context(), compact.Input{RequestIntent: intent,
 				Entries: selectedEntries(), LastModelInputThrough: 20,
 				Completer: completer(func(string) (string, error) {
 					return `{"blocks_to_remove":` + ids + `,"summary":"should not be written"}`, nil
@@ -97,7 +99,7 @@ func TestCompactionRejectsInvalidPlans(t *testing.T) {
 }
 
 func TestCompactionSkipsProtectedHistory(t *testing.T) {
-	_, err := compact.Compact(t.Context(), compact.Input{
+	_, err := compact.Compact(t.Context(), compact.Input{RequestIntent: intent,
 		Entries: selectedEntries()[21:],
 		Completer: completer(func(string) (string, error) {
 			t.Fatal("asked model to remove from a fully protected history")
@@ -105,6 +107,42 @@ func TestCompactionSkipsProtectedHistory(t *testing.T) {
 		}),
 	})
 	if !errors.Is(err, compact.ErrNothingToCompact) {
+		t.Fatal(err)
+	}
+}
+
+func TestIntentRequiredBeforeSelection(t *testing.T) {
+	for _, raw := range []string{"", `{"intent":" "}`, `{"blocks_to_remove":["1"]}`, `{"intent":"go","keep_from":"1"}`, `{"intent":"ok"} {}`} {
+		result, err := compact.Compact(t.Context(), compact.Input{
+			Entries: selectedEntries(), LastModelInputThrough: 20,
+			RequestIntent: func(context.Context, string, int) (string, error) { return raw, nil },
+			Completer:     completer(func(string) (string, error) { t.Fatal("selection after invalid handoff"); return "", nil }),
+		})
+		if !errors.Is(err, compact.ErrIncomplete) || len(result.Remove) != 0 || result.Summary != "" {
+			t.Fatalf("%q: %+v %v", raw, result, err)
+		}
+	}
+}
+
+func TestIntentErrorStopsCompaction(t *testing.T) {
+	_, err := compact.Compact(t.Context(), compact.Input{
+		Entries: selectedEntries(), LastModelInputThrough: 20,
+		RequestIntent: func(context.Context, string, int) (string, error) { return "", context.DeadlineExceeded },
+		Completer:     completer(func(string) (string, error) { t.Fatal("unexpected selection"); return "", nil }),
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+}
+
+func TestNewResultProtectsEntireMultiResultBlock(t *testing.T) {
+	entries := selectedEntries()
+	entries = append(entries, history.Entry{Seq: 24, Message: protocol.Message{Kind: protocol.ToolResult, CallID: "done", Payload: mustJSON("new result")}})
+	_, err := compact.Compact(t.Context(), compact.Input{
+		Entries: entries, LastModelInputThrough: 20, RequestIntent: intent,
+		Completer: completer(func(string) (string, error) { return `{"blocks_to_remove":["2"]}`, nil }),
+	})
+	if !errors.Is(err, compact.ErrIncomplete) {
 		t.Fatal(err)
 	}
 }

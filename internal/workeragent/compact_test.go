@@ -51,8 +51,15 @@ func testCompact(t *testing.T, manual bool) {
 		case 6:
 			tokens = 10
 		case 7:
+			input := string(body.Input)
+			if !strings.HasPrefix(input, "[") || !strings.Contains(input, "old-one") || !strings.Contains(input, "recent-six") || strings.Contains(input, "next-turn") == manual {
+				t.Error("intent must replay the original active conversation including any new input")
+			}
+			text = `{"intent":"preserve middle"}`
+		case 8:
 			var input string
 			var prompt struct {
+				Intent string
 				Blocks []struct {
 					Content   string
 					Protected bool
@@ -61,6 +68,9 @@ func testCompact(t *testing.T, manual bool) {
 			}
 			if json.Unmarshal(body.Input, &input) != nil || json.Unmarshal([]byte(input), &prompt) != nil {
 				t.Error("invalid compaction prompt")
+			}
+			if prompt.Intent != "preserve middle" {
+				t.Error("missing agent intent")
 			}
 			found := false
 			for _, block := range prompt.Blocks {
@@ -75,7 +85,7 @@ func testCompact(t *testing.T, manual bool) {
 				t.Error("next-turn was not marked as protected new input")
 			}
 			text = `{"blocks_to_remove":["1","7"],"summary":"saved memory"}`
-		case 8:
+		case 9:
 			input := string(body.Input)
 			if !strings.Contains(input, "saved memory") || !strings.Contains(input, "recent-six") ||
 				!strings.Contains(input, "next-turn") || !strings.Contains(input, "keep-middle") || strings.Contains(input, "old-one") || strings.Contains(input, "old-three") {
@@ -83,7 +93,7 @@ func testCompact(t *testing.T, manual bool) {
 			}
 		}
 		output := fmt.Sprintf(`{"type":"message","content":[{"type":"output_text","text":%q}]}`, text)
-		if n != 7 {
+		if n != 7 && n != 8 {
 			if len(body.Tools) != 1 || !body.Tools[0].Strict || string(body.Tools[0].Parameters.Required) != "[]" {
 				t.Error("strict wait tool must declare an empty required list")
 			}
@@ -132,7 +142,7 @@ func testCompact(t *testing.T, manual bool) {
 			case <-time.After(5 * time.Second):
 				t.Fatal("missing manual result")
 			}
-			if got := requests.Load(); got != 7 {
+			if got := requests.Load(); got != 8 {
 				t.Fatalf("requests after manual compact: %d", got)
 			}
 		}
@@ -140,7 +150,7 @@ func testCompact(t *testing.T, manual bool) {
 			t.Fatalf("%s: reply=%q err=%v", text, reply, err)
 		}
 	}
-	if got := requests.Load(); got != 8 {
-		t.Fatalf("got %d Responses calls, want 7 turns and one compaction call", got)
+	if got := requests.Load(); got != 9 {
+		t.Fatalf("got %d Responses calls, want 7 turns and two IGC calls", got)
 	}
 }

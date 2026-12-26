@@ -145,8 +145,10 @@ func directModel(c Config) (engine.Model, engine.UpdateContext, func(), error) {
 	} else {
 		svc := responses.NewResponseService(opts...)
 		effort := responses.ReasoningEffort(c.ReasoningEffort)
-		model, err = openairesponses.New(&svc, openairesponses.Options{Model: c.Model, ReasoningEffort: effort, Instructions: instructions, ContinuationInstruction: continuation, WaitToolName: centerprotocol.ToolWait, Tools: respTools})
-		update = autoCompact(c, &svc)
+		var agent *openairesponses.Model
+		agent, err = openairesponses.New(&svc, openairesponses.Options{Model: c.Model, ReasoningEffort: effort, Instructions: instructions, ContinuationInstruction: continuation, WaitToolName: centerprotocol.ToolWait, Tools: respTools})
+		model = agent
+		update = autoCompact(c, &svc, agent)
 	}
 	if err != nil {
 		client.CloseIdleConnections()

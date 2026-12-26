@@ -13,6 +13,7 @@ import (
 )
 
 const maxOutputTokens = 12000
+const maxIntentTokens = 2048
 
 func Compact(ctx context.Context, in Input) (Result, error) {
 	if in.Completer == nil {
@@ -28,7 +29,12 @@ func Compact(ctx context.Context, in Input) (Result, error) {
 	promptBlocks := make([]candidate, 0, len(blocks))
 	removable := make(map[string][]history.Seq)
 	for _, block := range blocks {
-		reason := protection[block.Entries[0]]
+		var reason modelcontext.ProtectionReason
+		for _, seq := range block.Entries {
+			if reason = protection[seq]; reason != "" {
+				break
+			}
+		}
 		promptBlocks = append(promptBlocks, candidate{block.Block, reason != "", reason})
 		if reason == "" {
 			removable[block.Block.ID] = block.Entries
@@ -38,11 +44,25 @@ func Compact(ctx context.Context, in Input) (Result, error) {
 		return Result{}, ErrNothingToCompact
 	}
 
+	if in.RequestIntent == nil {
+		return Result{}, fmt.Errorf("intent phase: %w", ErrMissingCompleter)
+	}
+	rawIntent, err := in.RequestIntent(ctx, strings.TrimSpace(intentPrompt), maxIntentTokens)
+	if err != nil {
+		return Result{}, fmt.Errorf("intent phase: %w", err)
+	}
+	var handoff struct {
+		Intent string `json:"intent"`
+	}
+	if !decodeObject(rawIntent, &handoff) || strings.TrimSpace(handoff.Intent) == "" {
+		return Result{}, fmt.Errorf("intent phase: %w", ErrIncomplete)
+	}
 	payload, err := json.Marshal(struct {
+		Intent          string      `json:"intent"`
 		PreviousSummary string      `json:"previous_summary"`
 		TotalTokens     int64       `json:"total_tokens"`
 		Blocks          []candidate `json:"blocks"`
-	}{in.PreviousSummary, in.TotalTokens, promptBlocks})
+	}{strings.TrimSpace(handoff.Intent), in.PreviousSummary, in.TotalTokens, promptBlocks})
 	if err != nil {
 		return Result{}, err
 	}
@@ -79,7 +99,7 @@ type plan struct {
 	Summary        string   `json:"summary"`
 }
 
-func parsePlan(raw string) (plan, error) {
+func decodeObject(raw string, dst any) bool {
 	raw = strings.TrimSpace(raw)
 	if first, rest, ok := strings.Cut(raw, "\n"); ok &&
 		(strings.TrimSpace(first) == "```json" || strings.TrimSpace(first) == "```") && strings.HasSuffix(rest, "\n```") {
@@ -87,8 +107,12 @@ func parsePlan(raw string) (plan, error) {
 	}
 	decoder := json.NewDecoder(strings.NewReader(raw))
 	decoder.DisallowUnknownFields()
+	return decoder.Decode(dst) == nil && decoder.Decode(new(any)) == io.EOF
+}
+
+func parsePlan(raw string) (plan, error) {
 	var result plan
-	if decoder.Decode(&result) != nil || decoder.Decode(new(any)) != io.EOF || result.BlocksToRemove == nil {
+	if !decodeObject(raw, &result) || result.BlocksToRemove == nil {
 		return plan{}, fmt.Errorf("%w: expected a JSON object with a blocks_to_remove array", ErrIncomplete)
 	}
 	return result, nil

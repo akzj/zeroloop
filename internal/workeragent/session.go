@@ -58,7 +58,7 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 	if c.ToolHTTP != nil {
 		handler.control = &toolClient{http: c.ToolHTTP, base: strings.TrimRight(c.ToolBaseURL, "/")}
 	}
-	var reportFailure func(context.Context, engine.AgentRef, string) error
+	var reportFailure func(context.Context, engine.AgentRef, string, string) error
 	if handler.control != nil {
 		reportFailure = handler.control.reportRunFailure
 	}

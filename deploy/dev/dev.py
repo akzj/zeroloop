@@ -124,6 +124,8 @@ class Stack:
         # Keep only the fields consumed by Worker, even when reading a full Codex config.
         fields = ("model", "model_reasoning_effort", "model_context_window", "model_auto_compact_token_limit")
         lines = [f"{name} = {json.dumps(model[name])}" for name in fields if name in model]
+        if "model_context_window" not in model and "model_auto_compact_token_limit" not in model:
+            lines.append("model_auto_compact_token_limit = 200000")
         lines += ['model_provider = "dev"', "", "[model_providers.dev]"]
         lines += [f"{name} = {json.dumps(provider[name])}" for name in ("base_url", "wire_api", "env_key") if name in provider]
         write(self.config / "model.toml", "\n".join(lines) + "\n")

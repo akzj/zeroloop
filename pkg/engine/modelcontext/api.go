@@ -53,6 +53,8 @@ func (s snapshot) ReadAfter(ctx context.Context, after history.Seq) ([]history.E
 }
 
 type Input struct {
+	// Turn is the one-based inference number in this activation, for diagnostics only.
+	Turn       uint64
 	Agent      protocol.AgentRef
 	History    History
 	ModelState json.RawMessage

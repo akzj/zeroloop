@@ -64,10 +64,11 @@ func (e toolHTTPError) Error() string {
 	return fmt.Sprintf("Center tool request returned HTTP %d", int(e))
 }
 
-func (c *toolClient) reportRunFailure(ctx context.Context, ref engine.AgentRef, id string) error {
+func (c *toolClient) reportRunFailure(ctx context.Context, ref engine.AgentRef, id, code string) error {
+	slog.Warn("agent.failure_notice", "workspace_id", ref.WorkspaceID, "agent_id", ref.AgentID, "notice_id", id, "code", code)
 	report := centerprotocol.AgentRunFailure{
 		ChatRef:  centerprotocol.ChatRef{WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID)},
-		NoticeID: id,
+		NoticeID: id, Code: code,
 	}
 	body, err := json.Marshal(report)
 	if err != nil {
@@ -131,11 +132,24 @@ func (t taskTools) handleTool(ctx context.Context, ref engine.AgentRef, delivery
 	t.recordToolCall(ctx, ref, delivery.SourceEventID, call)
 	start := time.Now()
 	value, err := t.runTool(ctx, ref, delivery)
-	slog.Info("tool.executed", "workspace_id", ref.WorkspaceID, "agent_id", ref.AgentID, "source_event_id", delivery.SourceEventID, "tool_call_id", call.ID, "job_id", call.JobID, "duration_ms", time.Since(start).Milliseconds(), "success", err == nil)
+	var code toolHTTPError
+	var network net.Error
+	reason := ""
+	if err != nil {
+		switch {
+		case errors.As(err, &code):
+			reason = "http"
+		case errors.Is(err, errToolInput):
+			reason = "invalid_input"
+		case errors.As(err, &network):
+			reason = "network"
+		default:
+			reason = "tool"
+		}
+	}
+	slog.Info("tool.executed", "code", reason, "http_status", int(code), "tool", call.Name, "workspace_id", ref.WorkspaceID, "agent_id", ref.AgentID, "source_event_id", delivery.SourceEventID, "tool_call_id", call.ID, "job_id", call.JobID, "duration_ms", time.Since(start).Milliseconds(), "success", err == nil)
 	call.State = centerprotocol.ToolCompleted
 	if err != nil {
-		var code toolHTTPError
-		var network net.Error
 		effect := delivery.Message.ToolName == centerprotocol.ToolSendTo || delivery.Message.ToolName == centerprotocol.ToolRunRegisteredTask || delivery.Message.ToolName == centerprotocol.ToolExecCommand
 		if effect && (errors.As(err, &network) || (errors.As(err, &code) && code >= 500)) {
 			return engine.ErrRetryDelivery
@@ -151,7 +165,7 @@ func (t taskTools) handleTool(ctx context.Context, ref engine.AgentRef, delivery
 		value = map[string]string{"error": message}
 	}
 	if err := t.result(ctx, ref, delivery, value); err != nil {
-		return err
+		return runFailure{centerprotocol.FailureTool, err}
 	}
 	t.recordToolCall(ctx, ref, delivery.SourceEventID, call)
 	return nil

@@ -112,5 +112,6 @@ type Options struct {
 	OnStateChange func(protocol.AgentStateChange)
 	// ReportRunFailure delivers a persisted notice identified within the Agent.
 	// An error retries the same notice. Receivers must deduplicate by ID.
-	ReportRunFailure func(context.Context, AgentRef, string) error
+	// The last argument is the optional, non-sensitive FailureCode supplied by the host error.
+	ReportRunFailure func(context.Context, AgentRef, string, string) error
 }

@@ -111,7 +111,7 @@ func (e *engine) claim(ref AgentRef, a *agent) (context.Context, bool) {
 	}
 	if cp.FailureNoticeID != "" {
 		a.mu.Unlock()
-		recheck := e.deliverFailureNotice(ref, a, cp.FailureNoticeID)
+		recheck := e.deliverFailureNotice(ref, a, cp.FailureNoticeID, cp.FailureNoticeCode)
 		a.mu.Lock()
 		return nil, recheck
 	}
@@ -149,7 +149,7 @@ func (e *engine) deferDelivery(ctx context.Context, ref AgentRef) error {
 }
 
 func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
-	for ctx.Err() == nil {
+	for turn := uint64(1); ctx.Err() == nil; turn++ {
 		if err := e.deliver(ctx, ref, a); err != nil {
 			return fmt.Errorf("deliver output: %w", err)
 		}
@@ -164,6 +164,7 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		input.Turn = turn
 		output, err := e.options.Model.Generate(ctx, input)
 		if traceErr := e.recordExchange(ctx, ref, a, output.Exchange); traceErr != nil && err == nil {
 			return fmt.Errorf("record model exchange: %w", traceErr)
@@ -478,6 +479,11 @@ func (e *engine) failLocked(ref AgentRef, a *agent, failure error) bool {
 	next.State, next.ResumeRequested, next.Failure = Waiting, false, message
 	if e.options.ReportRunFailure != nil {
 		next.FailureNoticeID = rand.Text()
+		// New inbox events may clear Failure before the notice is acknowledged.
+		var coded interface{ FailureCode() string }
+		if errors.As(failure, &coded) {
+			next.FailureNoticeCode = coded.FailureCode()
+		}
 		next.RetryAfter = time.Time{}
 	}
 	if _, err := e.options.Store.Commit(e.ctx, ref, record.Revision, next, nil); err != nil {
@@ -489,10 +495,10 @@ func (e *engine) failLocked(ref AgentRef, a *agent, failure error) bool {
 	return true
 }
 
-func (e *engine) deliverFailureNotice(ref AgentRef, a *agent, id string) bool {
+func (e *engine) deliverFailureNotice(ref AgentRef, a *agent, id, code string) bool {
 	var err error
 	if report := e.options.ReportRunFailure; report != nil {
-		err = report(e.ctx, ref, id)
+		err = report(e.ctx, ref, id, code)
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -507,7 +513,7 @@ func (e *engine) deliverFailureNotice(ref AgentRef, a *agent, id string) bool {
 	if err != nil {
 		next.RetryAfter = time.Now().UTC().Add(time.Second)
 	} else {
-		next.FailureNoticeID = ""
+		next.FailureNoticeID, next.FailureNoticeCode = "", ""
 		next.RetryAfter = time.Time{}
 	}
 	_, commitErr := e.options.Store.Commit(e.ctx, ref, current.Revision, next, nil)

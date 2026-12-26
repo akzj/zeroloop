@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"os"
 	"strings"
@@ -18,7 +17,6 @@ import (
 	"github.com/akzj/zeroloop/internal/workeragent/jsonstore"
 	"github.com/akzj/zeroloop/internal/workeragent/openairesponses"
 	"github.com/akzj/zeroloop/pkg/engine"
-	"github.com/akzj/zeroloop/pkg/engine/modelcontext"
 	"github.com/akzj/zeroloop/protocol"
 	"github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/option"
@@ -191,20 +189,13 @@ type guardedModel struct {
 }
 
 func (m *guardedModel) Generate(ctx context.Context, in engine.ModelInput) (engine.ModelOutput, error) {
-	start := time.Now()
 	if in.History != nil {
 		in.History = imageHistory{in.History, m.images, in.Agent, in.LastModelInputThrough}
 	}
-	out, err := m.Model.Generate(ctx, in)
-	attrs := []any{"workspace_id", in.Agent.WorkspaceID, "agent_id", in.Agent.AgentID, "duration_ms", time.Since(start).Milliseconds(), "success", err == nil}
-	if out.Usage != nil {
-		attrs = append(attrs, "input_tokens", out.Usage.InputTokens, "output_tokens", out.Usage.OutputTokens)
-	}
-	slog.Info("model.response", attrs...)
-	if err != nil {
-		return engine.ModelOutput{}, errors.New("model request failed")
-	}
-	out.Exchange = modelcontext.Exchange{}
+	return m.request(ctx, in)
+}
+
+func (m *guardedModel) validate(out engine.ModelOutput) error {
 	ordinaryBytes, shellArgumentBytes := 0, 0
 	for _, msg := range out.Messages {
 		ordinaryBytes += len(msg.ToolName) + len(msg.CallID)
@@ -212,27 +203,27 @@ func (m *guardedModel) Generate(ctx context.Context, in engine.ModelInput) (engi
 		case engine.AssistantMessage:
 		case engine.Wait:
 			if msg.ToolName != centerprotocol.ToolWait || len(msg.Payload) > 32 {
-				return engine.ModelOutput{}, errors.New("model requested an unsupported action")
+				return errors.New("model requested an unsupported action")
 			}
 		case engine.ToolCall:
 			if !m.allowed[msg.ToolName] {
-				return engine.ModelOutput{}, errors.New("model requested an unsupported action")
+				return errors.New("model requested an unsupported action")
 			}
 			if msg.ToolName == centerprotocol.ToolExecCommand {
 				shellArgumentBytes += len(msg.Payload)
 				continue
 			}
 			if len(msg.Payload) > 24<<10 {
-				return engine.ModelOutput{}, errors.New("model tool arguments too large")
+				return errors.New("model tool arguments too large")
 			}
 		default:
-			return engine.ModelOutput{}, errors.New("model requested an unsupported action")
+			return errors.New("model requested an unsupported action")
 		}
 		ordinaryBytes += len(msg.Payload)
 	}
 	// ModelState may contain encrypted reasoning replayed across many turns.
 	if len(out.Messages) > 32 || ordinaryBytes > 32<<10 || shellArgumentBytes > maxShellArguments || len(out.ModelState) > 8<<20 {
-		return engine.ModelOutput{}, errors.New("model turn output too large")
+		return errors.New("model turn output too large")
 	}
-	return out, nil
+	return nil
 }

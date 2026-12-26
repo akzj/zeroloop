@@ -17,6 +17,28 @@ import (
 	"github.com/akzj/zeroloop/protocol"
 )
 
+// Only Center-authored text may appear in a System message.
+func failureMessage(code string) string {
+	switch code {
+	case centerprotocol.FailureModelTimeout:
+		return "The model request timed out. Send a message to resume."
+	case centerprotocol.FailureModelRate:
+		return "The model provider is rate limiting requests. Please try again later."
+	case centerprotocol.FailureModelUnavailable:
+		return "The model service is unavailable. Please try again later."
+	case centerprotocol.FailureModelRejected:
+		return "The model provider rejected the request. Check the model configuration and input."
+	case centerprotocol.FailureModelInput:
+		return "The Agent could not prepare the model input."
+	case centerprotocol.FailureModelOutput:
+		return "The Agent could not use the model response."
+	case centerprotocol.FailureTool:
+		return "The Agent could not record a tool result. Check the task status before repeating it."
+	default:
+		return "The Agent encountered a system error while processing this conversation."
+	}
+}
+
 func receiveAgentFailure(identity *centeridentity.Authenticator, store *storeclient.Client) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -41,7 +63,7 @@ func receiveAgentFailure(identity *centeridentity.Authenticator, store *storecli
 		}
 		_, err = store.AppendMessage(r.Context(), owner, storeprotocol.ChatMessage{
 			ID: "system-" + report.NoticeID, WorkspaceID: report.WorkspaceID, AgentID: report.AgentID,
-			Kind: storeprotocol.ChatSystem, Text: "The Agent encountered a system error while processing this conversation.",
+			Kind: storeprotocol.ChatSystem, Text: failureMessage(report.Code),
 		})
 		if err != nil {
 			writeAgentToolError(w, err)

@@ -154,7 +154,7 @@ func TestWaitWithoutTextParksAndNextEventRestarts(t *testing.T) {
 }
 
 func TestRunFailureNoticeSurvivesWorkerRestart(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 18*time.Second)
 	defer cancel()
 	reports := make(chan centerprotocol.AgentRunFailure, 4)
 	var requests atomic.Int32
@@ -165,6 +165,9 @@ func TestRunFailureNoticeSurvivesWorkerRestart(t *testing.T) {
 			requests.Add(1)
 			http.Error(w, "private upstream detail", http.StatusBadGateway)
 		case "/v1/agent-failure":
+			if got := requests.Load(); got != 6 {
+				t.Errorf("failure notice after %d attempts, want 6", got)
+			}
 			var report centerprotocol.AgentRunFailure
 			decoder := json.NewDecoder(r.Body)
 			decoder.DisallowUnknownFields()
@@ -212,6 +215,9 @@ func TestRunFailureNoticeSurvivesWorkerRestart(t *testing.T) {
 		}
 	}
 	before := receive()
+	if before.Code != centerprotocol.FailureModelUnavailable {
+		t.Fatalf("failure code: %q", before.Code)
+	}
 	if err := first.Close(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +247,7 @@ func TestRunFailureNoticeSurvivesWorkerRestart(t *testing.T) {
 		case <-tick.C:
 		}
 	}
-	if got := requests.Load(); got != 1 {
+	if got := requests.Load(); got != 6 {
 		t.Fatalf("notice delivery retried model inference: %d calls", got)
 	}
 }

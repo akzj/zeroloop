@@ -46,14 +46,15 @@ type ModelExchange struct {
 }
 
 type Checkpoint struct {
-	State           State             `json:"state"`
-	ResumeRequested bool              `json:"resume_requested,omitempty"`
-	Failure         string            `json:"failure,omitempty"`
-	FailureNoticeID string            `json:"failure_notice_id,omitempty"`
-	HistoryThrough  history.Seq       `json:"history_through,omitempty"`
-	ConsumedThrough protocol.EventSeq `json:"consumed_through,omitempty"`
-	SourceEventID   string            `json:"source_event_id,omitempty"`
-	RetryAfter      time.Time         `json:"retry_after,omitzero"`
+	State             State             `json:"state"`
+	ResumeRequested   bool              `json:"resume_requested,omitempty"`
+	Failure           string            `json:"failure,omitempty"`
+	FailureNoticeCode string            `json:"failure_notice_code,omitempty"`
+	FailureNoticeID   string            `json:"failure_notice_id,omitempty"`
+	HistoryThrough    history.Seq       `json:"history_through,omitempty"`
+	ConsumedThrough   protocol.EventSeq `json:"consumed_through,omitempty"`
+	SourceEventID     string            `json:"source_event_id,omitempty"`
+	RetryAfter        time.Time         `json:"retry_after,omitzero"`
 	// LastModelInputThrough advances when a response is accepted, to the
 	// history tail of its request before appending its output.
 	LastModelInputThrough history.Seq `json:"last_model_input_through,omitempty"`

@@ -14,7 +14,18 @@ const (
 	ChatSystem    ChatKind = "system"
 )
 
+const (
+	FailureModelTimeout     = "model_timeout"
+	FailureModelRate        = "model_rate_limit"
+	FailureModelUnavailable = "model_unavailable"
+	FailureModelRejected    = "model_rejected"
+	FailureModelInput       = "model_input"
+	FailureModelOutput      = "model_output"
+	FailureTool             = "tool"
+)
+
 type AgentRunFailure struct {
+	Code string `json:"code,omitempty"`
 	ChatRef
 	NoticeID string `json:"notice_id"`
 }

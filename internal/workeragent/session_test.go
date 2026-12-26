@@ -222,7 +222,7 @@ func (s *Session) testMessage(ctx context.Context, workspace, agent, text string
 	if err := s.Post(ctx, delivery); err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(10 * time.Millisecond)
 	defer ticker.Stop()

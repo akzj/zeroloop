@@ -24,14 +24,17 @@ import (
 	"github.com/akzj/zeroloop/pkg/engine"
 )
 
-func TestConversationInstructionsReachBothProviders(t *testing.T) {
+func TestConversationInstructionsAndLongRunsReachBothProviders(t *testing.T) {
+	// A single activation must continue past both former limits (4 and 12)
+	// until the model explicitly calls wait.
+	const waitAt = 20
 	for _, provider := range []string{"chat", "responses"} {
 		t.Run(provider, func(t *testing.T) {
 			for _, withCenter := range []bool{true, false} {
 				t.Run(map[bool]string{true: "with Center", false: "without Center"}[withCenter], func(t *testing.T) {
 					var requests atomic.Int32
 					model := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						first := requests.Add(1) == 1
+						turn := requests.Add(1)
 						body, err := io.ReadAll(r.Body)
 						if err != nil {
 							t.Error(err)
@@ -45,14 +48,14 @@ func TestConversationInstructionsReachBothProviders(t *testing.T) {
 								t.Errorf("unexpected instruction %q for withCenter=%v", phrase, withCenter)
 							}
 						}
-						if strings.Contains(string(body), "publish the answer, closeout, or the reason you are waiting") != (withCenter && !first) {
+						if strings.Contains(string(body), "publish the answer, closeout, or the reason you are waiting") != (withCenter && turn > 1) {
 							t.Error("unexpected continuation instruction")
 						}
 						if strings.Contains(string(body), "You can send zero or more messages for any input") {
 							t.Error("found the superseded instruction")
 						}
 						w.Header().Set("Content-Type", "application/json")
-						if first {
+						if turn < waitAt {
 							if provider == "chat" {
 								io.WriteString(w, `{"id":"c","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"draft"}}]}`)
 							} else {
@@ -87,8 +90,8 @@ func TestConversationInstructionsReachBothProviders(t *testing.T) {
 					if _, err := sess.testMessage(t.Context(), "ws", "agent", "Investigate the feature", centerpolicy.Subject{}); err != nil {
 						t.Fatal(err)
 					}
-					if requests.Load() != 2 {
-						t.Fatalf("expected draft and continuation, got %d requests", requests.Load())
+					if requests.Load() != waitAt {
+						t.Fatalf("expected wait on turn %d, got %d requests", waitAt, requests.Load())
 					}
 				})
 			}

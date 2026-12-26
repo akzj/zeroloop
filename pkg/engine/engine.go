@@ -40,7 +40,7 @@ type agent struct {
 
 // New starts one dispatcher. The store owns readiness across restarts.
 func New(ctx context.Context, options Options) (Engine, error) {
-	if options.Model == nil || options.Handler == nil || options.Store == nil || options.MaxActive < 0 || options.MaxModelCalls < 0 {
+	if options.Model == nil || options.Handler == nil || options.Store == nil || options.MaxActive < 0 {
 		return nil, fmt.Errorf("%w: model, handler, store and a nonnegative active limit are required", ErrInvalid)
 	}
 	if err := ctx.Err(); err != nil {

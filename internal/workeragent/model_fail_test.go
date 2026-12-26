@@ -32,9 +32,6 @@ func TestSessionFailsClosedOnBadModel(t *testing.T) {
 			_, _ = io.WriteString(w, strings.Repeat("x", (1<<20)+1))
 		case "/redirect/chat/completions":
 			http.Redirect(w, r, "/never/chat/completions", http.StatusTemporaryRedirect)
-		case "/no-wait/chat/completions":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(w, `{"id":"c","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"unfinished"}}]}`)
 		default:
 			http.Error(w, "private upstream detail", 500)
 		}
@@ -54,7 +51,6 @@ func TestSessionFailsClosedOnBadModel(t *testing.T) {
 		{"undeclared tool", s.URL + "/unexpected", "", 1},
 		{"oversized reply", s.URL + "/large", "", 1},
 		{"redirect", s.URL + "/redirect", "", 1},
-		{"no wait", s.URL + "/no-wait", "", 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := calls.Load()

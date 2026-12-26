@@ -58,16 +58,12 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 	if c.ToolHTTP != nil {
 		handler.control = &toolClient{http: c.ToolHTTP, base: strings.TrimRight(c.ToolBaseURL, "/")}
 	}
-	maxCalls := 4
-	if handler.control != nil {
-		maxCalls = 12
-	}
 	var reportFailure func(context.Context, engine.AgentRef, string) error
 	if handler.control != nil {
 		reportFailure = handler.control.reportRunFailure
 	}
 	eng, err := engine.New(ctx, engine.Options{
-		Model: guard, Handler: handler, Store: st, MaxActive: c.MaxActive, MaxModelCalls: maxCalls, UpdateContext: update,
+		Model: guard, Handler: handler, Store: st, MaxActive: c.MaxActive, UpdateContext: update,
 		OnStateChange:    c.OnStateChange,
 		ReportRunFailure: reportFailure,
 	})

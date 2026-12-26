@@ -103,7 +103,6 @@ func SetCompacting(ctx context.Context, active bool) {
 type Options struct {
 	// MaxActive bounds resident runs. Zero uses 32.
 	MaxActive     int
-	MaxModelCalls int // per activation; zero leaves the limit to the host
 	Model         Model
 	Handler       Handler
 	Store         Store

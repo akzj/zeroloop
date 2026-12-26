@@ -149,7 +149,6 @@ func (e *engine) deferDelivery(ctx context.Context, ref AgentRef) error {
 }
 
 func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
-	modelCalls := 0
 	for ctx.Err() == nil {
 		if err := e.deliver(ctx, ref, a); err != nil {
 			return fmt.Errorf("deliver output: %w", err)
@@ -161,14 +160,10 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if e.options.MaxModelCalls > 0 && modelCalls >= e.options.MaxModelCalls {
-			return fmt.Errorf("activation exceeded its model call limit")
-		}
 		input := e.updateContext(ctx, ref, a, prepared)
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		modelCalls++
 		output, err := e.options.Model.Generate(ctx, input)
 		if traceErr := e.recordExchange(ctx, ref, a, output.Exchange); traceErr != nil && err == nil {
 			return fmt.Errorf("record model exchange: %w", traceErr)

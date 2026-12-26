@@ -1,3 +1,5 @@
+import type { ImageKey, ImageRef, SealedImages } from './imageBundle'
+
 export type Session = {
   Issuer: string
   ID: string
@@ -17,6 +19,7 @@ export type Agent = {
 }
 
 export type ChatMessage = {
+  images?: ImageRef
   id: string
   workspace_id: string
   agent_id: string
@@ -183,14 +186,32 @@ export function listToolCalls(workspaceId: string, agentId: string, signal?: Abo
   return api(`/v1/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}/tool-calls`, { signal })
 }
 
-export function postMessage(workspaceId: string, agentId: string, id: string, text: string, signal?: AbortSignal): Promise<ChatMessage> {
+export async function getImageViewer(ws: string, agent: string, signal: AbortSignal): Promise<string> {
+  const { viewer } = await api<{ viewer: string }>(`/v1/workspaces/${encodeURIComponent(ws)}/agents/${encodeURIComponent(agent)}/image-config`, { signal, cache: 'no-store' })
+  const url = new URL(viewer)
+  if (url.protocol !== 'https:' || url.origin !== viewer || url.hostname === location.hostname) throw new Error('Invalid Viewer origin.')
+  return viewer
+}
+
+export async function getImageKey(viewer: string, ws: string, agent: string, id: string, text: string, count: number, signal: AbortSignal): Promise<ImageKey> {
+  const res = await fetch(`${viewer}/v1/image-keys`, {
+    method: 'POST', signal, cache: 'no-store', credentials: 'include', redirect: 'error', referrerPolicy: 'no-referrer',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scope: { workspace_id: ws, agent_id: agent, id }, count, text }),
+  })
+  if (res.status === 401) throw new Error('Sign in to Viewer in a new tab, then retry sending.')
+  if (!res.ok) throw new Error('Viewer could not issue an image key. Check your session and workspace permissions.')
+  return res.json()
+}
+
+export function postMessage(workspaceId: string, agentId: string, id: string, text: string, signal?: AbortSignal, images?: SealedImages): Promise<ChatMessage> {
   return api(
-    `/v1/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}/messages`,
+    `/v1/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}/${images ? 'image-messages' : 'messages'}`,
     {
       method: 'POST',
       signal,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id, text }),
+      body: JSON.stringify({ id, text, ...images }),
     },
   )
 }

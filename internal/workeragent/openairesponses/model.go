@@ -277,11 +277,15 @@ func (m *Model) inputs(messages []protocol.Message, state *continuation) (respon
 	for _, message := range messages {
 		switch message.Kind {
 		case protocol.UserMessage, protocol.ExternalEvent:
-			if url, text := modelinput.ImageInput(message.Payload); message.Kind == protocol.UserMessage && url != "" {
-				items = append(items, responses.ResponseInputItemParamOfMessage(responses.ResponseInputMessageContentListParam{
-					responses.ResponseInputContentParamOfInputText(string(text)),
-					{OfInputImage: &responses.ResponseInputImageParam{ImageURL: openai.String(url), Detail: "auto"}},
-				}, responses.EasyInputMessageRoleUser))
+			if urls, text := modelinput.Images(message.Payload); message.Kind == protocol.UserMessage && len(urls) > 0 {
+				parts := responses.ResponseInputMessageContentListParam{}
+				if text != "" {
+					parts = append(parts, responses.ResponseInputContentParamOfInputText(text))
+				}
+				for _, url := range urls {
+					parts = append(parts, responses.ResponseInputContentUnionParam{OfInputImage: &responses.ResponseInputImageParam{ImageURL: openai.String(url), Detail: "auto"}})
+				}
+				items = append(items, responses.ResponseInputItemParamOfMessage(parts, responses.EasyInputMessageRoleUser))
 				continue
 			}
 			var text string

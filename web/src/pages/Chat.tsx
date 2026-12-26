@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { MessageMarkdown } from './MessageMarkdown'
-import { postMessage } from '../api'
+import { getImageKey, getImageViewer, postMessage } from '../api'
+import { prepareImages, type SealedImages } from '../imageBundle'
 import type { AgentEvents } from '../layout/useAgentEvents'
 import { useCatalog } from '../layout/catalog'
 import { AgentExecutorDialog } from '../layout/AgentExecutorDialog'
@@ -24,7 +25,19 @@ function Conversation({ workspace, agent, name, state, events }: {
   const [text, setText] = useState('')
   const [sendError, setSendError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const sending = useRef<{ text: string; id: string } | null>(null)
+  const [files, setFiles] = useState<File[]>([])
+  const [viewer, setViewer] = useState('')
+  const needsViewer = files.length > 0 || messages.some(message => message.images)
+  useEffect(() => {
+    if (!needsViewer || viewer) return
+    const controller = new AbortController()
+    void getImageViewer(workspace, agent, controller.signal).then(setViewer).catch(() => {
+      // Text chat remains usable when image viewing is disabled.
+    })
+    return () => controller.abort()
+  }, [workspace, agent, needsViewer, viewer])
+  const picker = useRef<HTMLInputElement>(null)
+  const sending = useRef<{ text: string; id: string; files: File[]; images?: SealedImages } | null>(null)
   const sendRequest = useRef<AbortController | null>(null)
   const transcript = useRef<HTMLDivElement>(null)
   const keepBottom = useRef(true)
@@ -36,22 +49,43 @@ function Conversation({ workspace, agent, name, state, events }: {
     if (area && keepBottom.current) area.scrollTop = area.scrollHeight
   }, [messages.length])
 
+  function attach(list: FileList) {
+    if (busy || !list.length) return
+    const next = [...files, ...Array.from(list)]
+    if (next.length > 4 || next.some(file => !['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 10 * 1024 * 1024)) {
+      setSendError('Choose up to four PNG, JPEG or WebP images, at most 10 MiB each.')
+      return
+    }
+    setSendError(null)
+    setFiles(next)
+  }
+
   async function onSend(e: FormEvent) {
     e.preventDefault()
     const body = text.trim()
-    if (!body || sendRequest.current) return
+    if ((!body && !files.length) || sendRequest.current) return
     const controller = new AbortController()
     sendRequest.current = controller
     setBusy(true)
     setSendError(null)
     try {
-      if (sending.current?.text !== body) {
-        sending.current = { text: body, id: crypto.randomUUID() }
+      if (sending.current?.text !== body || sending.current.files !== files) {
+        sending.current = { text: body, id: crypto.randomUUID(), files }
       }
-      const next = await postMessage(workspace, agent, sending.current.id, body, controller.signal)
+      const draft = sending.current
+      if (files.length && !draft.images) {
+        const origin = viewer || await getImageViewer(workspace, agent, controller.signal)
+        setViewer(origin)
+        draft.images = await prepareImages(
+          () => getImageKey(origin, workspace, agent, draft.id, body, files.length, controller.signal),
+          workspace, agent, draft.id, body, files,
+        )
+      }
+      const next = await postMessage(workspace, agent, draft.id, body, controller.signal, draft.images)
       if (controller.signal.aborted) return
       sending.current = null
       addReceipt(next)
+      setFiles([])
       setText('')
     } catch (err: unknown) {
       if (!controller.signal.aborted) setSendError(err instanceof Error ? err.message : 'Could not send message.')
@@ -107,6 +141,9 @@ function Conversation({ workspace, agent, name, state, events }: {
                     {new Date(message.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
                   </time>
                 </header>
+                {message.images && <p>🔒 {message.images.count} encrypted image(s) · {viewer ? (
+                  <a target="_blank" rel="noopener noreferrer" href={`${viewer}/images/${[workspace, agent, message.id].map(encodeURIComponent).join('/')}`}>View in Viewer</a>
+                ) : 'Viewer unavailable'}</p>}
                 <MessageMarkdown preserveLineBreaks={message.kind === 'user'}>{message.text}</MessageMarkdown>
               </article>
             )
@@ -116,7 +153,17 @@ function Conversation({ workspace, agent, name, state, events }: {
 
       <div className={styles.composerArea}>
         {sendError && <p className={styles.chatError} role="alert">{sendError}</p>}
-        <form className={styles.compose} onSubmit={e => void onSend(e)}>
+        {files.length > 0 && <div className={styles.attachments}>
+          {files.map((file, index) => <LocalImage key={index} file={file} disabled={busy}
+            remove={() => setFiles(files.filter((_, i) => i !== index))} />)}
+          <small>Images will be decrypted by this workspace’s Worker and sent to its configured AI model. Sent images cannot be removed.{' '}
+            {viewer && <a href={`${viewer}/auth/login`} target="_blank" rel="noopener noreferrer">Sign in to Viewer</a>}
+          </small>
+        </div>}
+        <form className={styles.compose} onSubmit={e => void onSend(e)}
+          onDragOver={e => e.preventDefault()} onDrop={e => { e.preventDefault(); attach(e.dataTransfer.files) }}>
+          <input hidden ref={picker} type="file" accept="image/png,image/jpeg,image/webp" multiple disabled={busy}
+            onChange={e => { if (e.target.files) attach(e.target.files); e.target.value = '' }} />
           <textarea
             className={styles.editor}
             aria-label="Message"
@@ -131,14 +178,28 @@ function Conversation({ workspace, agent, name, state, events }: {
             }}
             rows={2}
             disabled={busy}
-            required
+            required={!files.length}
+            onPaste={e => { if (e.clipboardData.files.length) { e.preventDefault(); attach(e.clipboardData.files) } }}
           />
           <div className={styles.composeActions}>
+            <button type="button" disabled={busy || files.length >= 4} onClick={() => picker.current?.click()}>+ Image</button>
             <span>Shift + Enter for a new line</span>
-            <button type="submit" disabled={busy || !text.trim()}>{busy ? 'Sending…' : 'Send ↑'}</button>
+            <button type="submit" disabled={busy || (!text.trim() && !files.length)}>{busy ? 'Sending…' : 'Send ↑'}</button>
           </div>
         </form>
       </div>
     </section>
   )
+}
+
+function LocalImage({ file, disabled, remove }: { file: File; disabled: boolean; remove: () => void }) {
+  const ref = useRef<HTMLImageElement>(null)
+  useEffect(() => {
+    const url = URL.createObjectURL(file)
+    if (ref.current) ref.current.src = url
+    return () => URL.revokeObjectURL(url)
+  }, [file])
+  return <button type="button" disabled={disabled} onClick={remove} aria-label="Remove image">
+    <img ref={ref} width={72} height={60} alt="Attachment preview" /> ×
+  </button>
 }

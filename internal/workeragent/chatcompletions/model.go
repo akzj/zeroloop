@@ -224,11 +224,15 @@ func (m *Model) replay(ctx context.Context, hist modelcontext.History, summary s
 			if waitCallID != "" {
 				waitEvents++
 			}
-			if url, text := modelinput.ImageInput(message.Payload); message.Kind == protocol.UserMessage && url != "" {
-				messages = append(messages, openai.UserMessage([]openai.ChatCompletionContentPartUnionParam{
-					{OfText: &openai.ChatCompletionContentPartTextParam{Text: stringPayload(text)}},
-					{OfImageURL: &openai.ChatCompletionContentPartImageParam{ImageURL: openai.ChatCompletionContentPartImageImageURLParam{URL: url}}},
-				}))
+			if urls, text := modelinput.Images(message.Payload); message.Kind == protocol.UserMessage && len(urls) > 0 {
+				parts := []openai.ChatCompletionContentPartUnionParam{}
+				if text != "" {
+					parts = append(parts, openai.ChatCompletionContentPartUnionParam{OfText: &openai.ChatCompletionContentPartTextParam{Text: text}})
+				}
+				for _, url := range urls {
+					parts = append(parts, openai.ChatCompletionContentPartUnionParam{OfImageURL: &openai.ChatCompletionContentPartImageParam{ImageURL: openai.ChatCompletionContentPartImageImageURLParam{URL: url}}})
+				}
+				messages = append(messages, openai.UserMessage(parts))
 			} else {
 				messages = append(messages, openai.UserMessage(stringPayload(message.Payload)))
 			}

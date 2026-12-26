@@ -17,3 +17,18 @@ func ImageInput(payload json.RawMessage) (string, json.RawMessage) {
 	text, _ := json.Marshal(value)
 	return image, text
 }
+
+// Images is evaluated only on the transient adapter history.
+func Images(payload json.RawMessage) ([]string, string) {
+	var v struct {
+		Text string   `json:"text"`
+		URLs []string `json:"input_images"`
+	}
+	if json.Unmarshal(payload, &v) == nil && len(v.URLs) > 0 {
+		return v.URLs, v.Text
+	}
+	if url, caption := ImageInput(payload); url != "" {
+		return []string{url}, string(caption)
+	}
+	return nil, ""
+}

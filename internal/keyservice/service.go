@@ -85,6 +85,8 @@ type jobStore interface {
 }
 
 type Service struct {
+	ImageKey          string
+	ImageAuthority    ImageAuthority
 	mu                sync.Mutex
 	path, key         string
 	workspaces        WorkspaceAuthority

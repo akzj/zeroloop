@@ -1,0 +1,104 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"encoding/json"
+	"errors"
+	"image"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
+	"github.com/akzj/zeroloop/internal/keyservice"
+)
+
+type imageLogin bool
+
+func (l imageLogin) User(*http.Request) (centerpolicy.Subject, error) {
+	if !l {
+		return centerpolicy.Subject{}, errors.New("login")
+	}
+	return centerpolicy.Subject{Issuer: "issuer", ID: "alice"}, nil
+}
+
+type viewerImageFixture struct{ grant keyservice.ImageGrant }
+
+func (f viewerImageFixture) CreateImageKey(_ context.Context, u centerpolicy.Subject, q keyservice.ImageRequest) (*keyservice.ImageGrant, error) {
+	if u.ID != "alice" || q.Scope.ID != "m" {
+		return nil, keyservice.ErrDenied
+	}
+	g := f.grant
+	g.Key = bytes.Clone(g.Key)
+	return &g, nil
+}
+func (f viewerImageFixture) OpenImageKey(ctx context.Context, u centerpolicy.Subject, q centerprotocol.ImageScope) (*keyservice.ImageGrant, error) {
+	return f.CreateImageKey(ctx, u, keyservice.ImageRequest{Scope: q})
+}
+func TestImageViewerOriginAndHistory(t *testing.T) {
+	dir := t.TempDir()
+	const origin = "https://center.test"
+	scope := centerprotocol.ImageScope{ChatRef: centerprotocol.ChatRef{WorkspaceID: "ws", AgentID: "a"}, ID: "m"}
+	key := bytes.Repeat([]byte{1}, 32)
+	ref := centerprotocol.ImageRef{Count: 1, Version: strings.Repeat("a", 32), Wrapped: "a2V5"}
+	var img bytes.Buffer
+	if err := png.Encode(&img, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	plain, _ := json.Marshal([][]byte{img.Bytes()})
+	block, _ := aes.NewCipher(key)
+	gcm, _ := cipher.NewGCM(block)
+	nonce := make([]byte, gcm.NonceSize())
+	blob := gcm.Seal(nonce, nonce, plain, scope.AAD(ref, ""))
+	ref.Digest = centerprotocol.ImageDigest(blob)
+	path := filepath.Join(dir, ref.Digest)
+	if err := os.WriteFile(path, blob, 0600); err != nil {
+		t.Fatal(err)
+	}
+	keys := viewerImageFixture{keyservice.ImageGrant{Key: key, Ref: ref}}
+	for _, tc := range []struct {
+		origin string
+		login  bool
+		want   int
+	}{{origin, true, 200}, {origin, false, 401}, {"https://other.test", true, 403}} {
+		r := httptest.NewRequest("POST", "/v1/image-keys", strings.NewReader(`{"scope":{"workspace_id":"ws","agent_id":"a","id":"m"},"count":1,"text":""}`))
+		r.Header.Set("Origin", tc.origin)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		viewerHeaders(imageCreate(imageLogin(tc.login), keys, []string{origin})).ServeHTTP(w, r)
+		if w.Code != tc.want || w.Header().Get("Cache-Control") != "no-store" || tc.want == 403 && w.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Fatalf("create %d", w.Code)
+		}
+	}
+	open := func(login bool) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/images/ws/a/m", nil)
+		r.SetPathValue("workspace", "ws")
+		r.SetPathValue("agent", "a")
+		r.SetPathValue("message", "m")
+		w := httptest.NewRecorder()
+		viewerHeaders(imageHistory(imageLogin(login), keys, dir)).ServeHTTP(w, r)
+		return w
+	}
+	if open(false).Code != 303 {
+		t.Fatal("no login redirect")
+	}
+	w := open(true)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "data:image/png;base64,") || w.Header().Get("Access-Control-Allow-Origin") != "" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("invalid history: %d", w.Code)
+	}
+	blob[len(blob)-1] ^= 1
+	if err := os.WriteFile(path, blob, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if open(true).Code != 503 {
+		t.Fatal("tampering not detected")
+	}
+}

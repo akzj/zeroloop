@@ -42,6 +42,7 @@ type policyStore interface {
 }
 
 type chatStore interface {
+	ImageAccess(context.Context, centerprotocol.ImageScope) (centerprotocol.ImageAccess, error)
 	centerprotocol.AgentEventSource
 	storeprotocol.Chat
 	storeprotocol.ToolHistory
@@ -173,6 +174,7 @@ func bindChat(m *http.ServeMux, s chatStore) {
 	bind(m, "resolve-agent-owner", func(ctx context.Context, q storeprotocol.AgentOwnerLookupRequest) (centerpolicy.Subject, error) {
 		return s.ResolveAgentOwner(ctx, q.Ref, q.WorkerID)
 	})
+	bind(m, "image-access", s.ImageAccess)
 	bind(m, "workspace-access", func(ctx context.Context, q storeprotocol.LookupRequest) (centerprotocol.WorkspaceAccess, error) {
 		return s.WorkspaceAccess(ctx, q.Key)
 	})

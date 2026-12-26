@@ -217,7 +217,7 @@ func (j *JSON) ListAgents(ctx context.Context, owner centerpolicy.Subject, works
 func (j *JSON) AppendMessage(ctx context.Context, owner centerpolicy.Subject, msg storeprotocol.ChatMessage) (storeprotocol.ChatMessage, error) {
 	if !validSubject(owner) || !validID.MatchString(msg.WorkspaceID) || !validID.MatchString(msg.AgentID) ||
 		(msg.Kind != storeprotocol.ChatUser && msg.Kind != storeprotocol.ChatAssistant && msg.Kind != storeprotocol.ChatSystem) ||
-		msg.Text == "" || len(msg.Text) > maxChatText ||
+		(msg.Text == "" && msg.Images == nil) || len(msg.Text) > maxChatText ||
 		(msg.ID != "" && !validID.MatchString(msg.ID)) || msg.Delivery != "" || msg.WorkspaceSeq != 0 || msg.AgentSeq != 0 {
 		return storeprotocol.ChatMessage{}, storeprotocol.ErrInvalid
 	}
@@ -236,6 +236,13 @@ func (j *JSON) AppendMessage(ctx context.Context, owner centerpolicy.Subject, ms
 	a, err := ws.agent(msg.AgentID)
 	if err != nil {
 		return storeprotocol.ChatMessage{}, err
+	}
+	if msg.Images != nil {
+		if msg.Kind != storeprotocol.ChatUser || msg.FromAgent != "" || msg.ID == "" || !msg.Images.Valid() {
+			return storeprotocol.ChatMessage{}, storeprotocol.ErrInvalid
+		}
+		ref := *msg.Images
+		msg.Images = &ref
 	}
 	if msg.FromAgent != "" {
 		if msg.Kind != storeprotocol.ChatUser || msg.FromAgent == msg.AgentID || msg.PeerDepth < 1 || msg.PeerDepth > 8 {
@@ -257,7 +264,8 @@ func (j *JSON) AppendMessage(ctx context.Context, owner centerpolicy.Subject, ms
 		if previous.ID != msg.ID {
 			continue
 		}
-		if previous.Kind == msg.Kind && previous.Text == msg.Text && previous.FromAgent == msg.FromAgent && previous.PeerDepth == msg.PeerDepth {
+		sameImages := previous.Images == nil && msg.Images == nil || previous.Images != nil && msg.Images != nil && *previous.Images == *msg.Images
+		if sameImages && previous.Kind == msg.Kind && previous.Text == msg.Text && previous.FromAgent == msg.FromAgent && previous.PeerDepth == msg.PeerDepth {
 			return ws.messageStatus(previous), nil
 		}
 		return storeprotocol.ChatMessage{}, storeprotocol.ErrConflict
@@ -402,6 +410,9 @@ func (j *JSON) agentScope(ws workspaceChat, a agentChat, q storeprotocol.ChatOri
 	}
 	for _, msg := range a.Messages {
 		if msg.ID == q.EventID && msg.Kind == storeprotocol.ChatUser {
+			if q.ImageDigest != "" && (msg.Images == nil || msg.Images.Digest != q.ImageDigest) {
+				return storeprotocol.JobScope{}, storeprotocol.ErrNotFound
+			}
 			return storeprotocol.JobScope{User: ws.Owner, WorkspaceID: q.WorkspaceID, AgentID: q.AgentID, PeerDepth: msg.PeerDepth}, nil
 		}
 	}

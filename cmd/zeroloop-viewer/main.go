@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -27,16 +28,20 @@ func main() {
 	clientID := flag.String("oidc-client-id", "", "Viewer OIDC client ID")
 	keySocket := flag.String("key-service-socket", "", "Key Service Unix socket")
 	keyNetwork := flag.String("key-service-network-config", "", "Key Service mTLS client configuration")
-	var ancestors []string
-	flag.Func("embed-origin", "HTTPS Center origin allowed to frame read-only job previews (repeatable)", func(raw string) error {
-		u, err := url.Parse(raw)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" ||
-			u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(raw, "'*; \t\r\n") {
-			return errors.New("embed origin must be an explicit HTTPS origin")
+	var ancestors, imageOrigins []string
+	addOrigin := func(list *[]string) func(string) error {
+		return func(raw string) error {
+			u, err := url.Parse(raw)
+			if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" ||
+				u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(raw, "'*; \t\r\n") {
+				return errors.New("allowed origin must be an explicit HTTPS origin")
+			}
+			*list = append(*list, raw)
+			return nil
 		}
-		ancestors = append(ancestors, raw)
-		return nil
-	})
+	}
+	flag.Func("embed-origin", "HTTPS Center origin allowed to frame read-only job previews (repeatable)", addOrigin(&ancestors))
+	flag.Func("image-origin", "HTTPS Center origin allowed to request fresh image keys (repeatable)", addOrigin(&imageOrigins))
 	flag.Parse()
 	secret := os.Getenv("ZEROLOOP_VIEWER_OIDC_SECRET")
 	if *addr == "" || *origin == "" || *cert == "" || *key == "" || *issuer == "" || *clientID == "" || secret == "" || flag.NArg() != 0 {
@@ -52,7 +57,7 @@ func main() {
 		log.Fatal(err)
 	}
 	sameSite := http.SameSiteLaxMode
-	if len(ancestors) != 0 {
+	if len(ancestors) != 0 || len(imageOrigins) != 0 {
 		sameSite = http.SameSiteNoneMode
 	}
 	web, err := centeroidc.NewWeb(login, new(centeroidc.MemorySessions), *origin, sameSite)
@@ -70,6 +75,15 @@ func main() {
 	mux := http.NewServeMux()
 	mux.Handle("/auth/", web.Routes())
 	mountViewer(mux, web, keyClient, *origin)
+	if root := os.Getenv("ZEROLOOP_IMAGE_ARCHIVE"); root != "" {
+		if keyClient == nil || !filepath.IsAbs(root) {
+			log.Fatal("image viewer requires Key Service, absolute archive")
+		}
+		create := imageCreate(web, keyClient, imageOrigins)
+		mux.Handle("POST /v1/image-keys", create)
+		mux.Handle("OPTIONS /v1/image-keys", create)
+		mux.Handle("GET /images/{workspace}/{agent}/{message}", imageHistory(web, keyClient, root))
+	}
 	if keyClient != nil && len(ancestors) != 0 {
 		mux.Handle("GET /preview/jobs/{workspace}/{agent}/{job}", previewJob(web, keyClient.ReadInput, keyClient.ReadOwnerOutput, ancestors))
 	}

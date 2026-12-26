@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/protocol"
 )
 
@@ -31,6 +32,7 @@ type Chat interface {
 }
 
 type ChatOrigin struct {
+	ImageDigest string `json:"image_digest,omitempty"`
 	ChatRef
 	WorkerID string
 	EventID  string
@@ -44,6 +46,9 @@ type WorkspaceContextRoute struct {
 func ChatDelivery(msg ChatMessage) InboxDelivery {
 	event := protocol.Event{ID: "chat:" + msg.ID, Kind: protocol.UserMessage, OriginID: msg.ID}
 	event.Payload, _ = json.Marshal(msg.Text)
+	if msg.Images != nil {
+		event.Payload, _ = json.Marshal(centerprotocol.ImageMessage{ID: msg.ID, Text: msg.Text, Images: *msg.Images})
+	}
 	if msg.FromAgent != "" {
 		event.Kind = protocol.ExternalEvent
 		event.Payload, _ = json.Marshal(map[string]string{"type": "recv_from", "from": msg.FromAgent, "text": msg.Text})

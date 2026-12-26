@@ -150,13 +150,22 @@ func toolCallContentProjected(entry history.Entry, limit int) string {
 
 func entryContent(entry history.Entry) string {
 	var env struct {
-		Type  string `json:"type"`
-		From  string `json:"from"`
-		Text  string `json:"text"`
-		To    string `json:"to"`
-		Image string `json:"image"`
+		Type   string `json:"type"`
+		From   string `json:"from"`
+		Text   string `json:"text"`
+		To     string `json:"to"`
+		Image  string `json:"image"`
+		Images *struct {
+			Count int `json:"count"`
+		} `json:"images"`
 	}
-	if json.Unmarshal(entry.Payload, &env) == nil && (env.From != "" || env.Text != "" || env.Type != "") {
+	if json.Unmarshal(entry.Payload, &env) != nil {
+		return payloadText(entry.Payload)
+	}
+	if env.Images != nil {
+		return env.Text + " [" + strconv.Itoa(env.Images.Count) + " encrypted images; pixels not included in summary]"
+	}
+	if env.From != "" || env.Text != "" || env.Type != "" {
 		switch {
 		case env.From != "":
 			text := env.Text

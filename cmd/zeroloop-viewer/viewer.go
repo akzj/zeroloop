@@ -48,7 +48,7 @@ func mountViewer(mux *http.ServeMux, web *centeroidc.Web, client *keyservice.Cli
 		}
 		if cookie, err := r.Cookie(returnCookie); err == nil {
 			setReturn(w, "", -1)
-			if dest, err := url.ParseRequestURI(cookie.Value); err == nil && (strings.HasPrefix(dest.Path, "/jobs/") || strings.HasPrefix(dest.Path, "/preview/jobs/")) &&
+			if dest, err := url.ParseRequestURI(cookie.Value); err == nil && (strings.HasPrefix(dest.Path, "/jobs/") || strings.HasPrefix(dest.Path, "/preview/jobs/") || strings.HasPrefix(dest.Path, "/images/")) &&
 				dest.Host == "" && dest.RawQuery == "" && !strings.ContainsAny(dest.Path, "\\\r\n") {
 				http.Redirect(w, r, dest.EscapedPath(), http.StatusSeeOther)
 				return

@@ -20,6 +20,7 @@ type AgentRunFailure struct {
 }
 
 type ChatMessage struct {
+	Images       *ImageRef             `json:"images,omitempty"`
 	ID           string                `json:"id"`
 	WorkspaceID  string                `json:"workspace_id"`
 	AgentID      string                `json:"agent_id"`

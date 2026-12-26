@@ -367,3 +367,7 @@ func (c *Client) WorkerExecutors(ctx context.Context, origin storeprotocol.ChatO
 func (c *Client) ListReadyExecutors(ctx context.Context, q storeprotocol.ReadyExecutorsRequest) (storeprotocol.ReadyExecutorsPage, error) {
 	return call[storeprotocol.ReadyExecutorsPage](ctx, c, "list-ready-executors", q)
 }
+
+func (c *Client) ImageAccess(ctx context.Context, q centerprotocol.ImageScope) (centerprotocol.ImageAccess, error) {
+	return call[centerprotocol.ImageAccess](ctx, c, "image-access", q)
+}

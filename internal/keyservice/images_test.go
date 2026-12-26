@@ -1,0 +1,111 @@
+package keyservice
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
+)
+
+type imageFixture struct {
+	sync.Mutex
+	record centerprotocol.ImageAccess
+}
+
+func (f *imageFixture) ImageAccess(context.Context, centerprotocol.ImageScope) (centerprotocol.ImageAccess, error) {
+	f.Lock()
+	defer f.Unlock()
+	return f.record, nil
+}
+func (f *imageFixture) set(record centerprotocol.ImageAccess) {
+	f.Lock()
+	defer f.Unlock()
+	f.record = record
+}
+func TestImageKeyAuthorizationAndHandoff(t *testing.T) {
+	ctx := t.Context()
+	owner := centerpolicy.Subject{Issuer: "issuer", ID: "alice"}
+	other := centerpolicy.Subject{Issuer: "issuer", ID: "bob"}
+	rec := centerprotocol.ImageAccess{Owner: owner}
+	db := &imageFixture{}
+	db.set(rec)
+	s := Service{key: "jobs", WorkspaceStateKey: "state", ImageKey: "images", ImageAuthority: db, WorkspaceRegistry: activeWorkers{"old": true, "new": true}, vault: contextAgnosticTransit{testTransit{}}}
+	calls := []Caller{{Identity{Viewer, ""}, strings.Repeat("v", 32)}, {Identity{Worker, "old"}, strings.Repeat("a", 32)}, {Identity{Worker, "new"}, strings.Repeat("b", 32)}, {Identity{Executor, "exec"}, strings.Repeat("e", 32)}}
+	h, err := s.Routes(calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	client := func(i int) *Client { return &Client{srv.URL, calls[i].Token, srv.Client()} }
+	viewer, old, next, executor := client(0), client(1), client(2), client(3)
+	scope := centerprotocol.ImageScope{ChatRef: centerprotocol.ChatRef{WorkspaceID: "ws", AgentID: "agent"}, ID: "m"}
+	req := ImageRequest{Scope: scope, Count: 2, Text: "caption"}
+	deny := func(err error) {
+		t.Helper()
+		if !errors.Is(err, ErrDenied) {
+			t.Fatalf("wanted denial, got %v", err)
+		}
+	}
+	_, err = old.CreateImageKey(ctx, owner, req)
+	deny(err)
+	_, err = viewer.CreateImageKey(ctx, other, req)
+	deny(err)
+	g, err := viewer.CreateImageKey(ctx, owner, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = viewer.OpenImageKey(ctx, owner, scope)
+	deny(err)
+	rec.Ref = g.Ref
+	rec.Ref.Digest = centerprotocol.ImageDigest([]byte("ciphertext"))
+	rec.Exists = true
+	rec.Text = req.Text
+	rec.Worker = "old"
+	db.set(rec)
+	_, err = viewer.CreateImageKey(ctx, owner, req)
+	deny(err)
+	_, err = viewer.OpenImageKey(ctx, other, scope)
+	deny(err)
+	_, err = executor.OpenImageKey(ctx, owner, scope)
+	deny(err)
+	_, err = next.OpenImageKey(ctx, owner, scope)
+	deny(err)
+	check := func(c *Client) {
+		t.Helper()
+		got, e := c.OpenImageKey(ctx, owner, scope)
+		if e != nil || !bytes.Equal(got.Key, g.Key) || got.Ref != rec.Ref {
+			t.Fatalf("open: %v", e)
+		}
+	}
+	check(old)
+	check(viewer)
+	rec.Worker = "new"
+	db.set(rec)
+	_, err = old.OpenImageKey(ctx, owner, scope)
+	deny(err)
+	check(next)
+	check(viewer)
+	rec.Worker = ""
+	db.set(rec)
+	check(viewer)
+	_, err = next.OpenImageKey(ctx, owner, scope)
+	deny(err)
+	wrong := scope
+	wrong.ID = "other"
+	_, err = viewer.OpenImageKey(ctx, owner, wrong)
+	deny(err)
+	rec.Text = "changed"
+	db.set(rec)
+	_, err = viewer.OpenImageKey(ctx, owner, scope)
+	deny(err)
+	if ValidImageKey("state", "jobs", "state") || ValidImageKey("jobs", "jobs", "state") {
+		t.Fatal("key domains overlap")
+	}
+}

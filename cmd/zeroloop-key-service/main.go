@@ -22,6 +22,7 @@ import (
 )
 
 type config struct {
+	ImageKey                                  string
 	Socket, State, StoreSocket                string
 	NetworkConfig, StoreNetworkConfig         string
 	VaultAddress, VaultKey, WorkspaceStateKey string
@@ -71,6 +72,14 @@ func run(ctx context.Context, path string) error {
 	service, err := keyservice.Open(c.State, c.VaultKey, store, executors, vault, store)
 	if err != nil {
 		return err
+	}
+	if c.ImageKey != "" {
+		if !keyservice.ValidImageKey(c.ImageKey, c.VaultKey, c.WorkspaceStateKey) {
+			return errors.New("ImageKey must be a dedicated Transit key")
+		}
+		service.ImageKey = c.ImageKey
+		service.ImageAuthority = store
+		service.WorkspaceRegistry = store
 	}
 	service.WorkspaceStateKey = c.WorkspaceStateKey
 	if c.WorkspaceStateKey != "" {

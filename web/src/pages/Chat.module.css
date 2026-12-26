@@ -182,3 +182,7 @@
 }
 
 .executorAccessButton:hover { background: #26262b; }
+
+.attachments { display:flex; align-items:center; flex-wrap:wrap; gap:.5rem; padding:.5rem; }
+.attachments img { object-fit:contain; vertical-align:middle; }
+.attachments small { flex:1 1 220px; }

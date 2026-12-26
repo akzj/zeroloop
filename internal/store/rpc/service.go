@@ -105,7 +105,7 @@ func RuntimeHandler(local http.Handler) http.Handler {
 
 func keyServiceOperation(path string) bool {
 	switch path {
-	case "/v1/job", "/v1/get-sealed", "/v1/workspace-access", "/v1/node-binding", "/v1/read-agent-job":
+	case "/v1/image-access", "/v1/job", "/v1/get-sealed", "/v1/workspace-access", "/v1/node-binding", "/v1/read-agent-job":
 		return true
 	default:
 		return false

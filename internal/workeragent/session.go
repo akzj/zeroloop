@@ -39,7 +39,7 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 		return nil, err
 	}
 	s := &Session{closeModel: closeModel, tempDir: tempDir, st: st, contextWindow: c.ContextWindow, autoCompactLimit: c.AutoCompactLimit}
-	guard := &guardedModel{Model: model, allowed: make(map[string]bool)}
+	guard := &guardedModel{Model: model, images: c.Images, allowed: make(map[string]bool)}
 	if c.Jobs != nil {
 		guard.allowed[centerprotocol.ToolRunRegisteredTask] = true
 	}

@@ -31,8 +31,9 @@ type Caller struct {
 }
 
 type apiRequest struct {
-	Workspace  string `json:",omitempty"`
-	WrappedKey []byte `json:",omitempty"`
+	Image      *ImageRequest `json:",omitempty"`
+	Workspace  string        `json:",omitempty"`
+	WrappedKey []byte        `json:",omitempty"`
 	Node       string
 	User       centerpolicy.Subject
 	Job        Job
@@ -45,6 +46,7 @@ type apiRequest struct {
 }
 
 type apiResponse struct {
+	Image         *ImageGrant   `json:",omitempty"`
 	ReleaseStatus ReleaseStatus `json:",omitempty"`
 	OwnerOutput   *OwnerOutput  `json:",omitempty"`
 	WrappedKey    []byte        `json:",omitempty"`
@@ -117,6 +119,9 @@ func (s *Service) routes(authenticate func(*http.Request) Identity) http.Handler
 		}
 		operation := r.PathValue("operation")
 		result, err := s.handle(r.Context(), principal, operation, q)
+		if result.Image != nil {
+			defer clear(result.Image.Key)
+		}
 		switch operation {
 		case "create-workspace-state-key", "open-workspace-state-key":
 			slog.InfoContext(r.Context(), "workspace state key access", "operation", operation,
@@ -155,6 +160,12 @@ func (s *Service) handle(ctx context.Context, principal Identity, operation stri
 	var r apiResponse
 	var err error
 	switch {
+	case operation == "create-image-key" || operation == "open-image-key":
+		var req ImageRequest
+		if q.Image != nil {
+			req = *q.Image
+		}
+		r.Image, err = s.imageKey(ctx, principal, q.User, operation, req)
 	case principal.Role == Worker && operation == "create-workspace-state-key":
 		r.Output, r.WrappedKey, err = s.createWorkspaceStateKey(ctx, principal.Node, q.Workspace)
 	case principal.Role == Worker && operation == "open-workspace-state-key":

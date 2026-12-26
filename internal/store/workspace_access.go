@@ -49,3 +49,40 @@ func (j *JSON) HandoffWorkspace(ctx context.Context, q centerprotocol.WorkspaceH
 	j.emit(inboxAvailable(ws.ID, ws.WorkerID))
 	return struct{}{}, nil
 }
+
+// ImageAccess resolves both current authority and committed metadata in one read.
+func (j *JSON) ImageAccess(ctx context.Context, q centerprotocol.ImageScope) (centerprotocol.ImageAccess, error) {
+	var out centerprotocol.ImageAccess
+	if !q.Valid() {
+		return out, storeprotocol.ErrInvalid
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.check(ctx); err != nil {
+		return out, err
+	}
+	ws, err := j.readWorkspace(q.WorkspaceID)
+	if err != nil {
+		return out, err
+	}
+	a, err := ws.agent(q.AgentID)
+	if err != nil {
+		return out, err
+	}
+	out.Owner = ws.Owner
+	if j.workerOwnsWorkspace(ws, ws.WorkerID) {
+		out.Worker = ws.WorkerID
+	}
+	for _, m := range a.Messages {
+		if m.ID != q.ID {
+			continue
+		}
+		out.Exists = true
+		if m.Kind == storeprotocol.ChatUser && m.FromAgent == "" && m.Images != nil && m.Author != nil && *m.Author == ws.Owner {
+			out.Ref = *m.Images
+			out.Text = m.Text
+		}
+		break
+	}
+	return out, nil
+}

@@ -147,6 +147,16 @@
 .queued { color: #f0c589; font-size: 11px; }
 
 .composerArea { width: min(100%, 750px); margin: 0 auto; padding: 12px clamp(14px, 4vw, 36px) 18px; }
+.compacting {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 0 8px 8px;
+  color: #a2a2aa;
+  font-size: 14px;
+  line-height: 20px;
+}
+.compacting svg { flex: none; margin-top: 1px; }
 .compose { border: 1px solid #38383f; border-radius: 9px; background: #242427; }
 .compose:focus-within { border-color: #8496d5; }
 .editor {

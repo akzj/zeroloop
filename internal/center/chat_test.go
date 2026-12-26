@@ -234,6 +234,12 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		}
 		workerDone <- (&centerworker.Client{
 			HTTP: workerHTTP, BaseURL: "https://" + cfg.Worker.Address, Post: func(_ context.Context, msg storeprotocol.InboxDelivery) error { inbox <- msg; return nil },
+			RequestCompact: func(_ context.Context, ref protocol.AgentRef) string {
+				if ref.WorkspaceID != "ws1" || ref.AgentID != "agent" {
+					t.Errorf("wrong agent: %+v", ref)
+				}
+				return "accepted"
+			},
 			InspectContext: func(_ context.Context, ws protocol.WorkspaceID, ids []protocol.AgentID) []protocol.AgentContext {
 				if ws != "ws1" || len(ids) != 1 || ids[0] != "agent" {
 					t.Errorf("context request: %q, %v", ws, ids)
@@ -569,6 +575,17 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		t.Fatalf("system notice transcript: %s", raw)
 	}
 
+	compactURL := cfg.WebOrigin + "/v1/workspaces/ws1/agents/agent/compact"
+	doJSON(client, http.MethodPost, compactURL, "{}", http.StatusUnauthorized)
+	doJSON(otherClient, http.MethodPost, compactURL, "{}", http.StatusNotFound)
+	doJSON(ownerClient, http.MethodPost, compactURL, "", http.StatusForbidden)
+	doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces/ws1/agents/unknown/compact", "{}", http.StatusNotFound)
+	if raw := doJSON(ownerClient, http.MethodPost, compactURL, "{}", http.StatusOK); !bytes.Contains(raw, []byte("accepted")) {
+		t.Fatalf("compact response: %s", raw)
+	}
+	if raw := doJSON(ownerClient, http.MethodGet, chatURL, "", http.StatusOK); json.Unmarshal(raw, &msgs) != nil || len(msgs) != 3 {
+		t.Fatal("command changed transcript")
+	}
 	contextURL := cfg.WebOrigin + "/v1/workspaces/ws1/context-usage"
 	doJSON(client, http.MethodGet, contextURL, "", http.StatusUnauthorized)
 	doJSON(otherClient, http.MethodGet, contextURL, "", http.StatusNotFound)

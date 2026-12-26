@@ -19,6 +19,7 @@ type Client struct {
 	HTTP               *http.Client
 	BaseURL            string
 	Post               func(context.Context, centerprotocol.InboxDelivery) error
+	RequestCompact     func(context.Context, protocol.AgentRef) string
 	InspectContext     func(context.Context, protocol.WorkspaceID, []protocol.AgentID) []protocol.AgentContext
 	CertificateChanged func() <-chan struct{}
 }
@@ -147,12 +148,16 @@ func (c *Client) serveContext(ctx context.Context, conn *websocket.Conn, request
 			return
 		case query := <-requests:
 			readCtx, cancel := context.WithTimeout(ctx, time.Second)
-			var usage []protocol.AgentContext
-			if c.InspectContext != nil {
-				usage = c.InspectContext(readCtx, query.Workspace, query.Agents)
+			reply := centerprotocol.WorkerContextReply{RequestID: query.RequestID}
+			if query.Compact {
+				if len(query.Agents) == 1 && c.RequestCompact != nil {
+					reply.CompactStatus = c.RequestCompact(readCtx, protocol.AgentRef{WorkspaceID: query.Workspace, AgentID: query.Agents[0]})
+				}
+			} else if c.InspectContext != nil {
+				reply.Usage = c.InspectContext(readCtx, query.Workspace, query.Agents)
 			}
 			cancel()
-			message, err := json.Marshal(centerprotocol.WorkerContextReply{RequestID: query.RequestID, Usage: usage})
+			message, err := json.Marshal(reply)
 			if err == nil {
 				writeCtx, cancel := context.WithTimeout(ctx, time.Second)
 				_ = conn.Write(writeCtx, websocket.MessageText, message)

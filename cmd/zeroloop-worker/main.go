@@ -201,6 +201,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		BaseURL:        centerBase,
 		Post:           sess.Post,
 		InspectContext: sess.ContextUsage,
+		RequestCompact: sess.RequestCompact,
 	}
 	if renewal != nil {
 		client.CertificateChanged = renewal.Changed

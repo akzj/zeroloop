@@ -130,6 +130,12 @@ func receiveAgentState(identity *centeridentity.Authenticator, store *storeclien
 			http.Error(w, "invalid update", http.StatusBadRequest)
 			return
 		}
+		switch update.CompactResult {
+		case "", "compacted", "empty", "failed":
+		default:
+			http.Error(w, "invalid compaction result", 400)
+			return
+		}
 		switch update.State {
 		case protocol.AgentRunning, protocol.AgentWaiting, protocol.AgentStopped, protocol.AgentCompacting:
 		default:

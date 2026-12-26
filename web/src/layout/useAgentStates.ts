@@ -19,6 +19,9 @@ export function useAgentStates() {
             !states.includes(update.state)) return
         const key = agentStateKey(update.workspace_id, update.agent_id)
         const state: AgentState = update.state
+        if (['compacted', 'empty', 'failed'].includes(update.compact_result)) {
+          window.dispatchEvent(new CustomEvent('agent-compact-result', { detail: { key, result: update.compact_result } }))
+        }
         setObserved(previous => previous[key] === state ? previous : { ...previous, [key]: state })
       } catch {
         // The next observation can still update the display.

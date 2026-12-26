@@ -12,7 +12,6 @@ import (
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
-	"github.com/akzj/zeroloop/protocol"
 	"github.com/coder/websocket"
 )
 
@@ -33,7 +32,7 @@ type session struct {
 
 	contextMu      sync.Mutex
 	contextID      uint64
-	contextPending map[uint64]chan []protocol.AgentContext
+	contextPending map[uint64]chan centerprotocol.WorkerContextReply
 }
 type delivery struct {
 	batch  []centerprotocol.InboxDelivery
@@ -74,7 +73,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	id := principal.Node().ID
 	s := &session{
 		principal: principal, conn: conn, send: make(chan delivery), closed: make(chan struct{}),
-		contextPending: make(map[uint64]chan []protocol.AgentContext),
+		contextPending: make(map[uint64]chan centerprotocol.WorkerContextReply),
 	}
 	h.mu.Lock()
 	if h.sessions[id] != nil {

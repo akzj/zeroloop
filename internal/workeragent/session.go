@@ -158,6 +158,21 @@ func (s *Session) postInboxEvent(ctx context.Context, ref engine.AgentRef, event
 	return err
 }
 
+func (s *Session) RequestCompact(ctx context.Context, ref protocol.AgentRef) string {
+	if !idPattern.MatchString(string(ref.WorkspaceID)) || !idPattern.MatchString(string(ref.AgentID)) {
+		return "unavailable"
+	}
+	err := s.eng.RequestCompact(ctx, ref)
+	switch {
+	case err == nil:
+		return "accepted"
+	case errors.Is(err, engine.ErrNotFound):
+		return "empty"
+	default:
+		return "unavailable"
+	}
+}
+
 // ContextUsage reads the last provider sample without activating an Agent.
 func (s *Session) ContextUsage(ctx context.Context, workspace protocol.WorkspaceID, agents []protocol.AgentID) []protocol.AgentContext {
 	items := make([]protocol.AgentContext, 0, len(agents))

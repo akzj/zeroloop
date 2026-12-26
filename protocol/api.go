@@ -74,6 +74,7 @@ const (
 )
 
 type AgentStateChange struct {
+	CompactResult string `json:"compact_result,omitempty"`
 	AgentRef
 	State AgentState `json:"state"`
 }

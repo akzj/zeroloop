@@ -28,9 +28,10 @@ type engine struct {
 }
 
 type agent struct {
-	mu      sync.Mutex
-	cancel  context.CancelFunc
-	failure string
+	compacting bool // protected by mu
+	mu         sync.Mutex
+	cancel     context.CancelFunc
+	failure    string
 
 	// Protected by the engine mutex. Short API operations borrow the same
 	// record as the runner so same-Agent changes remain serialized.
@@ -141,6 +142,39 @@ func (e *engine) Post(ctx context.Context, ref AgentRef, event Event) (EventSeq,
 		e.notify()
 	}
 	return seq, err
+}
+
+func (e *engine) RequestCompact(ctx context.Context, ref AgentRef) error {
+	if err := e.begin(); err != nil {
+		return err
+	}
+	defer e.work.Done()
+	if e.options.UpdateContext == nil {
+		return ErrInvalidState
+	}
+	a := e.borrow(ref)
+	defer e.release(ref, a)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	record, err := e.options.Store.Load(ctx, ref)
+	if err != nil {
+		return err
+	}
+	cp := record.Checkpoint
+	if cp.State == Stopped || cp.Failure != "" {
+		return ErrInvalidState
+	}
+	if cp.CompactRequested || a.compacting {
+		return nil
+	}
+	if cp.HistoryThrough == 0 {
+		return ErrNotFound
+	}
+	cp.CompactRequested = true
+	if _, err = e.options.Store.Commit(ctx, ref, record.Revision, cp, nil); err == nil {
+		e.notify()
+	}
+	return err
 }
 
 func validateEvent(event Event) error {
@@ -302,6 +336,7 @@ func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool) err
 		if next.State == Stopped {
 			return nil
 		}
+		next.CompactRequested, next.CompactOnly = false, false
 		next.State, next.ResumeRequested, next.Failure = Stopped, false, ""
 	}
 	if _, err := e.options.Store.Commit(ctx, ref, record.Revision, next, nil); err != nil {

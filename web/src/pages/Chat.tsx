@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { MessageMarkdown } from './MessageMarkdown'
-import { getImageKey, getImageViewer, postMessage, readViewerMessage, type MessageContent } from '../api'
+import { compactAgent, getImageKey, getImageViewer, postMessage, readViewerMessage, type MessageContent } from '../api'
 import { prepareImages, type SealedImages } from '../imageBundle'
 import type { AgentEvents } from '../layout/useAgentEvents'
 import { useCatalog } from '../layout/catalog'
@@ -9,6 +9,7 @@ import { AgentExecutorDialog } from '../layout/AgentExecutorDialog'
 import { AgentStateBadge } from '../layout/AgentStateBadge'
 import { agentStateKey, type AgentState } from '../layout/useAgentStates'
 import styles from './Chat.module.css'
+import { chatAction } from './chatAction'
 
 export function Chat() {
   const { ws = '', agent = '' } = useParams<{ ws: string; agent: string }>()
@@ -24,6 +25,24 @@ function Conversation({ workspace, agent, name, state, events }: {
   const { transcript: { messages }, loading, error: loadError, addReceipt } = events
   const [text, setText] = useState('')
   const [sendError, setSendError] = useState<string | null>(null)
+  const [compactNotice, setCompactNotice] = useState('')
+  const compactResultSeen = useRef(false)
+  useEffect(() => {
+    function onResult(event: Event) {
+      const { key, result } = (event as CustomEvent).detail
+      if (key !== agentStateKey(workspace, agent)) return
+      compactResultSeen.current = true
+      setCompactNotice(result === 'compacted' ? 'Context compacted.' :
+        result === 'empty' ? 'Nothing to compact yet.' : 'Context compaction failed. Try /compact again.')
+    }
+    window.addEventListener('agent-compact-result', onResult)
+    return () => window.removeEventListener('agent-compact-result', onResult)
+  }, [workspace, agent])
+  useEffect(() => {
+    if (!compactNotice) return
+    const timeout = window.setTimeout(() => setCompactNotice(''), 6000)
+    return () => window.clearTimeout(timeout)
+  }, [compactNotice])
   const [busy, setBusy] = useState(false)
   const [files, setFiles] = useState<File[]>([])
   const [viewer, setViewer] = useState('')
@@ -78,6 +97,23 @@ function Conversation({ workspace, agent, name, state, events }: {
     setBusy(true)
     setSendError(null)
     try {
+      const action = chatAction(body, files.length)
+      if (action !== 'message') {
+        if (action === 'invalid') {
+          setSendError('Use /compact without arguments or attachments.')
+          return
+        }
+        compactResultSeen.current = false
+        setCompactNotice('')
+        const { status } = await compactAgent(workspace, agent, controller.signal)
+        if (controller.signal.aborted) return
+        if (!compactResultSeen.current) {
+          setCompactNotice(status === 'empty' ? 'Nothing to compact yet.' : 'Context compaction requested.')
+        }
+        setText('')
+        sending.current = null
+        return
+      }
       if (sending.current?.text !== body || sending.current.files !== files) {
         sending.current = { text: body, id: crypto.randomUUID(), files }
       }
@@ -162,6 +198,18 @@ function Conversation({ workspace, agent, name, state, events }: {
       </div>
 
       <div className={styles.composerArea}>
+        {state === 'compacting' && (
+          <div className={styles.compacting} role="status">
+            <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor"
+              strokeWidth="1.5" strokeLinecap="round" aria-hidden="true">
+              <path d="M2.5 3v11.5a3 3 0 0 0 3 3H9M11 2.5h3.5a3 3 0 0 1 3 3V17M7 8h6M7 12h4" />
+              <circle cx="2.5" cy="3" r="1.1" fill="currentColor" />
+              <circle cx="17.5" cy="17" r="1.1" fill="currentColor" />
+            </svg>
+            <span>Compacting context · This can take a few minutes</span>
+          </div>
+        )}
+        {state !== 'compacting' && compactNotice && <div className={styles.compacting} role="status">{compactNotice}</div>}
         {sendError && <p className={styles.chatError} role="alert">{sendError}</p>}
         <div className={styles.attachments}>
           {files.map((file, index) => <LocalImage key={index} file={file} disabled={busy}
@@ -177,7 +225,7 @@ function Conversation({ workspace, agent, name, state, events }: {
           <textarea
             className={styles.editor}
             aria-label="Message"
-            placeholder={`Message ${name}…`}
+            placeholder={`Message ${name}… or /compact`}
             value={text}
             onChange={e => setText(e.target.value)}
             onKeyDown={e => {
@@ -193,7 +241,7 @@ function Conversation({ workspace, agent, name, state, events }: {
           />
           <div className={styles.composeActions}>
             <button type="button" disabled={busy || files.length >= 4} onClick={() => picker.current?.click()}>+ Image</button>
-            <button type="submit" disabled={busy || (!text.trim() && !files.length)}>{busy ? 'Sending…' : 'Send encrypted ↑'}</button>
+            <button type="submit" disabled={busy || (!text.trim() && !files.length)}>{busy ? 'Sending…' : text.trim() === '/compact' ? 'Compact ↑' : 'Send encrypted ↑'}</button>
           </div>
         </form>
       </div>

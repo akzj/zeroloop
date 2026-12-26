@@ -186,6 +186,12 @@ export function listToolCalls(workspaceId: string, agentId: string, signal?: Abo
   return api(`/v1/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}/tool-calls`, { signal })
 }
 
+export function compactAgent(ws: string, agent: string, signal: AbortSignal) {
+  return api<{ status: 'accepted' | 'empty' }>(`/v1/workspaces/${encodeURIComponent(ws)}/agents/${encodeURIComponent(agent)}/compact`, {
+    method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: '{}',
+  })
+}
+
 export async function getImageViewer(ws: string, agent: string, signal: AbortSignal): Promise<string> {
   const { viewer } = await api<{ viewer: string }>(`/v1/workspaces/${encodeURIComponent(ws)}/agents/${encodeURIComponent(agent)}/image-config`, { signal, cache: 'no-store' })
   const url = new URL(viewer)

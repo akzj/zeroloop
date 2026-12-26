@@ -5,14 +5,16 @@ import "github.com/akzj/zeroloop/protocol"
 const MaxContextAgents = 64
 
 type WorkerContextRequest struct {
+	Compact   bool                 `json:"compact,omitempty"`
 	RequestID uint64               `json:"context_request_id"`
 	Workspace protocol.WorkspaceID `json:"workspace_id"`
 	Agents    []protocol.AgentID   `json:"agent_ids"`
 }
 
 type WorkerContextReply struct {
-	RequestID uint64                  `json:"context_request_id"`
-	Usage     []protocol.AgentContext `json:"usage"`
+	CompactStatus string                  `json:"compact_status,omitempty"`
+	RequestID     uint64                  `json:"context_request_id"`
+	Usage         []protocol.AgentContext `json:"usage"`
 }
 
 const WorkerSubprotocol = "zeroloop.worker.v4"

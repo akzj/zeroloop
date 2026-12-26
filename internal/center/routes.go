@@ -44,6 +44,7 @@ func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, even
 	agents := workspaces.Group("/:ws/agents")
 	getHTTP(agents, "", chatListAgents(web, store))
 	agents.POST("", serveHTTP(chatCreateAgent(web, store)))
+	agents.POST("/:agent/compact", serveHTTP(compactAgentHandler(web, store, workers, c.WebOrigin)))
 	getHTTP(agents, "/:agent/messages", chatListMessages(web, store))
 	agents.GET("/:agent/events", serveHTTP(chatEvents(web, events)))
 	getHTTP(agents, "/:agent/image-config", imageUpload(web, store, c.WebOrigin, c.ViewerOrigin, true))

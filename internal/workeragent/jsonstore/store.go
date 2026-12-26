@@ -207,7 +207,7 @@ func (s *Store) ContextUsage(ctx context.Context, ref protocol.AgentRef) (*model
 func runnable(r *record) bool {
 	cp := r.Checkpoint
 	return cp.FailureNoticeID != "" || cp.State == checkpoint.Running || (cp.State == checkpoint.Waiting && cp.Failure == "" &&
-		(cp.ResumeRequested || len(r.Pending) != 0))
+		(cp.CompactRequested || cp.ResumeRequested || len(r.Pending) != 0))
 }
 
 // The record is authoritative. Publish the durable hint before making work

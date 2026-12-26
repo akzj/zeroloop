@@ -258,3 +258,89 @@ func TestFailedModelInputRemainsProtectedAfterRestart(t *testing.T) {
 		t.Fatalf("successful retry did not advance input boundary: %+v (%v)", record.Checkpoint, err)
 	}
 }
+
+func TestManualCompactAtBoundary(t *testing.T) {
+	for _, mode := range []string{"idle", "running", "wait", "new mail"} {
+		t.Run(mode, func(t *testing.T) {
+			store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
+			started := make(chan struct{})
+			release := make(chan struct{})
+			compact := make(chan struct{}, 2)
+			finish := make(chan struct{})
+			calls := 0
+			opts := optionsFor(store, func(ctx context.Context, in modelInput) (engine.ModelOutput, error) {
+				calls++
+				if calls == 1 {
+					close(started)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return engine.ModelOutput{}, ctx.Err()
+					}
+					if mode == "running" {
+						return output(engine.Message{Kind: engine.AssistantMessage, Payload: json.RawMessage(`"progress"`)}), nil
+					}
+				} else if mode != "running" && mode != "new mail" {
+					t.Error("manual request started an extra chat turn")
+				}
+				if calls == 2 && mode == "new mail" && in.Messages[len(in.Messages)-1].EventID != "new" {
+					t.Error("lost new mail")
+				}
+				return wait(), nil
+			})
+			opts.UpdateContext = func(ctx context.Context, in engine.ModelInput, _ *modelcontext.Usage, apply func(string, []history.Seq) error) {
+				if !in.ManualCompact {
+					return
+				}
+				engine.SetCompacting(ctx, true)
+				compact <- struct{}{}
+				select {
+				case <-finish:
+				case <-ctx.Done():
+					return
+				}
+				if err := apply("manual summary", nil); err != nil {
+					t.Error(err)
+				}
+			}
+			eng := newEngine(t, opts)
+			createAgent(t, eng, agent)
+			if err := eng.RequestCompact(t.Context(), agent); !errors.Is(err, engine.ErrNotFound) {
+				t.Fatalf("empty: %v", err)
+			}
+			post(t, eng, agent, engine.Event{ID: "first", Kind: engine.UserMessage})
+			receive(t, started)
+			busy := mode == "running" || mode == "wait"
+			if !busy {
+				close(release)
+				awaitState(t, eng, agent, engine.Waiting)
+			}
+			if err := eng.RequestCompact(t.Context(), agent); err != nil {
+				t.Fatal(err)
+			}
+			if busy {
+				close(release)
+			}
+			receive(t, compact)
+			if err := eng.RequestCompact(t.Context(), agent); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "new mail" {
+				post(t, eng, agent, engine.Event{ID: "new", Kind: engine.UserMessage})
+			}
+			close(finish)
+			awaitState(t, eng, agent, engine.Waiting)
+			record, err := store.Load(t.Context(), agent)
+			if err != nil || record.Checkpoint.ContextSummary != "manual summary" || record.Checkpoint.CompactRequested || record.Checkpoint.CompactOnly || len(compact) > 0 {
+				t.Fatalf("manual compact: %+v %v", record.Checkpoint, err)
+			}
+			want := 1
+			if mode == "running" || mode == "new mail" {
+				want = 2
+			}
+			if calls != want {
+				t.Fatalf("got %d model turns, want %d", calls, want)
+			}
+		})
+	}
+}

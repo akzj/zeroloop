@@ -53,6 +53,8 @@ func (s snapshot) ReadAfter(ctx context.Context, after history.Seq) ([]history.E
 }
 
 type Input struct {
+	// ManualCompact bypasses the automatic threshold in the context update hook.
+	ManualCompact bool
 	// Turn is the one-based inference number in this activation, for diagnostics only.
 	Turn       uint64
 	Agent      protocol.AgentRef

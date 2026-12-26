@@ -123,7 +123,8 @@ func (e *engine) claim(ref AgentRef, a *agent) (context.Context, bool) {
 		if err != nil {
 			return nil, false
 		}
-		if !cp.ResumeRequested && pending == 0 {
+		cp.CompactOnly = cp.CompactRequested && !cp.ResumeRequested && pending == 0
+		if !cp.CompactRequested && !cp.ResumeRequested && pending == 0 {
 			return nil, true
 		}
 		cp.State, cp.ResumeRequested = Running, false
@@ -164,6 +165,15 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if prepared.Checkpoint.CompactRequested {
+			if err := e.finishCompact(ctx, ref, a); err != nil {
+				return err
+			}
+			if prepared.Checkpoint.CompactOnly {
+				return nil
+			}
+		}
+		input.ManualCompact = false
 		input.Turn = turn
 		output, err := e.options.Model.Generate(ctx, input)
 		if traceErr := e.recordExchange(ctx, ref, a, output.Exchange); traceErr != nil && err == nil {
@@ -193,22 +203,59 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 	return ctx.Err()
 }
 
+// A manual-only activation never generates a chat turn. Pending mail arriving
+// during compaction keeps the agent runnable for its next dispatch.
+func (e *engine) finishCompact(ctx context.Context, ref AgentRef, a *agent) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	record, err := e.running(ctx, ref)
+	if err != nil {
+		return err
+	}
+	cp := record.Checkpoint
+	if cp.CompactOnly {
+		pending, err := e.options.Store.PendingCount(ctx, ref, cp.ConsumedThrough)
+		if err != nil {
+			return err
+		}
+		if pending == 0 {
+			cp.State = Waiting
+		}
+	}
+	cp.CompactOnly, cp.CompactRequested = false, false
+	if _, err = e.options.Store.Commit(ctx, ref, record.Revision, cp, nil); err != nil {
+		return err
+	}
+	if cp.State == Waiting {
+		e.reportState(ref, protocol.AgentWaiting)
+	}
+	return nil
+}
+
 func (e *engine) updateContext(ctx context.Context, ref AgentRef, a *agent, record AgentRecord) ModelInput {
 	cp := record.Checkpoint
 	input := e.modelInput(ref, cp)
 	update := e.options.UpdateContext
-	if update == nil || len(cp.Deliveries) != 0 || cp.ContextUsage == nil {
+	if update == nil || len(cp.Deliveries) != 0 || (cp.ContextUsage == nil && !cp.CompactRequested) {
 		return input
 	}
-	usage := *cp.ContextUsage
+	var usage modelcontext.Usage
+	if cp.ContextUsage != nil {
+		usage = *cp.ContextUsage
+	}
+	input.ManualCompact = cp.CompactRequested
 	compacting := false
 	setCompacting := func(active bool) {
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		if ctx.Err() != nil || active == compacting {
+		if active == compacting {
 			return
 		}
 		compacting = active
+		a.compacting = active
+		if ctx.Err() != nil {
+			return
+		}
 		if active {
 			e.reportState(ref, protocol.AgentCompacting)
 		} else {
@@ -246,6 +293,9 @@ func (e *engine) prepare(ctx context.Context, ref AgentRef, a *agent) (AgentReco
 	events, err := e.options.Store.ReadAfter(ctx, ref, next.ConsumedThrough)
 	if err != nil {
 		return AgentRecord{}, err
+	}
+	if len(events) > 0 {
+		next.CompactOnly = false
 	}
 	messages := make([]Message, 0, len(events))
 	for _, event := range events {
@@ -476,6 +526,7 @@ func (e *engine) failLocked(ref AgentRef, a *agent, failure error) bool {
 	// Keep the agent waiting so a restart or new event can continue without an
 	// explicit Stop. Only Stop() parks an agent in stopped.
 	next := record.Checkpoint
+	next.CompactRequested, next.CompactOnly = false, false
 	next.State, next.ResumeRequested, next.Failure = Waiting, false, message
 	if e.options.ReportRunFailure != nil {
 		next.FailureNoticeID = rand.Text()

@@ -67,6 +67,8 @@ type Engine interface {
 	CreateWorkspace(context.Context, WorkspaceID) error
 	CreateAgent(context.Context, AgentRef) error
 	Post(context.Context, AgentRef, Event) (EventSeq, error)
+	// RequestCompact schedules one context update at the next safe boundary.
+	RequestCompact(context.Context, AgentRef) error
 	Status(context.Context, AgentRef) (Status, error)
 	Stop(context.Context, AgentRef) error
 	Resume(context.Context, AgentRef) error

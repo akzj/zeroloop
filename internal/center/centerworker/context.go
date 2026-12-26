@@ -15,28 +15,38 @@ import (
 // ContextUsage reads a bounded batch over the authenticated Worker connection.
 // Responses are independent of the durable inbox acknowledgements.
 func (h *Hub) ContextUsage(ctx context.Context, worker string, workspace protocol.WorkspaceID, agents []protocol.AgentID) ([]protocol.AgentContext, error) {
+	reply, err := h.contextRequest(ctx, worker, workspace, agents, false)
+	return reply.Usage, err
+}
+
+func (h *Hub) RequestCompact(ctx context.Context, worker string, ref protocol.AgentRef) (string, error) {
+	reply, err := h.contextRequest(ctx, worker, ref.WorkspaceID, []protocol.AgentID{ref.AgentID}, true)
+	return reply.CompactStatus, err
+}
+
+func (h *Hub) contextRequest(ctx context.Context, worker string, workspace protocol.WorkspaceID, agents []protocol.AgentID, compact bool) (centerprotocol.WorkerContextReply, error) {
 	h.mu.Lock()
 	s := h.sessions[worker]
 	h.mu.Unlock()
 	if s == nil {
-		return nil, ErrNoWorker
+		return centerprotocol.WorkerContextReply{}, ErrNoWorker
 	}
 	if workspace == "" || len(agents) == 0 || len(agents) > centerprotocol.MaxContextAgents {
-		return nil, errors.New("invalid context request")
+		return centerprotocol.WorkerContextReply{}, errors.New("invalid context request")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if err := h.Identity.Recheck(ctx, s.principal); err != nil {
-		return nil, ErrNoWorker
+		return centerprotocol.WorkerContextReply{}, ErrNoWorker
 	}
 	s.contextMu.Lock()
 	if len(s.contextPending) >= 16 {
 		s.contextMu.Unlock()
-		return nil, errors.New("worker context queries are busy")
+		return centerprotocol.WorkerContextReply{}, errors.New("worker context queries are busy")
 	}
 	s.contextID++
 	id := s.contextID
-	result := make(chan []protocol.AgentContext, 1)
+	result := make(chan centerprotocol.WorkerContextReply, 1)
 	s.contextPending[id] = result
 	s.contextMu.Unlock()
 	defer func() {
@@ -45,27 +55,27 @@ func (h *Hub) ContextUsage(ctx context.Context, worker string, workspace protoco
 		s.contextMu.Unlock()
 	}()
 
-	raw, err := json.Marshal(centerprotocol.WorkerContextRequest{RequestID: id, Workspace: workspace, Agents: agents})
+	raw, err := json.Marshal(centerprotocol.WorkerContextRequest{RequestID: id, Workspace: workspace, Agents: agents, Compact: compact})
 	if err != nil {
-		return nil, err
+		return centerprotocol.WorkerContextReply{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return centerprotocol.WorkerContextReply{}, err
 	}
 	// Browser cancellation stops waiting for the reply without canceling the shared socket write.
 	writeCtx, stopWrite := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	err = s.conn.Write(writeCtx, websocket.MessageText, raw)
 	stopWrite()
 	if err != nil {
-		return nil, err
+		return centerprotocol.WorkerContextReply{}, err
 	}
 	select {
 	case usage := <-result:
 		return usage, nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return centerprotocol.WorkerContextReply{}, ctx.Err()
 	case <-s.closed:
-		return nil, ErrNoWorker
+		return centerprotocol.WorkerContextReply{}, ErrNoWorker
 	}
 }
 
@@ -74,6 +84,6 @@ func (s *session) receiveContext(reply centerprotocol.WorkerContextReply) {
 	defer s.contextMu.Unlock()
 	if result := s.contextPending[reply.RequestID]; result != nil {
 		delete(s.contextPending, reply.RequestID)
-		result <- reply.Usage
+		result <- reply
 	}
 }

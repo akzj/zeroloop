@@ -46,6 +46,8 @@ type ModelExchange struct {
 }
 
 type Checkpoint struct {
+	CompactRequested  bool              `json:"compact_requested,omitempty"`
+	CompactOnly       bool              `json:"compact_only,omitempty"`
 	State             State             `json:"state"`
 	ResumeRequested   bool              `json:"resume_requested,omitempty"`
 	Failure           string            `json:"failure,omitempty"`

@@ -14,9 +14,16 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/protocol"
 )
 
 func TestResponsesSessionCompactsAtThreshold(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		t.Run(fmt.Sprintf("manual=%v", manual), func(t *testing.T) { testCompact(t, manual) })
+	}
+}
+
+func testCompact(t *testing.T, manual bool) {
 	var requests atomic.Int32
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -64,7 +71,7 @@ func TestResponsesSessionCompactsAtThreshold(t *testing.T) {
 					t.Error("already processed recent input was protected")
 				}
 			}
-			if !found {
+			if !manual && !found {
 				t.Error("next-turn was not marked as protected new input")
 			}
 			text = `{"blocks_to_remove":["1","7"],"summary":"saved memory"}`
@@ -93,15 +100,42 @@ func TestResponsesSessionCompactsAtThreshold(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
+	limit := int64(10)
+	if manual {
+		limit = 0
+	}
+	result := make(chan string, 2)
 	session, err := Open(ctx, Config{
 		Provider: "responses", BaseURL: srv.URL + "/v1", Model: "fixture", ReasoningEffort: "medium",
-		CAFile: ca, Timeout: 5 * time.Second, AutoCompactLimit: 10,
+		CAFile: ca, Timeout: 5 * time.Second, AutoCompactLimit: limit,
+		OnStateChange: func(change protocol.AgentStateChange) {
+			if change.CompactResult != "" {
+				result <- change.CompactResult
+			}
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer session.Close(ctx)
 	for _, text := range []string{"old-one", "keep-middle", "old-three", "keep-four", "keep-five", "recent-six", "next-turn"} {
+		if manual && text == "next-turn" {
+			ref := protocol.AgentRef{WorkspaceID: "ws", AgentID: "agent"}
+			if got := session.RequestCompact(ctx, ref); got != "accepted" {
+				t.Fatalf("compact: %s", got)
+			}
+			select {
+			case outcome := <-result:
+				if outcome != "compacted" {
+					t.Fatalf("outcome=%s", outcome)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("missing manual result")
+			}
+			if got := requests.Load(); got != 7 {
+				t.Fatalf("requests after manual compact: %d", got)
+			}
+		}
 		if reply, err := session.testMessage(ctx, "ws", "agent", text, centerpolicy.Subject{}); err != nil || reply != "answer" {
 			t.Fatalf("%s: reply=%q err=%v", text, reply, err)
 		}

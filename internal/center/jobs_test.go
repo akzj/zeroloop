@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"github.com/akzj/zeroloop/internal/store/storetest"
 	"io"
 	"log"
 	"math/big"
@@ -62,9 +63,7 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 	req := centerpolicy.Request{
 		User: owner, WorkspaceID: "ws1", AgentID: "agent", ExecutorID: "node-a", Operation: "shell",
 	}
-	if _, err := s.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: storeprotocol.Grant{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
-		t.Fatal(err)
-	}
+	storetest.Authorize(t, s, req)
 
 	workerRoots := x509.NewCertPool()
 	workerRoots.AddCert(workerLeaf)
@@ -295,9 +294,7 @@ func TestJobsRejectTamperedEnvelope(t *testing.T) {
 	req := centerpolicy.Request{
 		User: owner, WorkspaceID: "ws1", AgentID: "agent", ExecutorID: "node-a", Operation: "shell",
 	}
-	if _, err := s.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: storeprotocol.Grant{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
-		t.Fatal(err)
-	}
+	storetest.Authorize(t, s, req)
 	workerRoots := x509.NewCertPool()
 	workerRoots.AddCert(workerLeaf)
 	workerAuth, err := centeridentity.New(s, centeridentity.Worker, "edge.fixture")

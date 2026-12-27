@@ -5,6 +5,7 @@ import (
 	"context"
 	"github.com/akzj/zeroloop/internal/event"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
@@ -24,43 +25,43 @@ func (k executorOperation) settingsKey(workspaceID, agentID string) string {
 type executionGrant struct {
 	storeprotocol.Grant
 	configurable bool
+	userExpiry   time.Time
 }
 
 func (g executionGrant) allows() bool {
 	return g.UserAllows && g.AgentAllows && g.ExecutorAllows
 }
 
-// Direct grants provide the existing default. A delegation provides an
-// opt-in, and a direct denial takes precedence over a delegation.
+// A fresh parent ID prevents old opt-ins from resurfacing after re-grant.
+func grantPrefix(id uint64) string { return "user/" + strconv.FormatUint(id, 10) + "/" }
+func (g executionGrant) key(k executorOperation, ws, agent string) string {
+	return grantPrefix(g.ID) + k.settingsKey(ws, agent)
+}
+
+func (d snapshot) hasUserAccess(user centerpolicy.Subject, executor string, now time.Time) bool {
+	for _, v := range d.Policy.Delegations {
+		if v.User == user && v.WorkspaceID == "" && v.ExecutorID == executor && v.Operation == centerpolicy.OperationShell && (v.ExpiresAt.IsZero() || now.Before(v.ExpiresAt)) {
+			return true
+		}
+	}
+	return false
+}
+
 func (j *JSON) agentGrants(user centerpolicy.Subject, workspaceID, agentID string) map[executorOperation]executionGrant {
 	s, now := j.state, j.now()
 	grants := make(map[executorOperation]executionGrant)
 	for _, d := range s.Policy.Delegations {
-		if d.Operation == centerpolicy.OperationShell && d.User == user && d.WorkspaceID == workspaceID {
-			grants[executorOperation{d.ExecutorID, d.Operation}] = executionGrant{
-				Grant:        storeprotocol.Grant{Revision: d.Revision, UserAllows: true, ExecutorAllows: true},
-				configurable: true,
-			}
+		if d.User != user || d.Operation != centerpolicy.OperationShell || d.WorkspaceID != "" || (!d.ExpiresAt.IsZero() && !now.Before(d.ExpiresAt)) {
+			continue
 		}
-	}
-	for _, g := range s.Policy.Grants {
-		r := g.Request
-		if r.Operation == centerpolicy.OperationShell && r.User == user && r.WorkspaceID == workspaceID && r.AgentID == agentID {
-			grants[executorOperation{r.ExecutorID, r.Operation}] = executionGrant{
-				Grant: g, configurable: g.UserAllows && g.AgentAllows && g.ExecutorAllows,
-			}
+		k := executorOperation{d.ExecutorID, d.Operation}
+		g := executionGrant{Grant: storeprotocol.Grant{ID: d.ID, Revision: d.Revision, UserAllows: true, ExecutorAllows: true}, configurable: true, userExpiry: d.ExpiresAt}
+		key := g.key(k, workspaceID, agentID)
+		if enabled, set := s.AgentAccess[key]; set {
+			end := s.AccessExpiry[key]
+			g.AgentAllows = enabled && end.IsZero() || now.Before(end)
 		}
-	}
-	for k, g := range grants {
-		key := k.settingsKey(workspaceID, agentID)
-		if enabled, set := s.AgentAccess[key]; set && g.configurable {
-			expiry := s.AccessExpiry[key]
-			g.AgentAllows = enabled
-			if !expiry.IsZero() {
-				g.AgentAllows = now.Before(expiry)
-			}
-			grants[k] = g
-		}
+		grants[k] = g
 	}
 	return grants
 }
@@ -104,7 +105,7 @@ func (j *JSON) permission(q storeprotocol.AgentExecutorAccessRequest, k executor
 	profile := j.state.ExecutorProfiles[k.executorID]
 	session := j.state.Sessions[k.executorID]
 	return storeprotocol.AgentExecutorPermission{ExecutorID: node.ID, ExecutorName: node.Name, Operation: k.operation, Enabled: g.allows(), PolicyRevision: g.Revision,
-		Online: session.Epoch != 0 && !session.Closed, Environment: profile.Environment, Purpose: profile.Purpose, ExpiresAt: j.state.AccessExpiry[k.settingsKey(q.WorkspaceID, q.AgentID)]}
+		Online: session.Epoch != 0 && !session.Closed, Environment: profile.Environment, Purpose: profile.Purpose, UserExpiresAt: g.userExpiry, ExpiresAt: j.state.AccessExpiry[g.key(k, q.WorkspaceID, q.AgentID)]}
 }
 
 func (j *JSON) SetAgentExecutorAccess(ctx context.Context, q storeprotocol.AgentExecutorAccessUpdate) (storeprotocol.AgentExecutorPermission, error) {
@@ -137,7 +138,7 @@ func (j *JSON) SetAgentExecutorAccess(ctx context.Context, q storeprotocol.Agent
 		if op.executorID != q.ExecutorID || !g.configurable || (!q.RevokeAll && op != k) {
 			continue
 		}
-		key := op.settingsKey(q.WorkspaceID, q.AgentID)
+		key := g.key(op, q.WorkspaceID, q.AgentID)
 		// A temporary lease must not become permanent if its deadline is missing.
 		next.AgentAccess[key] = q.Enabled && q.DurationMinutes == 0
 		delete(next.AccessExpiry, key)
@@ -147,6 +148,10 @@ func (j *JSON) SetAgentExecutorAccess(ctx context.Context, q storeprotocol.Agent
 				start = old
 			}
 			next.AccessExpiry[key] = start.Add(time.Duration(q.DurationMinutes) * time.Minute)
+		}
+		if q.Enabled && !g.userExpiry.IsZero() && (q.DurationMinutes == 0 || next.AccessExpiry[key].After(g.userExpiry)) {
+			next.AgentAccess[key] = false
+			next.AccessExpiry[key] = g.userExpiry
 		}
 	}
 	// A renewal after a lapse must never resurrect jobs from the previous lease.
@@ -169,9 +174,15 @@ func (j *JSON) SetAgentExecutorAccess(ctx context.Context, q storeprotocol.Agent
 }
 
 func expiredAccess(s snapshot, auth centerpolicy.Request, now time.Time) bool {
-	key := executorOperation{auth.ExecutorID, auth.Operation}.settingsKey(auth.WorkspaceID, auth.AgentID)
-	end := s.AccessExpiry[key]
-	return !end.IsZero() && !now.Before(end)
+	for _, d := range s.Policy.Delegations {
+		if d.WorkspaceID != "" || d.User != auth.User || d.ExecutorID != auth.ExecutorID || d.Operation != auth.Operation {
+			continue
+		}
+		key := grantPrefix(d.ID) + executorOperation{auth.ExecutorID, auth.Operation}.settingsKey(auth.WorkspaceID, auth.AgentID)
+		end := s.AccessExpiry[key]
+		return (!d.ExpiresAt.IsZero() && !now.Before(d.ExpiresAt)) || (!end.IsZero() && !now.Before(end)) || (!s.AgentAccess[key] && end.IsZero())
+	}
+	return true
 }
 
 func cancelQueued(next *snapshot, job storeprotocol.Job, changes []event.Event) []event.Event {

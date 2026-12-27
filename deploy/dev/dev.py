@@ -381,10 +381,10 @@ class Stack:
     def provision(self):
         browser = self.browser()
 
-        def call(path, value=None, origin=None):
+        def call(path, value=None, origin=None, method=None):
             origin = origin or self.center
             data = json.dumps(value).encode() if value is not None else None
-            req = urllib.request.Request(origin + path, data, {"Origin": origin, "Content-Type": "application/json"})
+            req = urllib.request.Request(origin + path, data, {"Origin": origin, "Content-Type": "application/json"}, method=method)
             with browser.open(req, timeout=10) as response:
                 return json.load(response)
 
@@ -448,22 +448,20 @@ class Stack:
         new_agent = not any(item["agent_id"] == AGENT for item in call(workspace_api))
         if new_agent:
             call(workspace_api, {"id": AGENT, "name": "development-agent"})
-        if new_agent or call("/v1/admin/policy")["revision"] == 0:
-            fixture_model = read(self.config / "deployment.json")["fixture_model"]
-            if fixture_model:
-                grant = {"action": "create", "grant": {
-                    "request": {"User": owner, "WorkspaceID": WORKSPACE, "AgentID": AGENT,
-                                "ExecutorID": EXECUTOR, "Operation": "shell"},
-                    "user_allows": True, "agent_allows": True, "executor_allows": True,
-                }}
-                for attempt in range(12):
-                    try:
-                        call("/v1/admin/policy/grant", grant)
-                        break
-                    except urllib.error.HTTPError as exc:
-                        if exc.code != 403 or attempt == 11:
-                            raise
-                        time.sleep(1)
+        # Never bootstrap Shell access for real model deployments or restore revoked grants.
+        if read(self.config / "deployment.json")["fixture_model"] and call("/v1/admin/policy")["revision"] == 0:
+            grant = {"action": "create", "delegation": {
+                "user": {k: owner[k] for k in ("Issuer", "ID")}, "executor_id": EXECUTOR, "operation": "shell"}}
+            for attempt in range(12):
+                try:
+                    result = call("/v1/admin/policy/delegation", grant)
+                    break
+                except urllib.error.HTTPError as exc:
+                    if exc.code != 403 or attempt == 11:
+                        raise
+                    time.sleep(1)
+            call(f"{workspace_api}/{AGENT}/executor-access", {"executor_id": EXECUTOR, "operation": "shell",
+                 "enabled": True, "expected": result["revision"]}, method="PATCH")
         print("Center and Viewer OIDC verified. Development workspace and node credentials are ready.")
 
     def up(self, model_path, worker_dev=False, migrate_worker_state=False, chat_images=False):

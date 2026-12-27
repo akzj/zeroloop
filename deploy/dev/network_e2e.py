@@ -266,7 +266,7 @@ def run(state, dex):
         for origin in (stack.center, stack.viewer, stack.enrollment):
             stack.login(browser, origin, True)
 
-        def request(origin, path, data=None, form=False):
+        def request(origin, path, data=None, form=False, method=None):
             body = None
             kind = "application/json"
             if data is not None:
@@ -275,7 +275,7 @@ def run(state, dex):
                     kind = "application/x-www-form-urlencoded"
                 else:
                     body = json.dumps(data).encode()
-            req = urllib.request.Request(origin + path, body, {"Origin": origin, "Content-Type": kind, "Accept": "application/json"})
+            req = urllib.request.Request(origin + path, body, {"Origin": origin, "Content-Type": kind, "Accept": "application/json"}, method=method)
             with browser.open(req, timeout=12) as response:
                 return response.read()
 
@@ -368,10 +368,10 @@ def run(state, dex):
         agent = agent_list + "/" + AGENT
         request(stack.center, "/v1/workspaces", {"id": WORKSPACE})
         request(stack.center, agent_list, {"id": AGENT, "name": "network-fixture"})
-        request(stack.center, "/v1/admin/policy/grant", {"action": "create", "grant": {
-            "request": {"User": owner, "WorkspaceID": WORKSPACE, "AgentID": AGENT,
-                        "ExecutorID": EXECUTOR, "Operation": "shell"},
-            "user_allows": True, "agent_allows": True, "executor_allows": True}})
+        result = json.loads(request(stack.center, "/v1/admin/policy/delegation", {"action": "create", "delegation": {
+            "user": owner, "executor_id": EXECUTOR, "operation": "shell"}}))
+        request(stack.center, agent + "/executor-access", {"executor_id": EXECUTOR, "operation": "shell",
+                "enabled": True, "expected": result["revision"]}, method="PATCH")
 
         worker_trust = []
         for name, node in (("worker", WORKER), ("replacement", REPLACEMENT_WORKER)):

@@ -24,7 +24,7 @@ type ContractStore interface {
 	storeprotocol.ReadyExecutors
 	storeprotocol.Dispatch
 	storeprotocol.SealedJobSubmitter
-	ChangePolicyGrant(context.Context, storeprotocol.PolicyGrantChange) (uint64, error)
+	AccessStore
 	CancelAgentJob(context.Context, storeprotocol.JobScope, string) (storeprotocol.Job, error)
 }
 
@@ -97,19 +97,10 @@ func CheckDispatch(t *testing.T, open Open) {
 		User:        centerpolicy.Subject{Issuer: "https://fixture.test", ID: "owner"},
 		WorkspaceID: "ws", AgentID: "agent", ExecutorID: "node", Operation: "shell",
 	}
-	grant := storeprotocol.Grant{Request: auth, UserAllows: true, AgentAllows: true, ExecutorAllows: true}
-	changeGrant := func(action storeprotocol.PolicyAction, expected uint64) uint64 {
-		t.Helper()
-		rev, err := s.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: action, Grant: grant, Expected: expected})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return rev
-	}
-	rev := changeGrant(storeprotocol.PolicyCreate, 0)
+	rev := Authorize(t, s, auth)
 	signed := []byte(`{"fixture":true}`)
 	content := centersecret.Envelope{Nonce: []byte("nonce"), Ciphertext: []byte("sealed"), WrappedKey: []byte("key")}
-	for _, id := range []string{"job", "cancelled"} {
+	for _, id := range []string{"old", "cancelled"} {
 		if _, err := s.SubmitSealedJob(ctx, storeprotocol.SealedJobSubmission{
 			Spec:     storeprotocol.JobSpec{ID: id, ExecutorID: "node", ContentRef: id + "-content", Authorization: auth},
 			Envelope: signed, Content: content,
@@ -119,7 +110,7 @@ func CheckDispatch(t *testing.T, open Open) {
 	}
 	// Observe publication at the Store boundary, independently of stream delivery.
 	expectHints(t, hints, func(e event.Event) bool {
-		return e.JobID == "job" && e.ExecutorID == "node"
+		return e.JobID == "old" && e.ExecutorID == "node"
 	}, event.JobAvailable, event.JobStateChanged)
 	scope := storeprotocol.JobScope{User: auth.User, WorkspaceID: auth.WorkspaceID, AgentID: auth.AgentID, ExecutorID: auth.ExecutorID}
 	if _, err := s.CancelAgentJob(ctx, scope, "cancelled"); err != nil {
@@ -134,11 +125,19 @@ func CheckDispatch(t *testing.T, open Open) {
 		t.Fatalf("ready executors %+v, %v", page, err)
 	}
 	q := storeprotocol.DispatchRequest{Session: session, DispatchID: "dispatch"}
-	changeGrant(storeprotocol.PolicyDelete, rev)
+	if _, err := s.ChangePolicyDelegation(ctx, storeprotocol.PolicyDelegationChange{Action: storeprotocol.PolicyDelete, Expected: rev, Delegation: storeprotocol.ExecutorDelegation{User: auth.User, ExecutorID: "node", Operation: "shell"}}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.PrepareDispatch(ctx, q); !errors.Is(err, storeprotocol.ErrNotFound) {
 		t.Fatalf("prepared a cancelled or unauthorized job: %v", err)
 	}
-	changeGrant(storeprotocol.PolicyCreate, 0)
+	Authorize(t, s, auth)
+	if old, err := s.Job(ctx, "old"); err != nil || old.State != storeprotocol.Cancelled {
+		t.Fatalf("old grant jobs: %+v %v", old, err)
+	}
+	if _, err := s.SubmitSealedJob(ctx, storeprotocol.SealedJobSubmission{Spec: storeprotocol.JobSpec{ID: "job", ExecutorID: "node", ContentRef: "job-content", Authorization: auth}, Envelope: signed, Content: content}); err != nil {
+		t.Fatal(err)
+	}
 	prepared, err := s.PrepareDispatch(ctx, q)
 	if err != nil || prepared.Job.Spec.ID != "job" || prepared.Job.State != storeprotocol.Claimed ||
 		prepared.Job.DispatchID != q.DispatchID || !prepared.Job.StartBy.After(time.Now()) || string(prepared.Signed) != string(signed) {

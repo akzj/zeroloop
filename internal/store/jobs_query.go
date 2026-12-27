@@ -126,7 +126,7 @@ func (j *JSON) executorsForAgent(scope storeprotocol.JobScope) []storeprotocol.A
 		executor.ID, executor.Name = node.ID, node.Name
 		profile := j.state.ExecutorProfiles[node.ID]
 		executor.Environment, executor.Purpose = profile.Environment, profile.Purpose
-		if end := j.state.AccessExpiry[k.settingsKey(scope.WorkspaceID, scope.AgentID)]; !end.IsZero() {
+		if end := j.state.AccessExpiry[grant.key(k, scope.WorkspaceID, scope.AgentID)]; !end.IsZero() {
 			if executor.ExpiresAt == nil {
 				executor.ExpiresAt = map[string]time.Time{}
 			}

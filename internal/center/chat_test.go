@@ -324,7 +324,7 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	doJSON(otherClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces/ws2/agents", `{"id":"agent","name":"bot"}`, http.StatusOK)
 	policyURL := cfg.WebOrigin + "/v1/admin/policy"
 	accessURL := cfg.WebOrigin + "/v1/workspaces/ws2/agents/agent/executor-access"
-	policy := fmt.Sprintf(`{"action":"create","delegation":{"user":{"Issuer":%q,"ID":"user-b"},"workspace_id":"ws2","executor_id":"exec-a","operation":"shell"}}`, idp.URL)
+	policy := fmt.Sprintf(`{"action":"create","delegation":{"user":{"Issuer":%q,"ID":"user-b"},"executor_id":"exec-a","operation":"shell"}}`, idp.URL)
 	doJSON(otherClient, http.MethodGet, policyURL, "", http.StatusForbidden)
 	doJSON(otherClient, http.MethodPost, policyURL+"/delegation", policy, http.StatusForbidden)
 	doJSON(ownerClient, http.MethodPost, policyURL+"/delegation", policy, http.StatusOK)
@@ -346,12 +346,13 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	doJSON(otherClient, http.MethodPatch, accessURL, `{"executor_id":"exec-a","operation":"shell","enabled":false,"expected":1}`, http.StatusOK)
 
 	direct := fmt.Sprintf(`{"action":"create","grant":{"request":{"User":{"Issuer":%q,"ID":"user-a"},"WorkspaceID":"ws1","AgentID":"agent","ExecutorID":"exec-a","Operation":"shell"},"user_allows":true,"agent_allows":true,"executor_allows":true}}`, idp.URL)
-	doJSON(ownerClient, http.MethodPost, policyURL+"/grant", direct, http.StatusOK)
+	doJSON(ownerClient, http.MethodPost, policyURL+"/grant", direct, http.StatusConflict)
+	doJSON(ownerClient, http.MethodPost, policyURL+"/delegation", strings.Replace(policy, "user-b", "user-a", 1), http.StatusOK)
 	doJSON(ownerClient, http.MethodPost, policyURL+"/delegation", strings.Replace(policy, `"action":"create"`, `"action":"delete","expected":1`, 1), http.StatusOK)
 	if raw := doJSON(otherClient, http.MethodGet, accessURL, "", http.StatusOK); string(bytes.TrimSpace(raw)) != "[]" {
 		t.Fatalf("deleted delegation still visible: %s", raw)
 	}
-	if raw := doJSON(ownerClient, http.MethodGet, policyURL, "", http.StatusOK); !bytes.Contains(raw, []byte(`"user_allows":true`)) {
+	if raw := doJSON(ownerClient, http.MethodGet, policyURL, "", http.StatusOK); !bytes.Contains(raw, []byte(`"ID":"user-a"`)) {
 		t.Fatalf("removing a delegation changed a different user's grant: %s", raw)
 	}
 

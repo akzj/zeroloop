@@ -25,9 +25,8 @@ func TestSealedSubmissionAndListJobsForUser(t *testing.T) {
 	auth := centerpolicy.Request{WorkspaceID: "ws1", AgentID: "agent", ExecutorID: "node-a", Operation: "shell"}
 	for id, subject := range map[string]centerpolicy.Subject{"job-a": user, "job-b": other} {
 		auth.User = subject
-		if _, err := s.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: storeprotocol.Grant{Request: auth, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
-			t.Fatal(err)
-		}
+		auth.WorkspaceID = "ws-" + subject.ID
+		storetest.Authorize(t, s, auth)
 		q := storetest.Submission(storeprotocol.JobSpec{ID: id, ExecutorID: "node-a", ContentRef: id + "-content", Authorization: auth})
 		if _, err := s.SubmitSealedJob(ctx, q); err != nil {
 			t.Fatal(err)

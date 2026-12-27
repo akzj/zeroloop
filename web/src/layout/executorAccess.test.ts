@@ -20,3 +20,9 @@ it('sorts authorized machines first and searches environment, purpose and ID', (
     expect(groupExecutors([prod, dev], expiry, q)).toEqual([{ entries: [prod], authorized: false }])
   }
 })
+
+it('removes the machine when user access ends even if the Agent was enabled', () => {
+  const scoped = { ...dev, user_expires_at: prod.expires_at }
+  expect(groupExecutors([scoped], expiry - 1)).toHaveLength(1)
+  expect(groupExecutors([scoped], expiry)).toEqual([])
+})

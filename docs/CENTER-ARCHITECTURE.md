@@ -12,7 +12,7 @@
 
 Agent 是 `(workspace_id, agent_id)` 标识的逻辑实体。一个 Worker 承载多个 Agent，同一 Worker 的 Agent 共用进程的签发密钥，不同 Worker 使用独立密钥。高权限 Workspace 可以使用独立 Worker 和信任范围。公网只开放 Executor 所需的注册与连接入口；Worker、Web UI 和基础服务走内网。所有链路用 TLS，代理终止 TLS 时也保护代理到后端的链路。TLS 不是端到端来源认证，也不等于落盘加密。
 
-[`zeroloop-worker`](WORKER-INFERENCE.md) 接入 Center Worker 口，本进程跑共享 Agent 引擎并直连模型 HTTPS API。Executor 入口为 `zeroloop-executor`（受限 WSS + 宿主机 Bash 和本地任务注册表）。无 stdin / Hub / SSH 旁路模式。
+[`zeroloop-worker`](WORKER-INFERENCE.md) 接入 Center Worker 口，本进程跑共享 Agent 引擎并直连模型 HTTPS API。Executor 入口为 `zeroloop-executor`（受限 WSS + 宿主机 Bash）。无 stdin / Hub / SSH 旁路模式。
 
 ## 应用协议优先
 
@@ -61,7 +61,9 @@ Store 默认只开 Unix socket。显式提供 `-network-config` 才另外开 TLS
 2. 管理员创建一次性注册邀请，绑定节点名字、环境和有效期。Executor 在本机生成私钥和 CSR，通过 HTTPS 兑换；原子绑定首次公钥，失败重试只能找回原证书，不能换公钥。运行时凭每节点独立的客户端证书用 mTLS。安装器走受信发布渠道，不运行 Center 随请求生成的脚本；注册凭据不进 URL、历史或日志。
 3. Agent 只看到获准使用的 Executor 名字和管理员配置的用途描述。名字集群内唯一，注册原子占用；离线不释放，注销才允许复用。证书和权限绑定的是不可复用的内部注册身份；同名新节点不会继承旧身份、旧证书或旧任务。
 4. 分开信任公网 Executor、内网 Worker 和 Worker 任务签名；按环境划分节点签发域。CA 验证不能代替具体节点认证；单节点凭据不具备签发权限。撤销先写权威状态，再通知副本断开连接；丢通知也不能让后续业务收发绕过状态检查。连接已下线不等于正在运行的进程已停止。
-5. 任务授权取交集：发起用户当前权限、Agent 获准的目标与操作、目标 Executor 本地允许的范围。异步任务沿用可验证的原用户身份；无人值守用明确的有界委托。登录、派发/收发、Executor 启动前各有相应检查。要降低撤销窗口，启动前向受信权威方做在线检查；不可用时不启动。在线检查也无法撤回已获准或已运行的操作，取消与资源凭据撤销另处理。
+5. Executor 核验、连接状态与执行权限独立。管理员向 OIDC 用户（issuer + subject）授予 Executor 使用资格，可指定截止时间。用户可以对自己拥有的任意 Workspace 下的 Agent 单独启用或撤销，不需要按 Workspace 重复申请。用户授权本身不启用任何 Agent。Agent 的期限不得晚于用户期限。撤销用户授权时同时移除该授权下的 Agent 设置、取消待派发作业；重新授权不恢复旧设置，已派发作业不会被强制终止。
+6. 升级时旧的直接 Agent 授权和 Workspace 委派作为非生效记录保留。请在管理页核对后重新授予用户资格，再由用户启用 Agent。不得自动提升旧规则到跨 Workspace 范围。
+
 
 ## 任务来源与执行边界
 

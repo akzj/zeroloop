@@ -24,9 +24,7 @@ func TestAgentJobToolsKeepScopeAndPersistState(t *testing.T) {
 	}
 	user := centerpolicy.Subject{Issuer: "https://fixture.test", ID: "owner"}
 	auth := centerpolicy.Request{User: user, WorkspaceID: "ws", AgentID: "agent", ExecutorID: "node", Operation: "shell"}
-	if _, err := store.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: storeprotocol.Grant{Request: auth, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
-		t.Fatal(err)
-	}
+	storetest.Authorize(t, store, auth)
 	scope := storeprotocol.JobScope{User: user, WorkspaceID: "ws", AgentID: "agent", ExecutorID: "node"}
 	other := scope
 	other.AgentID = "peer"
@@ -182,14 +180,16 @@ func TestJobsPagesKeepUserAndAgentScope(t *testing.T) {
 	for _, subject := range []centerpolicy.Subject{owner, {Issuer: owner.Issuer, ID: "other"}} {
 		r := auth
 		r.User = subject
-		if _, err := s.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: storeprotocol.Grant{Request: r, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
-			t.Fatal(err)
+		if subject != owner {
+			r.WorkspaceID = "other"
 		}
+		storetest.Authorize(t, s, r)
 	}
 	for i := range 52 {
 		request := auth
 		if i == 0 {
 			request.User.ID = "other"
+			request.WorkspaceID = "other"
 		}
 		if _, err := s.SubmitSealedJob(ctx, storetest.Submission(storeprotocol.JobSpec{ID: fmt.Sprintf("job-%02d", i), ExecutorID: "node", ContentRef: fmt.Sprintf("fixture-%02d", i), Authorization: request})); err != nil {
 			t.Fatal(err)

@@ -133,6 +133,7 @@ export function createAgent(workspaceId: string, id: string, name: string): Prom
 }
 
 export type AgentExecutorPermission = {
+  user_expires_at?: string
   online: boolean
   environment?: string
   purpose?: string
@@ -226,41 +227,6 @@ export function postMessage(workspaceId: string, agentId: string, id: string, im
   )
 }
 
-export type Job = {
-  executor_environment?: string
-  spec: {
-    id: string
-    executor_id: string
-    content_ref: string
-    authorization: {
-      User: Session
-      WorkspaceID: string
-      AgentID: string
-      ExecutorID: string
-      Operation: string
-    }
-  }
-  state: string
-  dispatch_id?: string
-  result: {
-    exit_code: number
-    logs_ref?: string
-  }
-  deadline?: string
-}
-
-export type JobPage = { jobs: Job[]; next?: string }
-
-export function listJobs(filters: Record<string, string>, after?: string, signal?: AbortSignal): Promise<JobPage> {
-  const query = new URLSearchParams(filters)
-  if (after) query.set('after', after)
-  return api('/v1/jobs?' + query, { signal })
-}
-
-export function getJob(id: string, signal?: AbortSignal): Promise<Job> {
-  return api(`/v1/jobs/${encodeURIComponent(id)}`, { signal })
-}
-
 export type OwnerJobDetails = {
   executor_environment?: string
   state: string
@@ -279,6 +245,7 @@ export function getOwnerJobDetails(workspace: string, agent: string, job: string
 }
 
 export type ExecutorDelegation = {
+  expires_at?: string
   revision?: number
   user: Session
   workspace_id: string

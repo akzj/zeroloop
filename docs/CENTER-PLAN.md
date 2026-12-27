@@ -83,7 +83,7 @@
 - 旧部署拆除：删除 `docs/REMOTE-WORKER.md`、`docs/DISTRIBUTED.md`、`zeroloop-inference`、`zeroloop-task`、`internal/workerhub`、`internal/inference`；`zeroloop-executor` 通过 Center 接收 Shell Job，不再加载本地任务注册表。
 - 拆除过渡宿主 `cmd/agent-cli`（含 apphost/webui/bashrunner/cliconfig）；不做会话或配置兼容。
 - 单一接入模式：`zeroloop-worker` / `zeroloop-executor` 直接连 Center（无 `center` 子命令、无 stdin 本地推理旁路）。
-- 产品 Web UI：仓库 `web/`（Vite + React + TypeScript），构建产物 embed 为 `internal/center/ui/dist`，由 Web TLS 口同域托管。未登录 `GET /` 与深链接回退到 `/auth/login`；登录后壳调用 `GET /v1/session`、`POST /auth/logout`；路由 `/app`、`/app/workspaces`、`/app/workspaces/:ws/agents/:agent`、`/app/jobs`、`/app/alerts`、`/app/admin`。开发可用 `-web-dir` 覆盖嵌入资源。agent-cli WebUI 不恢复。
+- 产品 Web UI：仓库 `web/`（Vite + React + TypeScript），构建产物 embed 为 `internal/center/ui/dist`，由 Web TLS 口同域托管。未登录 `GET /` 与深链接回退到 `/auth/login`；登录后壳调用 `GET /v1/session`、`POST /auth/logout`；路由 `/app`、`/app/workspaces`、`/app/workspaces/:ws/agents/:agent`、`/app/status`、`/app/alerts`、`/app/admin`。开发可用 `-web-dir` 覆盖嵌入资源。agent-cli WebUI 不恢复。
 - 对话竖切：Store 持久化 workspace/agent/message（owner 鉴权）；Web chat API；Unix chat/worker ops 不进跨主机 NetworkHandler。
 - Worker 对话桥接：Center 第四口 Worker mTLS WSS；`ReplyHook` 转发 `user_turn` 并回写 assistant。`zeroloop-worker` 必填 `-url/-cert/-key/-ca/-config`，可选 `-state-dir` 落盘会话、`-sign-key` 签名任务；`TurnHandler` → `workeragent.Session.Turn`；Hub 回合超时 60s。
 - Admin RBAC：配置 `admins`（issuer/id）闸门所有 `/v1/admin/*`；非管理员 403。开发登记 `POST /v1/admin/workers` 签发叶并 `RegisterWorker` + `BindWorkerSignKey`，返回 `certificate_pem` / `key_pem` / `sign_key_pem`；`POST /v1/admin/worker/invites` 走 `InviteWorker`；Executor 邀请与 `replace-policy`、in-process `keysvc` submit/approve 同属 admin。节点口可配 `ip_rules`（reject 返回 403；默认空规则不拒绝）。

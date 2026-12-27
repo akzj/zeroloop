@@ -42,8 +42,10 @@ type Grant struct {
 	ExecutorAllows bool                 `json:"executor_allows"`
 }
 
-// ExecutorDelegation lets a Workspace owner enable an Executor operation for individual Agents.
+// ExecutorDelegation grants an identity the ability to opt in its Agents.
+// Nonempty WorkspaceID denotes an archived, non-executable legacy rule.
 type ExecutorDelegation struct {
+	ExpiresAt   time.Time            `json:"expires_at,omitzero"`
 	ID          uint64               `json:"id,omitempty"`
 	Revision    uint64               `json:"revision,omitempty"`
 	User        centerpolicy.Subject `json:"user"`
@@ -79,6 +81,7 @@ type AgentExecutorAccessUpdate struct {
 }
 
 type AgentExecutorPermission struct {
+	UserExpiresAt  time.Time `json:"user_expires_at,omitzero"`
 	Environment    string    `json:"environment,omitempty"`
 	Purpose        string    `json:"purpose,omitempty"`
 	Online         bool      `json:"online"`

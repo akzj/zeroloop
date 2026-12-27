@@ -9,36 +9,22 @@ function entryScope(entry: PolicyEntry) {
   return { user: r.User, workspace_id: r.WorkspaceID, agent_id: r.AgentID, executor_id: r.ExecutorID, operation: r.Operation }
 }
 
-function policyFormEntry(kind: PolicyEntry['kind'], data: FormData): PolicyEntry {
-  const value = (name: string) => String(data.get(name) ?? '').trim()
-  const user = { Issuer: value('issuer'), ID: value('subject') }
-  const workspace = value('workspace')
-  const executor = value('executor')
-  const operation = 'shell'
-  if (kind === 'delegation') {
-    return { kind, value: { user, workspace_id: workspace, executor_id: executor, operation } }
-  }
-  return { kind, value: {
-    request: { User: user, WorkspaceID: workspace, AgentID: value('agent'), ExecutorID: executor, Operation: operation },
-    user_allows: data.has('user_allows'),
-    agent_allows: data.has('agent_allows'),
-    executor_allows: data.has('executor_allows'),
-  } }
-}
-
 function policyError(err: unknown): string {
   return err instanceof Error ? err.message : 'Could not manage execution policy.'
 }
 
 export function Admin() {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 15000)
+    return () => window.clearInterval(timer)
+  }, [])
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(true)
   const [filters, setFilters] = useState<Record<string, string>>({})
   const [cursors, setCursors] = useState([0])
   const [refresh, setRefresh] = useState(0)
   const [policy, setPolicy] = useState<ExecutionPolicy | null>(null)
-  const [kind, setKind] = useState<PolicyEntry['kind']>('delegation')
-  const [editing, setEditing] = useState<PolicyEntry | null>(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -62,7 +48,6 @@ export function Admin() {
     try {
       await changeExecutionPolicy(action, entry, expected)
       setCursors([0])
-      setEditing(null)
       reload()
     } catch (err) {
       setError(policyError(err))
@@ -86,11 +71,19 @@ export function Admin() {
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    void change(editing ? 'update' : 'create', policyFormEntry(kind, new FormData(event.currentTarget)), editing?.value.revision)
+    const data = new FormData(event.currentTarget)
+    const read = (key: string) => String(data.get(key) ?? '').trim()
+    const end = read('end')
+    if (end && Date.parse(end) <= Date.now()) {
+      setError('Choose a future expiry date.')
+      return
+    }
+    void change('create', { kind: 'delegation', value: {
+      user: { Issuer: read('issuer'), ID: read('subject') }, executor_id: read('executor'),
+      workspace_id: '', operation: 'shell', expires_at: end ? new Date(end).toISOString() : undefined,
+    } })
   }
 
-  const scope = editing ? entryScope(editing) : undefined
-  const grant = editing?.kind === 'grant' ? editing.value : undefined
   const entries: PolicyEntry[] = [
     ...(policy?.delegations.map(value => ({ kind: 'delegation' as const, value })) ?? []),
     ...(policy?.grants.map(value => ({ kind: 'grant' as const, value })) ?? []),
@@ -100,43 +93,17 @@ export function Admin() {
     <section className={styles.page}>
       <h1 className={styles.title}>Admin</h1>
       <p><a href="/v1/admin/enrollment">Manage node enrollment and encryption keys</a></p>
-      <h2 className={form.cardTitle}>Executor policy</h2>
+      <h2 className={form.cardTitle}>Executor access for users</h2>
+      <p>Users can authorize individual Agents in any Workspace they own. No Agent gets automatic access.</p>
       {error && <p className={form.error} role="alert">{error}</p>}
-      {policy && (
-        <form key={JSON.stringify([kind, scope])} className={form.form} onSubmit={save}>
-          <label className={form.label}>Rule type
-            <select className={form.input} value={kind} disabled={busy || !!editing}
-              onChange={event => setKind(event.target.value === 'grant' ? 'grant' : 'delegation')}>
-              <option value="delegation">Workspace delegation</option>
-              <option value="grant">Direct Agent grant</option>
-            </select>
-          </label>
-          <label className={form.label}>OIDC issuer
-            <input className={form.input} name="issuer" required maxLength={2048} readOnly={!!editing} defaultValue={scope?.user.Issuer} />
-          </label>
-          <label className={form.label}>Subject ID
-            <input className={form.input} name="subject" required maxLength={255} readOnly={!!editing} defaultValue={scope?.user.ID} />
-          </label>
-          <label className={form.label}>Workspace ID
-            <input className={form.input} name="workspace" required maxLength={128} readOnly={!!editing} defaultValue={scope?.workspace_id} />
-          </label>
-          {kind === 'grant' && <label className={form.label}>Agent ID
-            <input className={form.input} name="agent" required maxLength={128} readOnly={!!editing} defaultValue={scope?.agent_id} />
-          </label>}
-          <label className={form.label}>Executor ID
-            <input className={form.input} name="executor" required maxLength={128} readOnly={!!editing} defaultValue={scope?.executor_id} />
-          </label>
-          <p>Allows Shell commands on this Executor.</p>
-          {kind === 'grant' && <>
-            <label><input type="checkbox" name="user_allows" defaultChecked={grant?.user_allows ?? true} /> User allows</label>
-            <label><input type="checkbox" name="agent_allows" defaultChecked={grant?.agent_allows ?? true} /> Agent allows</label>
-            <label><input type="checkbox" name="executor_allows" defaultChecked={grant?.executor_allows ?? true} /> Executor allows</label>
-          </>}
-          <button className={form.button} type="submit" disabled={busy}>{editing ? 'Save grant' : 'Add rule'}</button>
-          {editing && <button className={form.button} type="button" disabled={busy} onClick={() => setEditing(null)}>Cancel</button>}
-        </form>
-      )}
-      <p><button className={form.button} type="button" disabled={busy} onClick={() => { setEditing(null); reload() }}>Refresh rules</button></p>
+      {policy && <form className={form.form} onSubmit={save} key={policy.revision}>
+        <label className={form.label}>OIDC issuer<input className={form.input} name="issuer" required maxLength={2048} /></label>
+        <label className={form.label}>Subject ID<input className={form.input} name="subject" required maxLength={255} /></label>
+        <label className={form.label}>Executor ID<input className={form.input} name="executor" required maxLength={128} /></label>
+        <label className={form.label}>Expires (local time, blank for permanent)<input className={form.input} name="end" type="datetime-local" /></label>
+        <button className={form.button} type="submit" disabled={busy}>Grant user access</button>
+      </form>}
+      <p><button className={form.button} type="button" disabled={busy} onClick={reload}>Refresh rules</button></p>
       <form className={form.form} onSubmit={event => {
         event.preventDefault()
         const data = new FormData(event.currentTarget)
@@ -145,7 +112,8 @@ export function Admin() {
         setError(null)
         setCursors([0])
       }}>
-        <label className={form.label}>Filter by Workspace<input className={form.input} name="workspace_id" /></label>
+        <label className={form.label}>Issuer<input className={form.input} name="issuer" /></label>
+        <label className={form.label}>Subject ID<input className={form.input} name="subject" /></label>
         <label className={form.label}>Executor<input className={form.input} name="executor_id" /></label>
         <button className={form.button} type="submit" disabled={busy}>Filter rules</button>
       </form>
@@ -182,21 +150,19 @@ export function Admin() {
       <ul>
         {entries.map(entry => {
           const s = entryScope(entry)
-          const access = entry.kind === 'grant'
-            ? entry.value.user_allows && entry.value.agent_allows && entry.value.executor_allows ? 'Allowed' : 'Denied'
-            : 'Delegated'
+          const archived = entry.kind === 'grant' || !!s.workspace_id
+          const end = entry.kind === 'delegation' ? entry.value.expires_at : undefined
+          const expired = end && Date.parse(end) <= now
           return (
             <li key={JSON.stringify([entry.kind, s])}>
-              <p><strong>{s.workspace_id}{s.agent_id && ` / ${s.agent_id}`}</strong>{' · '}{s.executor_id}{' · '}{s.operation}{' · '}{access}
-                <br /><small>{s.user.ID} ({s.user.Issuer})</small>
+              <p><strong>{s.executor_id}</strong> · {s.user.ID} ({s.user.Issuer})<br />
+                {archived ? `Archived · inactive · ${s.workspace_id} ${s.agent_id}` : end
+                  ? `${expired ? 'Expired' : 'Expires'} ${new Date(end).toLocaleString()}` : 'Permanent'}
               </p>
-              {entry.kind === 'grant' && s.operation === 'shell' && <button className={form.button} type="button" disabled={busy} onClick={() => {
-                setKind('grant')
-                setEditing(entry)
-              }}>Edit</button>}
-              {' '}
-              <button className={form.button} type="button" disabled={busy}
-                onClick={() => void change('delete', entry, entry.value.revision)}>{entry.kind === 'grant' ? 'Remove grant' : 'Remove delegation'}</button>
+              <button className={form.button} type="button" disabled={busy} onClick={() => {
+                if (!window.confirm(archived ? 'Delete this inactive rule?' : `Revoke ${s.executor_id} from ${s.user.ID} across all Workspaces? All Agent grants and queued jobs for this machine will be cancelled.`)) return
+                void change('delete', entry, entry.value.revision)
+              }}>{archived || expired ? 'Remove rule' : 'Revoke user access'}</button>
             </li>
           )
         })}

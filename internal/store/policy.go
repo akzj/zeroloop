@@ -3,8 +3,10 @@ package store
 import (
 	"cmp"
 	"context"
+	"github.com/akzj/zeroloop/internal/event"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
@@ -43,53 +45,30 @@ func (j *JSON) ChangeExecutorProfile(ctx context.Context, q storeprotocol.Execut
 	})
 }
 
+// Only removal of archived direct grants is allowed. No admin action can opt in an Agent.
 func (j *JSON) ChangePolicyGrant(ctx context.Context, q storeprotocol.PolicyGrantChange) (uint64, error) {
-	if !q.Grant.Request.Valid() || q.Grant.Request.Operation != centerpolicy.OperationShell {
+	if q.Action != storeprotocol.PolicyDelete || !q.Grant.Request.Valid() {
 		return 0, storeprotocol.ErrInvalid
 	}
 	return j.changePolicy(ctx, func(next *snapshot) error {
-		r := q.Grant.Request
-		index := slices.IndexFunc(next.Policy.Grants, func(g storeprotocol.Grant) bool { return g.Request == r })
-		current := uint64(0)
-		if index >= 0 {
-			current = next.Policy.Grants[index].Revision
+		i := slices.IndexFunc(next.Policy.Grants, func(g storeprotocol.Grant) bool { return g.Request == q.Grant.Request })
+		if i < 0 || next.Policy.Grants[i].Revision != q.Expected {
+			return storeprotocol.ErrConflict
 		}
-		if err := checkPolicyChange(q.Action, q.Expected, current); err != nil {
-			return err
-		}
-		if q.Action == storeprotocol.PolicyDelete {
-			next.Policy.Grants = slices.Delete(slices.Clone(next.Policy.Grants), index, index+1)
-			key := executorOperation{r.ExecutorID, r.Operation}.settingsKey(r.WorkspaceID, r.AgentID)
-			next.AgentAccess = cloneMap(next.AgentAccess)
-			delete(next.AgentAccess, key)
-			next.AccessExpiry = cloneMap(next.AccessExpiry)
-			delete(next.AccessExpiry, key)
-			return nil
-		}
-		if next.Executors[r.ExecutorID].State != storeprotocol.Active {
-			return storeprotocol.ErrFenced
-		}
-		q.Grant.Revision = next.Policy.Revision
-		next.Policy.Grants = slices.Clone(next.Policy.Grants)
-		if q.Action == storeprotocol.PolicyCreate {
-			q.Grant.ID = q.Grant.Revision
-			next.Policy.Grants = append(next.Policy.Grants, q.Grant)
-		} else {
-			q.Grant.ID = next.Policy.Grants[index].ID
-			next.Policy.Grants[index] = q.Grant
-		}
+		next.Policy.Grants = slices.Delete(slices.Clone(next.Policy.Grants), i, i+1)
 		return nil
 	})
 }
 
 func delegationKey(d storeprotocol.ExecutorDelegation) storeprotocol.ExecutorDelegation {
 	d.ID, d.Revision = 0, 0
+	d.ExpiresAt = time.Time{}
 	return d
 }
 
 func (j *JSON) ChangePolicyDelegation(ctx context.Context, q storeprotocol.PolicyDelegationChange) (uint64, error) {
 	d := q.Delegation
-	if d.Operation != centerpolicy.OperationShell || !validDelegation(d) || q.Action == storeprotocol.PolicyUpdate {
+	if d.Operation != centerpolicy.OperationShell || !validDelegation(d) || q.Action == storeprotocol.PolicyUpdate || (q.Action != storeprotocol.PolicyDelete && d.WorkspaceID != "") {
 		return 0, storeprotocol.ErrInvalid
 	}
 	return j.changePolicy(ctx, func(next *snapshot) error {
@@ -105,18 +84,17 @@ func (j *JSON) ChangePolicyDelegation(ctx context.Context, q storeprotocol.Polic
 		}
 		if q.Action == storeprotocol.PolicyDelete {
 			next.Policy.Delegations = slices.Delete(slices.Clone(next.Policy.Delegations), index, index+1)
-			next.removeDelegatedAccess(d)
+			next.removeDelegatedAccess(j.state.Policy.Delegations[index])
 			return nil
 		}
 		if next.Executors[d.ExecutorID].State != storeprotocol.Active {
 			return storeprotocol.ErrFenced
 		}
-		ws, err := j.readWorkspace(d.WorkspaceID)
-		if err != nil {
-			return err
-		}
-		if ws.Owner != d.User {
-			return storeprotocol.ErrFenced
+		if !d.ExpiresAt.IsZero() {
+			d.ExpiresAt = d.ExpiresAt.UTC()
+			if !d.ExpiresAt.After(j.now()) {
+				return storeprotocol.ErrInvalid
+			}
 		}
 		d.ID, d.Revision = next.Policy.Revision, next.Policy.Revision
 		next.Policy.Delegations = append(slices.Clone(next.Policy.Delegations), d)
@@ -125,17 +103,14 @@ func (j *JSON) ChangePolicyDelegation(ctx context.Context, q storeprotocol.Polic
 }
 
 func (s *snapshot) removeDelegatedAccess(d storeprotocol.ExecutorDelegation) {
-	direct := make(map[string]bool)
-	for _, g := range s.Policy.Grants {
-		r := g.Request
-		if r.User == d.User && r.WorkspaceID == d.WorkspaceID && r.ExecutorID == d.ExecutorID && r.Operation == d.Operation {
-			direct[executorOperation{r.ExecutorID, r.Operation}.settingsKey(r.WorkspaceID, r.AgentID)] = true
-		}
+	if d.WorkspaceID != "" {
+		return
 	}
+	prefix := grantPrefix(d.ID)
 	s.AgentAccess = cloneMap(s.AgentAccess)
 	s.AccessExpiry = cloneMap(s.AccessExpiry)
 	for key := range s.AgentAccess {
-		if strings.HasPrefix(key, d.WorkspaceID+"/") && strings.HasSuffix(key, "/"+d.ExecutorID+"/"+d.Operation) && !direct[key] {
+		if strings.HasPrefix(key, prefix) {
 			delete(s.AgentAccess, key)
 			delete(s.AccessExpiry, key)
 		}
@@ -181,7 +156,19 @@ func (j *JSON) changePolicy(ctx context.Context, edit func(*snapshot) error) (ui
 	if len(next.Policy.Grants)+len(next.Policy.Delegations) > maxPolicyEntries {
 		return 0, storeprotocol.ErrInvalid
 	}
-	if err := j.publish(next); err != nil {
+	var changes []event.Event
+	if len(next.Policy.Delegations) < len(j.state.Policy.Delegations) {
+		for executor, ids := range j.active {
+			for id := range ids {
+				job := j.state.Jobs[id]
+				auth := job.Spec.Authorization
+				if job.State == storeprotocol.Pending && !next.hasUserAccess(auth.User, executor, j.now()) {
+					changes = cancelQueued(&next, job, changes)
+				}
+			}
+		}
+	}
+	if err := j.publish(next, changes...); err != nil {
 		return 0, err
 	}
 	return next.Policy.Revision, nil
@@ -234,7 +221,7 @@ func (p Policy) valid() bool {
 
 // Snapshot validation must accept legacy delegations until migration. New writes are Shell-only.
 func validDelegation(d storeprotocol.ExecutorDelegation) bool {
-	return validSubject(d.User) && validID.MatchString(d.WorkspaceID) && validID.MatchString(d.ExecutorID) &&
+	return validSubject(d.User) && (d.WorkspaceID == "" || validID.MatchString(d.WorkspaceID)) && validID.MatchString(d.ExecutorID) &&
 		(d.Operation == centerpolicy.OperationShell || d.Operation == "task")
 }
 

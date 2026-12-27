@@ -60,7 +60,7 @@ func TestRetireRegisteredTasks(t *testing.T) {
 		if len(s.agentGrants(owner, "ws", "agent")) != 0 {
 			t.Fatal("old access became shell access")
 		}
-		if _, err := centerpolicy.Check(ctx, s, shell); err != nil {
+		if _, err := centerpolicy.Check(ctx, s, shell); !errors.Is(err, centerpolicy.ErrDenied) {
 			t.Fatal(err)
 		}
 		if j := s.state.Jobs["pending"]; j.State != storeprotocol.Cancelled || !j.CancelRequested {

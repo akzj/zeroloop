@@ -44,9 +44,7 @@ func TestCenterExecutorClientLaunchAndFinish(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := centerpolicy.Request{User: centerpolicy.Subject{Issuer: "https://issuer.fixture", ID: "user"}, WorkspaceID: "ws", AgentID: "agent", ExecutorID: "node-a", Operation: "shell"}
-	if _, err := s.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: storeprotocol.Grant{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
-		t.Fatal(err)
-	}
+	storetest.Authorize(t, s, req)
 	scheduler := centerschedule.Scheduler{CenterID: "center-a", Store: s, Authority: s}
 	handler := Handler{Identity: identity, Scheduler: scheduler, ReconcileInterval: 10 * time.Millisecond}
 	handlerDone := make(chan struct{})

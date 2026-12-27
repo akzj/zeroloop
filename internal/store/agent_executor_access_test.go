@@ -31,7 +31,7 @@ func TestDelegatedExecutorAccessControlsDiscoveryAndSubmission(t *testing.T) {
 		User: owner, WorkspaceID: "ws", AgentID: "agent", ExecutorID: "node", Operation: centerpolicy.OperationShell,
 	}
 	delegation := storeprotocol.ExecutorDelegation{
-		User: owner, WorkspaceID: auth.WorkspaceID, ExecutorID: auth.ExecutorID, Operation: auth.Operation,
+		User: owner, ExecutorID: auth.ExecutorID, Operation: auth.Operation,
 	}
 	revision, err := s.ChangePolicyDelegation(ctx, storeprotocol.PolicyDelegationChange{Action: storeprotocol.PolicyCreate, Delegation: delegation})
 	if err != nil {
@@ -133,7 +133,7 @@ func TestExecutorLeases(t *testing.T) {
 	s.now = func() time.Time { return now }
 	allow := func(id, op string, minutes int) storeprotocol.AgentExecutorAccessUpdate {
 		t.Helper()
-		rev, err := s.ChangePolicyDelegation(ctx, storeprotocol.PolicyDelegationChange{Action: storeprotocol.PolicyCreate, Delegation: storeprotocol.ExecutorDelegation{WorkspaceID: "ws", ExecutorID: id, User: owner, Operation: op}})
+		rev, err := s.ChangePolicyDelegation(ctx, storeprotocol.PolicyDelegationChange{Action: storeprotocol.PolicyCreate, Delegation: storeprotocol.ExecutorDelegation{ExecutorID: id, User: owner, Operation: op}})
 		if err != nil {
 			t.Fatal(err)
 		}

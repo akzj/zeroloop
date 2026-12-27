@@ -8,7 +8,6 @@ import { Alerts } from './pages/Alerts'
 import { Chat } from './pages/Chat'
 import { Home } from './pages/Home'
 import { Status } from './pages/Status'
-import { Jobs } from './pages/Jobs'
 import { Workspaces } from './pages/Workspaces'
 import styles from './App.module.css'
 
@@ -55,7 +54,6 @@ export default function App() {
           <Route index element={<Workspaces />} />
           <Route path=":ws/agents/:agent" element={<Chat />} />
         </Route>
-        <Route path="jobs" element={<Jobs />} />
         {session.admin && <>
           <Route path="alerts" element={<Alerts />} />
           <Route path="admin" element={<Admin />} />

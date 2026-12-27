@@ -60,6 +60,7 @@ export function AgentExecutorDialog({ workspace, agent, name, onDismiss }: {
     setError(null)
     try {
       await setAgentExecutorAccess(workspace, agent, permission, enabled, minutes, all)
+      window.dispatchEvent(new CustomEvent('executor-access-changed', { detail: { workspace, agent } }))
       setNow(Date.now())
       setLoading(true)
       setRefresh(value => value + 1)

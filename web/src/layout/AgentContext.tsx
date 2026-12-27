@@ -33,10 +33,11 @@ export function AgentContextLink({ to, title, selectChat, className, usage, chil
   }, [anchor])
 
   return (
-    <li onPointerLeave={() => {
-      if (!anchor?.matches(':focus-visible')) setAnchor(null)
-    }}>
+    <>
       <NavLink
+        onPointerLeave={() => {
+          if (!anchor?.matches(':focus-visible')) setAnchor(null)
+        }}
         end
         to={to}
         title={title}
@@ -62,7 +63,7 @@ export function AgentContextLink({ to, title, selectChat, className, usage, chil
         />
       </NavLink>
       {anchor && <ContextCard id={id} anchor={anchor} usage={usage} />}
-    </li>
+    </>
   )
 }
 

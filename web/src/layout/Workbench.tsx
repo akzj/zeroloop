@@ -8,6 +8,7 @@ import { agentStateKey, useAgentStates, type AgentStates } from './useAgentState
 import styles from './Workbench.module.css'
 import { CreateAgentDialog } from './CreateAgentDialog'
 import { ToolPreviewCard } from './ToolPreviewCard'
+import { AgentTreeItem } from './AgentTreeItem'
 import { AgentContextLink } from './AgentContext'
 import { useAgentEvents } from './useAgentEvents'
 import { useWorkspaceContext } from './useWorkspaceContext'
@@ -148,14 +149,16 @@ function WorkspaceAgents({ workspace, agents, open, states, selectChat }: {
       {agents.map(agent => {
         const state = states[agentStateKey(workspace, agent.agent_id)]
         return (
-          <AgentContextLink key={agent.agent_id} to={agentPath(workspace, agent.agent_id)}
-            title={agent.agent_id} selectChat={selectChat} usage={usage.get(agent.agent_id)}
-            className={active => `${styles.agent} ${active ? styles.selected : ''}`}>
-            <span aria-hidden="true" className={styles.agentIcon} />
-            <span className={styles.ellipsis}>{agent.name}</span>
-            {state ? <AgentStateBadge state={state} /> :
-              agent.name !== agent.agent_id && <span className={styles.agentId}>{agent.agent_id}</span>}
-          </AgentContextLink>
+          <AgentTreeItem key={agent.agent_id} workspace={workspace} agent={agent.agent_id}>
+            <AgentContextLink to={agentPath(workspace, agent.agent_id)}
+              title={agent.agent_id} selectChat={selectChat} usage={usage.get(agent.agent_id)}
+              className={active => `${styles.agent} ${active ? styles.selected : ''}`}>
+              <span aria-hidden="true" className={styles.agentIcon} />
+              <span className={styles.ellipsis}>{agent.name}</span>
+              {state ? <AgentStateBadge state={state} /> :
+                agent.name !== agent.agent_id && <span className={styles.agentId}>{agent.agent_id}</span>}
+            </AgentContextLink>
+          </AgentTreeItem>
         )
       })}
     </ul>

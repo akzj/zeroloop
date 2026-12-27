@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -74,7 +75,8 @@ func main() {
 		defer keyClient.Close()
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/auth/", web.Routes())
+	mux.Handle("/auth/", web.RoutesWithSilentLogin(messageOrigins))
+	mux.Handle("GET /v1/session/status", sessionStatus(web, messageOrigins))
 	mountViewer(mux, web, keyClient, *origin)
 	if root := os.Getenv("ZEROLOOP_IMAGE_ARCHIVE"); root != "" {
 		if keyClient == nil || !filepath.IsAbs(root) {
@@ -105,5 +107,25 @@ func main() {
 	defer stopServer()
 	if err := server.ListenAndServeTLS(*cert, *key); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatal(err)
+	}
+}
+
+// sessionStatus never exposes the Viewer identity across origins.
+func sessionStatus(web imageSession, origins []string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Vary", "Origin")
+		origin := r.Header.Get("Origin")
+		if origin == "" || !slices.Contains(origins, origin) {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Access-Control-Allow-Credentials", "true")
+		if _, err := web.User(r); err != nil {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
 	}
 }

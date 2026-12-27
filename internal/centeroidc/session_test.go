@@ -14,7 +14,7 @@ type testFlow struct{ browser string }
 
 func (f *testFlow) Begin(_ context.Context, browser string) (string, error) {
 	f.browser = browser
-	return "https://idp.fixture/authorize", nil
+	return "https://idp.fixture/authorize?state=fixture-state", nil
 }
 func (f *testFlow) Finish(_ context.Context, browser, state, code string) (centerpolicy.Subject, error) {
 	if browser != f.browser || state != "fixture-state" || code != "fixture-code" {
@@ -98,4 +98,56 @@ func TestWebSessionRotationAndLogout(t *testing.T) {
 		t.Fatalf("session after logout: %v", err)
 	}
 	run(httptest.NewRequest(http.MethodGet, "http://center.fixture/auth/login", nil), http.StatusForbidden)
+}
+
+func TestSilentWebLogin(t *testing.T) {
+	const viewer = "https://viewer.fixture"
+	const ui = "https://ui.fixture"
+	web, err := NewWeb(new(testFlow), new(MemorySessions), viewer, http.SameSiteNoneMode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes := web.RoutesWithSilentLogin([]string{ui})
+	get := func(path string, b *http.Cookie, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest("GET", viewer+path, nil)
+		if b != nil {
+			r.AddCookie(b)
+		}
+		w := httptest.NewRecorder()
+		routes.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Fatalf("%s: got %d want %d", path, w.Code, want)
+		}
+		return w
+	}
+	get("/auth/silent?origin=https://other.fixture", nil, 403)
+	for _, tc := range []struct {
+		query   string
+		code    int
+		session bool
+	}{
+		{"state=fixture-state&code=fixture-code", 303, true},
+		{"state=fixture-state&error=login_required", 303, false},
+		{"state=wrong&error=login_required", 401, false},
+		{"state=fixture-state&code=invalid", 401, false},
+	} {
+		start := get("/auth/silent?origin="+ui, nil, 303)
+		if start.Header().Get("Location") != "https://idp.fixture/authorize?prompt=none&state=fixture-state" {
+			t.Fatal("expected silent authorization")
+		}
+		end := get("/auth/callback?"+tc.query, start.Result().Cookies()[0], tc.code)
+		if tc.code == 303 && end.Header().Get("Location") != ui+"/app#viewer-login" {
+			t.Fatal("unexpected return destination")
+		}
+		issued := false
+		for _, c := range end.Result().Cookies() {
+			if c.Name == sessionCookie && c.Value != "" {
+				issued = true
+			}
+		}
+		if issued != tc.session {
+			t.Errorf("session issued=%v for %s", issued, tc.query)
+		}
+	}
 }

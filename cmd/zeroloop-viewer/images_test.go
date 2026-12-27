@@ -154,3 +154,26 @@ func TestViewerSealedText(t *testing.T) {
 		}
 	}
 }
+
+func TestViewerSessionStatus(t *testing.T) {
+	const origin = "https://ui.fixture"
+	for _, tc := range []struct {
+		source string
+		login  imageLogin
+		status int
+	}{
+		{origin, true, 204}, {origin, false, 401}, {"https://other.fixture", true, 403}, {"", false, 403},
+	} {
+		r := httptest.NewRequest("GET", "https://viewer.fixture/v1/session/status", nil)
+		r.Header.Set("Origin", tc.source)
+		w := httptest.NewRecorder()
+		sessionStatus(tc.login, []string{origin}).ServeHTTP(w, r)
+		if w.Code != tc.status || w.Body.Len() != 0 {
+			t.Fatalf("%v: %d %s", tc, w.Code, w.Body.String())
+		}
+		allowed := w.Header().Get("Access-Control-Allow-Origin") == origin && w.Header().Get("Access-Control-Allow-Credentials") == "true"
+		if allowed != (tc.source == origin) {
+			t.Fatalf("unexpected CORS: %v", w.Header())
+		}
+	}
+}

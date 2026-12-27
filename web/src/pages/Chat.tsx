@@ -9,6 +9,7 @@ import { AgentExecutorDialog } from '../layout/AgentExecutorDialog'
 import { AgentStateBadge } from '../layout/AgentStateBadge'
 import { agentStateKey, type AgentState } from '../layout/useAgentStates'
 import styles from './Chat.module.css'
+import { checkViewerLogin } from '../viewerLogin'
 import { chatAction } from './chatAction'
 
 export function Chat() {
@@ -54,6 +55,16 @@ function Conversation({ workspace, agent, name, state, events }: {
     })
     return () => controller.abort()
   }, [workspace, agent, viewer])
+  const composing = useRef(false)
+  useLayoutEffect(() => {
+    composing.current = !!text || files.length > 0 || busy
+  }, [text, files, busy])
+  useEffect(() => {
+    if (!viewer) return
+    const controller = new AbortController()
+    void checkViewerLogin(viewer, controller.signal, () => !composing.current)
+    return () => controller.abort()
+  }, [viewer])
   const picker = useRef<HTMLInputElement>(null)
   const sending = useRef<{ text: string; id: string; files: File[]; images?: SealedImages } | null>(null)
   const sendRequest = useRef<AbortController | null>(null)

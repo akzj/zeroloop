@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -40,6 +42,7 @@ type Web struct {
 	sessions        Sessions
 	origin, host    string
 	sessionSameSite http.SameSite
+	silentOrigins   []string
 }
 
 func NewWeb(flow LoginFlow, sessions Sessions, origin string, sessionSameSite http.SameSite) (*Web, error) {
@@ -50,9 +53,25 @@ func NewWeb(flow LoginFlow, sessions Sessions, origin string, sessionSameSite ht
 	return &Web{flow: flow, sessions: sessions, origin: origin, host: u.Host, sessionSameSite: sessionSameSite}, nil
 }
 
+// RoutesWithSilentLogin enables top-level OIDC SSO for explicitly trusted UI origins.
+func (w Web) RoutesWithSilentLogin(origins []string) http.Handler {
+	w.silentOrigins = slices.Clone(origins)
+	return w.Routes()
+}
+
 func (w *Web) Routes() http.Handler {
 	m := http.NewServeMux()
-	m.HandleFunc("GET /auth/login", w.begin)
+	m.HandleFunc("GET /auth/login", func(out http.ResponseWriter, r *http.Request) { w.begin(out, r, "") })
+	if len(w.silentOrigins) > 0 {
+		m.HandleFunc("GET /auth/silent", func(out http.ResponseWriter, r *http.Request) {
+			origin := r.URL.Query().Get("origin")
+			if origin == "" || !slices.Contains(w.silentOrigins, origin) {
+				http.Error(out, "origin rejected", http.StatusForbidden)
+				return
+			}
+			w.begin(out, r, origin)
+		})
+	}
 	m.HandleFunc("GET /auth/callback", w.finish)
 	m.HandleFunc("POST /auth/logout", w.logout)
 	return http.HandlerFunc(func(out http.ResponseWriter, r *http.Request) {
@@ -68,7 +87,7 @@ func (w *Web) Routes() http.Handler {
 
 func (w *Web) secure(r *http.Request) bool { return r.TLS != nil && r.Host == w.host }
 
-func (w *Web) begin(out http.ResponseWriter, r *http.Request) {
+func (w *Web) begin(out http.ResponseWriter, r *http.Request, origin string) {
 	secret, err := randomSecret()
 	if err != nil {
 		http.Error(out, "login unavailable", http.StatusServiceUnavailable)
@@ -79,6 +98,20 @@ func (w *Web) begin(out http.ResponseWriter, r *http.Request) {
 		http.Error(out, "login unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	if origin != "" {
+		u, err := url.Parse(dest)
+		if err != nil || u.Query().Get("state") == "" {
+			http.Error(out, "login unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		q := u.Query()
+		q.Set("prompt", "none")
+		u.RawQuery = q.Encode()
+		dest = u.String()
+		// Keep routing metadata in the same short-lived HttpOnly cookie as the
+		// browser binding so a subsequent interactive login supersedes both.
+		secret += "|" + q.Get("state") + "|" + origin
+	}
 	cookie(out, bindingCookie, secret, int(flowLifetime/time.Second), http.SameSiteLaxMode)
 	http.Redirect(out, r, dest, http.StatusSeeOther)
 }
@@ -86,11 +119,30 @@ func (w *Web) begin(out http.ResponseWriter, r *http.Request) {
 func (w *Web) finish(out http.ResponseWriter, r *http.Request) {
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	b, cookieErr := r.Cookie(bindingCookie)
-	if err != nil || cookieErr != nil || len(q["state"]) != 1 || len(q["code"]) != 1 || q.Has("error") {
+	if err != nil || cookieErr != nil || len(q["state"]) != 1 {
 		http.Error(out, "login denied", http.StatusUnauthorized)
 		return
 	}
-	user, err := w.flow.Finish(r.Context(), b.Value, q.Get("state"), q.Get("code"))
+	dest := "/"
+	browser, meta, silent := strings.Cut(b.Value, "|")
+	if silent {
+		state, origin, ok := strings.Cut(meta, "|")
+		if !ok || state == "" || state != q.Get("state") || !slices.Contains(w.silentOrigins, origin) {
+			http.Error(out, "login denied", http.StatusUnauthorized)
+			return
+		}
+		dest = origin + "/app#viewer-login"
+		if q.Has("error") && !q.Has("code") {
+			cookie(out, bindingCookie, "", -1, http.SameSiteLaxMode)
+			http.Redirect(out, r, dest, http.StatusSeeOther)
+			return
+		}
+	}
+	if len(q["code"]) != 1 || q.Has("error") {
+		http.Error(out, "login denied", http.StatusUnauthorized)
+		return
+	}
+	user, err := w.flow.Finish(r.Context(), browser, q.Get("state"), q.Get("code"))
 	if err != nil {
 		http.Error(out, "login denied", http.StatusUnauthorized)
 		return
@@ -106,7 +158,7 @@ func (w *Web) finish(out http.ResponseWriter, r *http.Request) {
 	}
 	cookie(out, bindingCookie, "", -1, http.SameSiteLaxMode)
 	cookie(out, sessionCookie, secret, int(sessionLifetime/time.Second), w.sessionSameSite)
-	http.Redirect(out, r, "/", http.StatusSeeOther)
+	http.Redirect(out, r, dest, http.StatusSeeOther)
 }
 
 func (w *Web) logout(out http.ResponseWriter, r *http.Request) {

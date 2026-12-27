@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
@@ -115,7 +116,7 @@ func (j *JSON) WorkerExecutors(ctx context.Context, worker string, origin storep
 
 func (j *JSON) executorsForAgent(scope storeprotocol.JobScope) []storeprotocol.AvailableExecutor {
 	allowed := map[string]storeprotocol.AvailableExecutor{}
-	for k, grant := range j.state.agentGrants(scope.User, scope.WorkspaceID, scope.AgentID) {
+	for k, grant := range j.agentGrants(scope.User, scope.WorkspaceID, scope.AgentID) {
 		node := j.state.Executors[k.executorID]
 		if !grant.allows() || node.State != storeprotocol.Active {
 			continue
@@ -123,6 +124,14 @@ func (j *JSON) executorsForAgent(scope storeprotocol.JobScope) []storeprotocol.A
 		connection := j.state.Sessions[node.ID]
 		executor := allowed[node.ID]
 		executor.ID, executor.Name = node.ID, node.Name
+		profile := j.state.ExecutorProfiles[node.ID]
+		executor.Environment, executor.Purpose = profile.Environment, profile.Purpose
+		if end := j.state.AccessExpiry[k.settingsKey(scope.WorkspaceID, scope.AgentID)]; !end.IsZero() {
+			if executor.ExpiresAt == nil {
+				executor.ExpiresAt = map[string]time.Time{}
+			}
+			executor.ExpiresAt[k.operation] = end
+		}
 		executor.Online = connection.Epoch != 0 && !connection.Closed
 		executor.Operations = append(executor.Operations, k.operation)
 		allowed[node.ID] = executor

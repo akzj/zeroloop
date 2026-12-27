@@ -58,6 +58,7 @@ func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, even
 	getHTTP(admin, "/enrollment", http.RedirectHandler(c.EnrollmentAdmin, http.StatusSeeOther))
 	getHTTP(admin, "/policy", adminExecutionPolicy(web, store))
 	admin.POST("/policy/grant", serveHTTP(adminPolicyChange(web, c.WebOrigin, store.ChangePolicyGrant)))
+	admin.POST("/policy/executor-profile", serveHTTP(adminPolicyChange(web, c.WebOrigin, store.ChangeExecutorProfile)))
 	admin.POST("/policy/delegation", serveHTTP(adminPolicyChange(web, c.WebOrigin, store.ChangePolicyDelegation)))
 	admin.POST("/workspace-handoff", serveHTTP(adminWorkspaceHandoff(c.WebOrigin, store)))
 	getHTTP(admin, "/status", runtimeStatus(store, events, c.CenterID))

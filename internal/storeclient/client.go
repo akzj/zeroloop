@@ -244,6 +244,10 @@ func (c *Client) ExecutionPolicy(ctx context.Context, q storeprotocol.ExecutionP
 	return call[storeprotocol.ExecutionPolicy](ctx, c, "execution-policy", q)
 }
 
+func (c *Client) ChangeExecutorProfile(ctx context.Context, q storeprotocol.ExecutorProfileUpdate) (uint64, error) {
+	return call[uint64](ctx, c, "change-executor-profile", q)
+}
+
 func (c *Client) ChangePolicyGrant(ctx context.Context, q storeprotocol.PolicyGrantChange) (uint64, error) {
 	return call[uint64](ctx, c, "change-policy-grant", q)
 }

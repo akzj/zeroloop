@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { changeExecutionPolicy, getExecutionPolicy, type ExecutionPolicy, type PolicyEntry } from '../api'
+import { saveExecutorProfile, changeExecutionPolicy, getExecutionPolicy, type ExecutionPolicy, type PolicyEntry } from '../api'
 import styles from './Page.module.css'
 import form from './Chat.module.css'
 
@@ -63,6 +63,20 @@ export function Admin() {
       await changeExecutionPolicy(action, entry, expected)
       setCursors([0])
       setEditing(null)
+      reload()
+    } catch (err) {
+      setError(policyError(err))
+      setBusy(false)
+    }
+  }
+
+  async function saveProfile(event: FormEvent<HTMLFormElement>, id: string, revision: number) {
+    event.preventDefault()
+    const data = new FormData(event.currentTarget)
+    setBusy(true)
+    setError(null)
+    try {
+      await saveExecutorProfile(id, { revision, environment: String(data.get('environment')), purpose: String(data.get('purpose')) })
       reload()
     } catch (err) {
       setError(policyError(err))
@@ -153,6 +167,22 @@ export function Admin() {
       </div>
       {busy && <p role="status">Updating policy…</p>}
       {policy && entries.length === 0 && <p>No policy rules.</p>}
+      {policy?.profiles && <details>
+        <summary>Executor environments &amp; purposes · current policy page</summary>
+        <p>Shared across all Agents. Describe the environment and service, not credentials or instructions.</p>
+        {Object.entries(policy.profiles).map(([id, profile]) => (
+          <form className={form.form} key={`${id}/${profile.revision}`} onSubmit={e => void saveProfile(e, id, profile.revision)}>
+            <strong>{id}</strong>
+            <label className={form.label}>Environment
+              <input className={form.input} name="environment" defaultValue={profile.environment} placeholder="Production" />
+            </label>
+            <label className={form.label}>Purpose
+              <input className={form.input} name="purpose" defaultValue={profile.purpose} placeholder="Orders API · East region" />
+            </label>
+            <button className={form.button} disabled={busy}>Save profile</button>
+          </form>
+        ))}
+      </details>}
       <ul>
         {entries.map(entry => {
           const s = entryScope(entry)

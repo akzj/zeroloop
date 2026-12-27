@@ -86,7 +86,7 @@ export function ToolPreviewCard({ id, anchor, cardRef, call, workspace, agent, s
       <div className={styles.previewMeta}>
         <span>Started <time dateTime={call.at}>{new Date(call.at).toLocaleString()}</time></span>
         {call.finished_at && <span>Tool returned <time dateTime={call.finished_at}>{new Date(call.finished_at).toLocaleString()}</time></span>}
-        {call.executor_id && <span>Executor <code>{call.executor_id}</code></span>}
+        {call.executor_id && <span>Executor <code>{call.executor_id}</code>{job?.executor_environment && ` · ${job.executor_environment}`}</span>}
         {call.recipient && <span>Recipient <code>{call.recipient}</code></span>}
         {jobId && <span>Job <code>{jobId}</code></span>}
       </div>

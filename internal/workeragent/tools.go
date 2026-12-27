@@ -474,7 +474,7 @@ func agentToolDefinitions(c Config) []toolDefinition {
 				"executor_id": text, "shell": text,
 				"intent": map[string]string{"type": "string", "description": fmt.Sprintf("One plain-language sentence, up to %d characters, explaining what this command will do. Use the user's language and omit credentials.", centerprotocol.MaxExecIntentChars)},
 			})},
-			toolDefinition{centerprotocol.ToolListExecutors, "Discover Executors and their allowed operations when no suitable executor_id is known, or refresh after a change in availability or authorization. Reuse a known executor_id for successive commands and job operations.", schema(map[string]any{})},
+			toolDefinition{centerprotocol.ToolListExecutors, "List authorized Executors, environments, purposes, allowed operations and temporary expiry times. Refresh before selecting a machine for a new request and after access changes.", schema(map[string]any{})},
 			toolDefinition{centerprotocol.ToolJobs, "List this Agent's jobs on the given Executor. Use cursor=null for the first page and next_cursor for more. An empty next_cursor ends the list.", schema(map[string]any{"executor_id": text, "cursor": map[string]any{"type": []string{"string", "null"}}})},
 			toolDefinition{centerprotocol.ToolCancelJob, "Request cancellation of this Agent's job on the specified Executor.", schema(map[string]any{"executor_id": text, "job_id": text})},
 			queryToolDefinition(schema),

@@ -3,6 +3,7 @@ package storeprotocol
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
@@ -56,7 +57,20 @@ type AgentExecutorAccessRequest struct {
 	ChatRef
 }
 
+type ExecutorProfile struct {
+	Environment string `json:"environment"`
+	Purpose     string `json:"purpose"`
+	Revision    uint64 `json:"revision"`
+}
+
+type ExecutorProfileUpdate struct {
+	ExecutorID string `json:"executor_id"`
+	ExecutorProfile
+}
+
 type AgentExecutorAccessUpdate struct {
+	DurationMinutes int
+	RevokeAll       bool
 	AgentExecutorAccessRequest
 	Expected   uint64
 	ExecutorID string
@@ -65,11 +79,15 @@ type AgentExecutorAccessUpdate struct {
 }
 
 type AgentExecutorPermission struct {
-	PolicyRevision uint64 `json:"policy_revision"`
-	ExecutorID     string `json:"executor_id"`
-	ExecutorName   string `json:"executor_name"`
-	Operation      string `json:"operation"`
-	Enabled        bool   `json:"enabled"`
+	Environment    string    `json:"environment,omitempty"`
+	Purpose        string    `json:"purpose,omitempty"`
+	Online         bool      `json:"online"`
+	ExpiresAt      time.Time `json:"expires_at,omitzero"`
+	PolicyRevision uint64    `json:"policy_revision"`
+	ExecutorID     string    `json:"executor_id"`
+	ExecutorName   string    `json:"executor_name"`
+	Operation      string    `json:"operation"`
+	Enabled        bool      `json:"enabled"`
 }
 
 type ExecutionPolicyRequest struct {
@@ -81,10 +99,11 @@ type ExecutionPolicyRequest struct {
 }
 
 type ExecutionPolicy struct {
-	Next        uint64               `json:"next,omitempty"`
-	Revision    uint64               `json:"revision"`
-	Grants      []Grant              `json:"grants"`
-	Delegations []ExecutorDelegation `json:"delegations"`
+	Profiles    map[string]ExecutorProfile `json:"profiles,omitempty"`
+	Next        uint64                     `json:"next,omitempty"`
+	Revision    uint64                     `json:"revision"`
+	Grants      []Grant                    `json:"grants"`
+	Delegations []ExecutorDelegation       `json:"delegations"`
 }
 
 type AgentJobsRequest struct {

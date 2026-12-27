@@ -131,6 +131,7 @@ func bindNodes(m *http.ServeMux, s nodeStore) {
 func bindPolicy(m *http.ServeMux, s policyStore) {
 	bind(m, "evaluate-execution", s.EvaluateExecution)
 	bindLarge(m, "execution-policy", s.ExecutionPolicy)
+	bind(m, "change-executor-profile", s.ChangeExecutorProfile)
 	bind(m, "change-policy-grant", s.ChangePolicyGrant)
 	bind(m, "change-policy-delegation", s.ChangePolicyDelegation)
 	bindLarge(m, "agent-executor-access", s.AgentExecutorAccess)

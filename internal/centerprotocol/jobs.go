@@ -43,15 +43,16 @@ type Result struct {
 }
 
 type Job struct {
-	Spec            JobSpec   `json:"spec"`
-	State           JobState  `json:"state"`
-	DispatchID      string    `json:"dispatch_id,omitempty"`
-	IssuedTo        Session   `json:"issued_to"`
-	Result          Result    `json:"result"`
-	Deadline        time.Time `json:"deadline,omitempty"`
-	StartBy         time.Time `json:"start_by,omitzero"`
-	CancelRequested bool      `json:"cancel_requested,omitempty"`
-	OutputBytes     int       `json:"output_bytes,omitempty"`
+	ExecutorEnvironment string    `json:"executor_environment,omitempty"`
+	Spec                JobSpec   `json:"spec"`
+	State               JobState  `json:"state"`
+	DispatchID          string    `json:"dispatch_id,omitempty"`
+	IssuedTo            Session   `json:"issued_to"`
+	Result              Result    `json:"result"`
+	Deadline            time.Time `json:"deadline,omitempty"`
+	StartBy             time.Time `json:"start_by,omitzero"`
+	CancelRequested     bool      `json:"cancel_requested,omitempty"`
+	OutputBytes         int       `json:"output_bytes,omitempty"`
 }
 
 type JobPage struct {
@@ -74,10 +75,13 @@ func (s JobScope) Owns(job Job) bool {
 }
 
 type AvailableExecutor struct {
-	ID         string   `json:"id"`
-	Name       string   `json:"name"`
-	Online     bool     `json:"online"`
-	Operations []string `json:"operations"`
+	Environment string               `json:"environment,omitempty"`
+	Purpose     string               `json:"purpose,omitempty"`
+	ExpiresAt   map[string]time.Time `json:"expires_at,omitempty"`
+	ID          string               `json:"id"`
+	Name        string               `json:"name"`
+	Online      bool                 `json:"online"`
+	Operations  []string             `json:"operations"`
 }
 
 const MaxJobOutput = 64 << 10

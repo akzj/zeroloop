@@ -87,7 +87,7 @@ export function Jobs() {
                 </button>
               </div>
               <p className={styles.lead}>
-                {job.state} · executor {job.spec.executor_id} · {job.spec.content_ref}
+                {job.state} · executor {job.spec.executor_id}{job.executor_environment && ` · ${job.executor_environment}`} · {job.spec.content_ref}
               </p>
             </li>
           ))}
@@ -115,7 +115,7 @@ export function Jobs() {
             </div>
             <div>
               <dt>Executor</dt>
-              <dd>{selected.spec.executor_id}</dd>
+              <dd>{selected.spec.executor_id}{selected.executor_environment && ` · ${selected.executor_environment}`}</dd>
             </div>
             <div>
               <dt>Content ref</dt>

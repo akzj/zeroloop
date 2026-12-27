@@ -120,6 +120,10 @@ func (j *JSON) Expire(ctx context.Context) (int, error) {
 	for _, ids := range j.active {
 		for id := range ids {
 			job := j.state.Jobs[id]
+			if job.State == storeprotocol.Pending && expiredAccess(j.state, job.Spec.Authorization, now) {
+				changes = cancelQueued(&next, job, changes)
+				continue
+			}
 			if (job.State == storeprotocol.Claimed || job.State == storeprotocol.Accepted) && deadlinePassed(job, now) {
 				if len(changes) == 0 {
 					next.Jobs = cloneMap(j.state.Jobs)
@@ -136,7 +140,13 @@ func (j *JSON) Expire(ctx context.Context) (int, error) {
 	if err := j.publish(next, changes...); err != nil {
 		return 0, err
 	}
-	return len(changes), nil
+	count := 0
+	for _, change := range changes {
+		if change.Type == event.JobStateChanged {
+			count++
+		}
+	}
+	return count, nil
 }
 
 func deadlinePassed(job storeprotocol.Job, now time.Time) bool {

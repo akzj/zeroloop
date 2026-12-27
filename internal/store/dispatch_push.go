@@ -28,7 +28,7 @@ func (j *JSON) PrepareDispatch(ctx context.Context, q storeprotocol.DispatchRequ
 			continue
 		}
 		auth := candidate.Spec.Authorization
-		grant := j.state.agentGrants(auth.User, auth.WorkspaceID, auth.AgentID)[executorOperation{auth.ExecutorID, auth.Operation}]
+		grant := j.agentGrants(auth.User, auth.WorkspaceID, auth.AgentID)[executorOperation{auth.ExecutorID, auth.Operation}]
 		if !grant.allows() || len(j.state.Envelopes[id]) == 0 {
 			continue
 		}

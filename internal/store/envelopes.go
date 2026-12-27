@@ -37,7 +37,7 @@ func (j *JSON) SubmitSealedJob(ctx context.Context, q storeprotocol.SealedJobSub
 		return storeprotocol.Job{}, storeprotocol.ErrFenced
 	}
 	auth := q.Spec.Authorization
-	grant := j.state.agentGrants(auth.User, auth.WorkspaceID, auth.AgentID)[executorOperation{auth.ExecutorID, auth.Operation}]
+	grant := j.agentGrants(auth.User, auth.WorkspaceID, auth.AgentID)[executorOperation{auth.ExecutorID, auth.Operation}]
 	if !grant.allows() {
 		return storeprotocol.Job{}, storeprotocol.ErrFenced
 	}
@@ -54,7 +54,7 @@ func (j *JSON) SubmitSealedJob(ctx context.Context, q storeprotocol.SealedJobSub
 	if _, exists := j.state.Envelopes[q.Spec.ID]; exists {
 		return storeprotocol.Job{}, storeprotocol.ErrConflict
 	}
-	job := storeprotocol.Job{Spec: q.Spec, State: storeprotocol.Pending}
+	job := storeprotocol.Job{ExecutorEnvironment: j.state.ExecutorProfiles[q.Spec.ExecutorID].Environment, Spec: q.Spec, State: storeprotocol.Pending}
 	next := j.state
 	next.Jobs = cloneMap(next.Jobs)
 	next.Envelopes = cloneMap(next.Envelopes)

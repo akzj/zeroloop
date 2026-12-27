@@ -37,10 +37,12 @@ func changeAgentExecutorAccessHandler(web *centeroidc.Web, st *storeclient.Clien
 			return
 		}
 		var body struct {
-			Expected   uint64 `json:"expected"`
-			ExecutorID string `json:"executor_id"`
-			Operation  string `json:"operation"`
-			Enabled    *bool  `json:"enabled"`
+			DurationMinutes int    `json:"duration_minutes"`
+			RevokeAll       bool   `json:"revoke_all"`
+			Expected        uint64 `json:"expected"`
+			ExecutorID      string `json:"executor_id"`
+			Operation       string `json:"operation"`
+			Enabled         *bool  `json:"enabled"`
 		}
 		if servicehttp.Decode(r.Body, 2048, &body) != nil || body.Enabled == nil || body.Expected == 0 ||
 			!chatID.MatchString(body.ExecutorID) || !chatID.MatchString(body.Operation) {
@@ -50,7 +52,7 @@ func changeAgentExecutorAccessHandler(web *centeroidc.Web, st *storeclient.Clien
 		ref := storeprotocol.ChatRef{WorkspaceID: r.PathValue("ws"), AgentID: r.PathValue("agent")}
 		access, err := st.SetAgentExecutorAccess(r.Context(), storeprotocol.AgentExecutorAccessUpdate{
 			AgentExecutorAccessRequest: storeprotocol.AgentExecutorAccessRequest{Owner: user, ChatRef: ref},
-			Expected:                   body.Expected, ExecutorID: body.ExecutorID, Operation: body.Operation, Enabled: *body.Enabled,
+			DurationMinutes:            body.DurationMinutes, RevokeAll: body.RevokeAll, Expected: body.Expected, ExecutorID: body.ExecutorID, Operation: body.Operation, Enabled: *body.Enabled,
 		})
 		if errors.Is(err, storeprotocol.ErrFenced) {
 			http.Error(w, "executor permission is no longer available", http.StatusForbidden)

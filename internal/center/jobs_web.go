@@ -26,15 +26,16 @@ func webJobDetailsHandler(web *centeroidc.Web, st *storeclient.Client, viewerOri
 // webJob pins the top-level v1 fields shared by the jobs list and detail page.
 // Result stays present for compatibility; its exit code is meaningful only when finished.
 type webJob struct {
-	Spec            centerprotocol.JobSpec  `json:"spec"`
-	State           centerprotocol.JobState `json:"state"`
-	DispatchID      string                  `json:"dispatch_id,omitempty"`
-	IssuedTo        centerprotocol.Session  `json:"issued_to"`
-	Result          centerprotocol.Result   `json:"result"`
-	Deadline        time.Time               `json:"deadline,omitempty"`
-	StartBy         time.Time               `json:"start_by,omitzero"`
-	CancelRequested bool                    `json:"cancel_requested,omitempty"`
-	OutputBytes     int                     `json:"output_bytes,omitempty"`
+	ExecutorEnvironment string                  `json:"executor_environment,omitempty"`
+	Spec                centerprotocol.JobSpec  `json:"spec"`
+	State               centerprotocol.JobState `json:"state"`
+	DispatchID          string                  `json:"dispatch_id,omitempty"`
+	IssuedTo            centerprotocol.Session  `json:"issued_to"`
+	Result              centerprotocol.Result   `json:"result"`
+	Deadline            time.Time               `json:"deadline,omitempty"`
+	StartBy             time.Time               `json:"start_by,omitzero"`
+	CancelRequested     bool                    `json:"cancel_requested,omitempty"`
+	OutputBytes         int                     `json:"output_bytes,omitempty"`
 }
 
 type webJobPage struct {
@@ -44,7 +45,7 @@ type webJobPage struct {
 
 func toWebJob(j storeprotocol.Job) webJob {
 	return webJob{
-		Spec: j.Spec, State: j.State, DispatchID: j.DispatchID, IssuedTo: j.IssuedTo,
+		ExecutorEnvironment: j.ExecutorEnvironment, Spec: j.Spec, State: j.State, DispatchID: j.DispatchID, IssuedTo: j.IssuedTo,
 		Result: j.Result, Deadline: j.Deadline, StartBy: j.StartBy,
 		CancelRequested: j.CancelRequested, OutputBytes: j.OutputBytes,
 	}
@@ -112,14 +113,15 @@ func jobsGetHandler(web *centeroidc.Web, st *storeclient.Client) http.HandlerFun
 // ownerJobDetails is the metadata slice of owner access. Content grants will
 // be issued separately; this response never carries sealed envelopes or keys.
 type ownerJobDetails struct {
-	PreviewViewerURL string                 `json:"preview_viewer_url,omitempty"`
-	InputViewerURL   string                 `json:"input_viewer_url,omitempty"`
-	ViewerURL        string                 `json:"viewer_url,omitempty"`
-	State            storeprotocol.JobState `json:"state"`
-	ContentRef       string                 `json:"content_ref,omitempty"`
-	SnapshotBytes    int                    `json:"snapshot_bytes,omitempty"`
-	LogsRef          string                 `json:"logs_ref,omitempty"`
-	ExitCode         *int                   `json:"exit_code,omitempty"`
+	ExecutorEnvironment string                 `json:"executor_environment,omitempty"`
+	PreviewViewerURL    string                 `json:"preview_viewer_url,omitempty"`
+	InputViewerURL      string                 `json:"input_viewer_url,omitempty"`
+	ViewerURL           string                 `json:"viewer_url,omitempty"`
+	State               storeprotocol.JobState `json:"state"`
+	ContentRef          string                 `json:"content_ref,omitempty"`
+	SnapshotBytes       int                    `json:"snapshot_bytes,omitempty"`
+	LogsRef             string                 `json:"logs_ref,omitempty"`
+	ExitCode            *int                   `json:"exit_code,omitempty"`
 }
 
 type jobLookup func(context.Context, string) (storeprotocol.Job, error)
@@ -152,7 +154,7 @@ func serveOwnerJobDetails(out http.ResponseWriter, r *http.Request, owner center
 		http.Error(out, "store unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	details := ownerJobDetails{State: job.State, ContentRef: job.Spec.ContentRef, SnapshotBytes: job.OutputBytes}
+	details := ownerJobDetails{ExecutorEnvironment: job.ExecutorEnvironment, State: job.State, ContentRef: job.Spec.ContentRef, SnapshotBytes: job.OutputBytes}
 	if job.State == storeprotocol.Finished {
 		details.LogsRef = job.Result.LogsRef
 		details.ExitCode = &job.Result.ExitCode

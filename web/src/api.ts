@@ -133,6 +133,10 @@ export function createAgent(workspaceId: string, id: string, name: string): Prom
 }
 
 export type AgentExecutorPermission = {
+  online: boolean
+  environment?: string
+  purpose?: string
+  expires_at?: string
   policy_revision: number
   executor_id: string
   executor_name: string
@@ -149,12 +153,12 @@ export function listAgentExecutorAccess(workspaceId: string, agentId: string, si
 }
 
 export function setAgentExecutorAccess(
-  workspaceId: string, agentId: string, permission: AgentExecutorPermission, enabled: boolean,
+  workspaceId: string, agentId: string, permission: AgentExecutorPermission, enabled: boolean, minutes = 0, revokeAll = false,
 ): Promise<AgentExecutorPermission> {
   return api(executorAccessPath(workspaceId, agentId), {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ executor_id: permission.executor_id, operation: permission.operation, enabled, expected: permission.policy_revision }),
+    body: JSON.stringify({ executor_id: permission.executor_id, operation: permission.operation, enabled, duration_minutes: minutes, revoke_all: revokeAll, expected: permission.policy_revision }),
   })
 }
 
@@ -223,6 +227,7 @@ export function postMessage(workspaceId: string, agentId: string, id: string, im
 }
 
 export type Job = {
+  executor_environment?: string
   spec: {
     id: string
     executor_id: string
@@ -257,6 +262,7 @@ export function getJob(id: string, signal?: AbortSignal): Promise<Job> {
 }
 
 export type OwnerJobDetails = {
+  executor_environment?: string
   state: string
   content_ref?: string
   logs_ref?: string
@@ -294,7 +300,16 @@ export type ExecutionGrant = {
   executor_allows: boolean
 }
 
-export type ExecutionPolicy = { next?: number; revision: number; grants: ExecutionGrant[]; delegations: ExecutorDelegation[] }
+export type ExecutorProfile = { environment: string; purpose: string; revision: number }
+
+export function saveExecutorProfile(executorID: string, profile: ExecutorProfile) {
+  return api('/v1/admin/policy/executor-profile', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ executor_id: executorID, ...profile }),
+  })
+}
+
+export type ExecutionPolicy = { profiles?: Record<string, ExecutorProfile>; next?: number; revision: number; grants: ExecutionGrant[]; delegations: ExecutorDelegation[] }
 export type PolicyEntry = { kind: 'grant'; value: ExecutionGrant } | { kind: 'delegation'; value: ExecutorDelegation }
 
 export function getExecutionPolicy(filters: Record<string, string>, after: number, signal?: AbortSignal): Promise<ExecutionPolicy> {

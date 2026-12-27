@@ -23,6 +23,26 @@ type Policy struct {
 
 var _ centerpolicy.Authority = (*JSON)(nil)
 
+func (j *JSON) ChangeExecutorProfile(ctx context.Context, q storeprotocol.ExecutorProfileUpdate) (uint64, error) {
+	q.Environment = strings.TrimSpace(q.Environment)
+	q.Purpose = strings.TrimSpace(q.Purpose)
+	if !validID.MatchString(q.ExecutorID) || len(q.Environment) > 64 || len(q.Purpose) > 512 || strings.ContainsAny(q.Environment+q.Purpose, "\n\r\x00") {
+		return 0, storeprotocol.ErrInvalid
+	}
+	return j.changePolicy(ctx, func(next *snapshot) error {
+		if next.Executors[q.ExecutorID].State != storeprotocol.Active {
+			return storeprotocol.ErrFenced
+		}
+		if next.ExecutorProfiles[q.ExecutorID].Revision != q.Revision {
+			return storeprotocol.ErrConflict
+		}
+		next.ExecutorProfiles = cloneMap(next.ExecutorProfiles)
+		q.Revision = next.Policy.Revision
+		next.ExecutorProfiles[q.ExecutorID] = q.ExecutorProfile
+		return nil
+	})
+}
+
 func (j *JSON) ChangePolicyGrant(ctx context.Context, q storeprotocol.PolicyGrantChange) (uint64, error) {
 	if !q.Grant.Request.Valid() {
 		return 0, storeprotocol.ErrInvalid
@@ -42,6 +62,8 @@ func (j *JSON) ChangePolicyGrant(ctx context.Context, q storeprotocol.PolicyGran
 			key := executorOperation{r.ExecutorID, r.Operation}.settingsKey(r.WorkspaceID, r.AgentID)
 			next.AgentAccess = cloneMap(next.AgentAccess)
 			delete(next.AgentAccess, key)
+			next.AccessExpiry = cloneMap(next.AccessExpiry)
+			delete(next.AccessExpiry, key)
 			return nil
 		}
 		if next.Executors[r.ExecutorID].State != storeprotocol.Active {
@@ -111,9 +133,11 @@ func (s *snapshot) removeDelegatedAccess(d storeprotocol.ExecutorDelegation) {
 		}
 	}
 	s.AgentAccess = cloneMap(s.AgentAccess)
+	s.AccessExpiry = cloneMap(s.AccessExpiry)
 	for key := range s.AgentAccess {
 		if strings.HasPrefix(key, d.WorkspaceID+"/") && strings.HasSuffix(key, "/"+d.ExecutorID+"/"+d.Operation) && !direct[key] {
 			delete(s.AgentAccess, key)
+			delete(s.AccessExpiry, key)
 		}
 	}
 }
@@ -173,7 +197,7 @@ func (j *JSON) EvaluateExecution(ctx context.Context, r centerpolicy.Request) (c
 	if j.state.Executors[r.ExecutorID].State != storeprotocol.Active {
 		return e, nil
 	}
-	grant := j.state.agentGrants(r.User, r.WorkspaceID, r.AgentID)[executorOperation{r.ExecutorID, r.Operation}]
+	grant := j.agentGrants(r.User, r.WorkspaceID, r.AgentID)[executorOperation{r.ExecutorID, r.Operation}]
 	e.UserAllows, e.AgentAllows, e.ExecutorAllows = grant.UserAllows, grant.AgentAllows, grant.ExecutorAllows
 	return e, nil
 }
@@ -262,6 +286,14 @@ func (j *JSON) ExecutionPolicy(ctx context.Context, q storeprotocol.ExecutionPol
 		} else {
 			page.Grants = append(page.Grants, p.Grants[e.index])
 		}
+	}
+	page.Profiles = make(map[string]storeprotocol.ExecutorProfile)
+	for _, g := range page.Grants {
+		id := g.Request.ExecutorID
+		page.Profiles[id] = j.state.ExecutorProfiles[id]
+	}
+	for _, d := range page.Delegations {
+		page.Profiles[d.ExecutorID] = j.state.ExecutorProfiles[d.ExecutorID]
 	}
 	return page, nil
 }

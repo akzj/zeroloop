@@ -292,8 +292,12 @@
 .createAgentDialog > p { margin: 0 0 16px; color: var(--muted); overflow-wrap: anywhere; }
 .createAgentActions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 
-.executorDialog { width: min(460px, calc(100vw - 32px)); }
+.executorDialog { width: min(600px, calc(100vw - 32px)); }
 .executorPermissions { list-style: none; padding: 0; margin: 0 0 16px; max-height: 50vh; overflow: auto; }
-.executorPermissions label { display: flex; gap: 10px; align-items: center; padding: 10px 4px; border-top: 1px solid var(--line); }
-.executorPermissions label span { flex: 1; overflow-wrap: anywhere; }
+.accessFilters { display: grid; gap: 8px; margin-bottom: 12px; }
+.executorPermissions li { border-top: 1px solid var(--line); padding: 14px 4px; overflow-wrap: anywhere; }
+.executorPermissions li p { margin: 6px 0; }
+.accessRow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
+.accessRow span { flex: 1; min-width: 90px; }
+.accessRow select { width: auto; }
 .executorPermissions small { display: block; color: var(--muted); }

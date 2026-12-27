@@ -16,8 +16,12 @@ import (
 
 type completer func(string) (string, error)
 
-func (f completer) Complete(_ context.Context, _, user string, _ int) (string, error) {
-	return f(user)
+func (f completer) Complete(_ context.Context, _, user string, _ int, accept func(string) error) error {
+	raw, err := f(user)
+	if err != nil {
+		return err
+	}
+	return accept(raw)
 }
 
 func intent(context.Context, string, int) (string, error) { return `{"intent":"retain middle"}`, nil }
@@ -54,7 +58,8 @@ func TestCompactRemovesOnlySelectedBlocks(t *testing.T) {
 				t.Fatal("missing planning inputs")
 			}
 			var prompt struct {
-				Blocks []struct {
+				Allowed []string `json:"allowed_ids"`
+				Blocks  []struct {
 					ID        string
 					Protected bool
 					Reason    string `json:"protection_reason"`
@@ -62,6 +67,9 @@ func TestCompactRemovesOnlySelectedBlocks(t *testing.T) {
 			}
 			if err := json.Unmarshal([]byte(user), &prompt); err != nil {
 				t.Fatal(err)
+			}
+			if !slices.Equal(prompt.Allowed, []string{"1", "2", "3", "6", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"}) {
+				t.Fatalf("invalid candidates: %v", prompt.Allowed)
 			}
 			want := map[string]string{"5": "pending_tool_call", "7": "new_input", "22": "new_input", "23": "new_input"}
 			for _, b := range prompt.Blocks {

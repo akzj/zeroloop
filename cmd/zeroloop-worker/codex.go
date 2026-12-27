@@ -11,6 +11,7 @@ import (
 )
 
 type codexConfig struct {
+	CompactSeconds   int64  `toml:"model_compact_timeout_seconds"`
 	Model            string `toml:"model"`
 	Provider         string `toml:"model_provider"`
 	ReasoningEffort  string `toml:"model_reasoning_effort"`
@@ -47,12 +48,16 @@ func readCodexConfig(path string) (workeragent.Config, error) {
 	if c.ContextWindow < 0 || c.AutoCompactLimit < 0 || (c.ContextWindow > 0 && c.AutoCompactLimit >= c.ContextWindow) {
 		return cfg, errors.New("Codex token settings must be nonnegative with the compaction limit below the context window")
 	}
+	if c.CompactSeconds < 0 || c.CompactSeconds > int64((1<<63-1)/time.Second) {
+		return cfg, errors.New("invalid model_compact_timeout_seconds")
+	}
 	limit := c.AutoCompactLimit
 	if limit == 0 && c.ContextWindow > 0 {
 		limit = c.ContextWindow - c.ContextWindow/10
 	}
 	return workeragent.Config{
-		Provider: p.WireAPI, BaseURL: p.BaseURL, Model: c.Model, APIKeyEnv: p.EnvKey,
+		CompactTimeout: time.Duration(c.CompactSeconds) * time.Second,
+		Provider:       p.WireAPI, BaseURL: p.BaseURL, Model: c.Model, APIKeyEnv: p.EnvKey,
 		ReasoningEffort: c.ReasoningEffort, ContextWindow: c.ContextWindow, AutoCompactLimit: limit, Timeout: time.Minute,
 	}, nil
 }

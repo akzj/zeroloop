@@ -44,6 +44,7 @@ Use ` + centerprotocol.ToolSendTo + ` with id="user" for every message the user 
 )
 
 type Config struct {
+	CompactTimeout                              time.Duration
 	DevCompactDumps                             bool `json:"-"`
 	ReplyKeys                                   replyKeyIssuer
 	Images                                      *ImageReader
@@ -131,7 +132,11 @@ func directModel(c Config) (engine.Model, engine.UpdateContext, func(), error) {
 		var agent *openairesponses.Model
 		agent, err = openairesponses.New(&svc, openairesponses.Options{Model: c.Model, ReasoningEffort: effort, Instructions: instructions, ContinuationInstruction: continuation, WaitToolName: centerprotocol.ToolWait, Tools: respTools})
 		model = agent
-		update = autoCompact(c, &svc, agent)
+		// Share TLS and connection pooling, but let compaction phase contexts
+		// bound HTTP calls independently of the ordinary inference timeout.
+		compactHTTP := &http.Client{Transport: client.Transport, CheckRedirect: client.CheckRedirect}
+		compactService := responses.NewResponseService(append(opts, option.WithHTTPClient(compactHTTP))...)
+		update = autoCompact(c, &compactService, agent)
 	}
 	if err != nil {
 		client.CloseIdleConnections()

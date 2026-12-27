@@ -27,6 +27,7 @@ func Compact(ctx context.Context, in Input) (Result, error) {
 	}
 	protection := modelcontext.ProtectedEntries(in.Entries, in.LastModelInputThrough)
 	promptBlocks := make([]candidate, 0, len(blocks))
+	var allowed []string
 	removable := make(map[string][]history.Seq)
 	for _, block := range blocks {
 		var reason modelcontext.ProtectionReason
@@ -38,6 +39,7 @@ func Compact(ctx context.Context, in Input) (Result, error) {
 		promptBlocks = append(promptBlocks, candidate{block.Block, reason != "", reason})
 		if reason == "" {
 			removable[block.Block.ID] = block.Entries
+			allowed = append(allowed, block.Block.ID)
 		}
 	}
 	if len(removable) == 0 {
@@ -62,17 +64,35 @@ func Compact(ctx context.Context, in Input) (Result, error) {
 		PreviousSummary string      `json:"previous_summary"`
 		TotalTokens     int64       `json:"total_tokens"`
 		Blocks          []candidate `json:"blocks"`
-	}{strings.TrimSpace(handoff.Intent), in.PreviousSummary, in.TotalTokens, promptBlocks})
+		AllowedIDs      []string    `json:"allowed_ids"`
+	}{strings.TrimSpace(handoff.Intent), in.PreviousSummary, in.TotalTokens, promptBlocks, allowed})
 	if err != nil {
 		return Result{}, err
 	}
-	raw, err := in.Completer.Complete(ctx, strings.TrimSpace(compactPrompt), string(payload), maxOutputTokens)
+	var plan plan
+	err = in.Completer.Complete(ctx, strings.TrimSpace(compactPrompt), string(payload), maxOutputTokens, func(raw string) error {
+		candidate, err := parsePlan(raw)
+		if err != nil {
+			return err
+		}
+		seen := make(map[string]bool, len(candidate.BlocksToRemove))
+		for _, id := range candidate.BlocksToRemove {
+			if _, ok := removable[id]; !ok {
+				return ErrDisallowedID
+			}
+			if seen[id] {
+				return ErrDuplicateID
+			}
+			seen[id] = true
+		}
+		plan = candidate
+		return nil
+	})
 	if err != nil {
 		return Result{}, err
 	}
-	plan, err := parsePlan(raw)
-	if err != nil {
-		return Result{}, err
+	if plan.BlocksToRemove == nil {
+		return Result{}, ErrIncomplete
 	}
 	if len(plan.BlocksToRemove) == 0 {
 		return Result{}, ErrNothingToCompact
@@ -83,12 +103,7 @@ func Compact(ctx context.Context, in Input) (Result, error) {
 		result.Summary = in.PreviousSummary
 	}
 	for _, id := range plan.BlocksToRemove {
-		members, ok := removable[id]
-		if !ok {
-			return Result{}, fmt.Errorf("%w: block %q is unknown, protected or duplicated", ErrIncomplete, id)
-		}
-		delete(removable, id)
-		result.Remove = append(result.Remove, members...)
+		result.Remove = append(result.Remove, removable[id]...)
 	}
 	slices.Sort(result.Remove)
 	return result, nil
@@ -113,7 +128,7 @@ func decodeObject(raw string, dst any) bool {
 func parsePlan(raw string) (plan, error) {
 	var result plan
 	if !decodeObject(raw, &result) || result.BlocksToRemove == nil {
-		return plan{}, fmt.Errorf("%w: expected a JSON object with a blocks_to_remove array", ErrIncomplete)
+		return plan{}, ErrPlanFormat
 	}
 	return result, nil
 }

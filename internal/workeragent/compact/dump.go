@@ -46,13 +46,39 @@ func DumpApplied(root string, agent protocol.AgentRef, manual bool, started time
 			kept = append(kept, entry)
 		}
 	}
-	before := Snapshot{Agent: agent, Manual: manual, At: started, LastModelInputThrough: in.LastModelInputThrough,
-		LastUsageTokens: in.TotalTokens, PreviousSummary: in.PreviousSummary, Entries: in.Entries, Blocks: BuildMessageBlocks(in.Entries),
-		Protected: modelcontext.ProtectedEntries(in.Entries, in.LastModelInputThrough)}
+	before := beforeSnapshot(agent, manual, started, in)
 	after := Snapshot{Agent: agent, Manual: manual, At: time.Now().UTC(), LastModelInputThrough: in.LastModelInputThrough,
 		Intent: result.Intent, BlocksToRemove: result.BlocksToRemove, Removed: result.Remove, Summary: result.Summary,
 		Entries: kept, Blocks: BuildMessageBlocks(kept)}
 	return DumpRun(dir, before, after)
+}
+
+func beforeSnapshot(agent protocol.AgentRef, manual bool, started time.Time, in Input) Snapshot {
+	return Snapshot{Agent: agent, Manual: manual, At: started, LastModelInputThrough: in.LastModelInputThrough,
+		LastUsageTokens: in.TotalTokens, PreviousSummary: in.PreviousSummary, Entries: in.Entries, Blocks: BuildMessageBlocks(in.Entries),
+		Protected: modelcontext.ProtectedEntries(in.Entries, in.LastModelInputThrough)}
+}
+
+// Failure contains only diagnostic metadata, never raw API errors or prompts.
+type Failure struct {
+	Phase      string `json:"phase"`
+	Code       string `json:"code"`
+	HTTPStatus int    `json:"http_status,omitempty"`
+	DurationMS int64  `json:"duration_ms"`
+}
+
+func DumpFailure(root string, agent protocol.AgentRef, manual bool, started time.Time, in Input, failure Failure) error {
+	dir, err := NewRunDir(root, string(agent.AgentID))
+	if err != nil {
+		return err
+	}
+	if err := writeJSON(filepath.Join(dir, "error.json"), failure); err != nil {
+		return err
+	}
+	if in.Entries == nil {
+		return nil
+	}
+	return writeJSON(filepath.Join(dir, "before.json"), beforeSnapshot(agent, manual, started, in))
 }
 
 // DumpRun writes before.json and after.json under dir.

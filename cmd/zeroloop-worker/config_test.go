@@ -63,6 +63,7 @@ model = "gpt-6.2-sol"
 model_provider = "gateway"
 model_reasoning_effort = "medium"
 model_context_window = 272000
+model_compact_timeout_seconds = 420
 
 [model_providers.other]
 base_url = "https://unused.example.test"
@@ -88,7 +89,7 @@ command = "unused"
 		c, err := readConfig(path)
 		if err != nil || c.Model != "gpt-6.2-sol" || c.Provider != "responses" ||
 			c.BaseURL != "https://model.example.test/v1" || c.APIKeyEnv != "FIXTURE_API_KEY" ||
-			c.ReasoningEffort != "medium" || c.AutoCompactLimit != tc.limit || c.ContextWindow != 272000 || c.Timeout != time.Minute {
+			c.ReasoningEffort != "medium" || c.AutoCompactLimit != tc.limit || c.ContextWindow != 272000 || c.CompactTimeout != 7*time.Minute || c.Timeout != time.Minute {
 			t.Fatalf("unexpected Codex config: %+v %v", c, err)
 		}
 	}

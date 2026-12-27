@@ -7,9 +7,10 @@ import (
 	"github.com/akzj/zeroloop/pkg/engine/history"
 )
 
-// Completer is a no-tools text completion used for compaction.
+// Completer submits selection responses to accept, retrying rejected output
+// within the same phase budget. A successful return requires acceptance.
 type Completer interface {
-	Complete(ctx context.Context, system, user string, maxTokens int) (string, error)
+	Complete(ctx context.Context, system, user string, maxTokens int, accept func(string) error) error
 }
 
 type Input struct {

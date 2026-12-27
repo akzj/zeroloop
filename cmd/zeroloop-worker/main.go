@@ -61,7 +61,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	keyNetwork := flags.String("key-service-network-config", "", "Key Service mTLS client configuration")
 	storeNetwork := flags.String("store-network-config", "", "optional Store mTLS configuration for Executor discovery")
 	stateDir := flags.String("state-dir", "", "required durable Agent directory")
-	dev := flags.Bool("dev", false, "store Agent state in plaintext for local debugging")
+	dev := flags.Bool("dev", false, "store plaintext Agent state and compact snapshots for local debugging")
 	migrate := flags.Bool("migrate-workspace-state", false, "convert stopped Worker plaintext state in place")
 	maxActive := flags.Int("max-active", 32, "maximum Agent runs in flight")
 	if err := flags.Parse(args); err != nil {
@@ -85,6 +85,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		return 2
 	}
 	cfg.StateDir, cfg.MaxActive = *stateDir, *maxActive
+	cfg.DevCompactDumps = *dev
 
 	cert, err := tls.LoadX509KeyPair(*certFile, *keyFile)
 	if err != nil {

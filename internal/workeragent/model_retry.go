@@ -80,10 +80,11 @@ func classifyModelError(err error) modelFailure {
 	}
 }
 
+const defaultModelRetries = 5
+
 // Retry only inference, before any output is accepted or tool is dispatched.
 // The provider adapters populate Exchange.Request after preparing local history.
 func (m *guardedModel) request(ctx context.Context, in engine.ModelInput) (engine.ModelOutput, error) {
-	const defaultModelRetries = 5
 	for attempt := 1; ; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return engine.ModelOutput{}, err

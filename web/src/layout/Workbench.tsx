@@ -30,7 +30,7 @@ export function Workbench() {
   const [loading, setLoading] = useState(true)
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set())
   const [pane, setPane] = useState<Pane>('chat')
-  const agentStates = useAgentStates()
+  const {agentStates, snapshots} = useAgentStates(rows, collapsed, ws)
   const events = useAgentEvents(ws, agent)
 
   async function reload() {
@@ -117,7 +117,7 @@ export function Workbench() {
       </aside>
 
       <div className={styles.center}>
-        <Outlet context={{ rows, error, reload, agentStates, events } satisfies Catalog} />
+        <Outlet context={{ rows, error, reload, agentStates, snapshots, events } satisfies Catalog} />
       </div>
 
       <aside className={styles.tools} aria-label="Tool calls">

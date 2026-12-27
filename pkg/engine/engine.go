@@ -2,10 +2,13 @@ package engine
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/akzj/zeroloop/pkg/engine/checkpoint"
 	"github.com/akzj/zeroloop/pkg/engine/history"
@@ -14,11 +17,13 @@ import (
 )
 
 type engine struct {
-	options Options
-	ctx     context.Context
-	cancel  context.CancelFunc
-	done    chan struct{}
-	work    sync.WaitGroup
+	instance string
+	sequence atomic.Uint64
+	options  Options
+	ctx      context.Context
+	cancel   context.CancelFunc
+	done     chan struct{}
+	work     sync.WaitGroup
 
 	mu     sync.Mutex
 	closed bool
@@ -53,7 +58,7 @@ func New(ctx context.Context, options Options) (Engine, error) {
 	if _, err := options.Store.ListRunnable(ctx, 1); err != nil {
 		return nil, fmt.Errorf("read runnable agents: %w", err)
 	}
-	e := &engine{options: options, agents: make(map[AgentRef]*agent), done: make(chan struct{}), wake: make(chan struct{}, 1)}
+	e := &engine{instance: rand.Text(), options: options, agents: make(map[AgentRef]*agent), done: make(chan struct{}), wake: make(chan struct{}, 1)}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	e.work.Add(1)
 	go e.dispatch()
@@ -63,7 +68,7 @@ func New(ctx context.Context, options Options) (Engine, error) {
 
 func (e *engine) reportState(ref AgentRef, state protocol.AgentState) {
 	if observe := e.options.OnStateChange; observe != nil {
-		observe(protocol.AgentStateChange{AgentRef: ref, State: state})
+		observe(protocol.AgentStateChange{Instance: e.instance, Sequence: e.sequence.Add(1), AgentRef: ref, State: state})
 	}
 }
 
@@ -161,7 +166,7 @@ func (e *engine) RequestCompact(ctx context.Context, ref AgentRef) error {
 		return err
 	}
 	cp := record.Checkpoint
-	if cp.State == Stopped || cp.Failure != "" {
+	if cp.State == Stopped || cp.Failure != "" || cp.Recovery != nil {
 		return ErrInvalidState
 	}
 	if cp.CompactRequested || a.compacting {
@@ -208,16 +213,24 @@ func (e *engine) Status(ctx context.Context, ref AgentRef) (Status, error) {
 	if err := ctx.Err(); err != nil {
 		return Status{}, err
 	}
-	status, consumed, err := e.checkpointStatus(ctx, ref)
+	var status Status
+	var err error
+	if reader, ok := e.options.Store.(checkpoint.SnapshotReader); ok {
+		status, err = reader.ReadSnapshot(ctx, ref)
+	} else {
+		var consumed EventSeq
+		status, consumed, err = e.checkpointStatus(ctx, ref)
+		if err == nil {
+			status.Pending, err = e.options.Store.PendingCount(ctx, ref, consumed)
+		}
+	}
+	status.Instance, status.Sequence, status.Compacting = e.instance, e.sequence.Add(1), a.compacting && status.State == Running
 	if err != nil {
 		if a.failure != "" {
-			return Status{State: Waiting, Failure: a.failure}, nil
+			status.State, status.Failure = Waiting, a.failure
+			return status, nil
 		}
-		return Status{}, err
-	}
-	status.Pending, err = e.options.Store.PendingCount(ctx, ref, consumed)
-	if err != nil {
-		return Status{}, err
+		return status, err
 	}
 	if a.failure != "" {
 		status.Failure = a.failure
@@ -235,7 +248,7 @@ func (e *engine) checkpointStatus(ctx context.Context, ref AgentRef) (Status, Ev
 	}
 	cp := record.Checkpoint
 	return Status{
-		State: cp.State, Revision: record.Revision,
+		Recovery: cp.Recovery, FailureCode: cp.FailureCode, HistoryThrough: cp.HistoryThrough, Deliveries: len(cp.Deliveries), State: cp.State, Revision: record.Revision,
 		ResumeRequested: cp.ResumeRequested, Failure: cp.Failure,
 		ContextRemoved: cp.ContextRemoved, ContextUsage: cp.ContextUsage,
 	}, cp.ConsumedThrough, nil
@@ -328,14 +341,26 @@ func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool) err
 	}
 	next := record.Checkpoint
 	if resume {
-		if next.State != Stopped && next.Failure == "" && a.failure == "" {
+		if next.State != Stopped && next.Failure == "" && a.failure == "" && !(next.State == Waiting && next.Recovery != nil) {
 			return ErrInvalidState
 		}
-		next.State, next.ResumeRequested, next.Failure = Waiting, true, ""
+		next.State, next.ResumeRequested, next.Failure = Waiting, !next.PausedIdle, ""
+		next.PausedIdle = false
+		next.FailureCode = ""
+		if next.Recovery != nil {
+			next.Recovery.Next = time.Time{}
+		}
 	} else {
 		if next.State == Stopped {
 			return nil
 		}
+		next.PausedIdle = (next.State == Waiting && !next.ResumeRequested && next.Failure == "" && next.Recovery == nil && len(next.Deliveries) == 0) || next.CompactOnly
+		if next.FailureNoticeCode == "model_recovering" {
+			next.FailureNoticeID, next.FailureNoticeCode = "", ""
+			next.RetryAfter = time.Time{}
+		}
+		next.Recovery = nil
+		next.FailureCode = ""
 		next.CompactRequested, next.CompactOnly = false, false
 		next.State, next.ResumeRequested, next.Failure = Stopped, false, ""
 	}

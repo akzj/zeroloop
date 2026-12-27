@@ -101,3 +101,52 @@ func TestCancelModelRetry(t *testing.T) {
 		}
 	})
 }
+
+func TestRecoveryProbePolicy(t *testing.T) {
+	m := &retryModel{}
+	guard := guardedModel{Model: m}
+	_, err := guard.Generate(t.Context(), engine.ModelInput{RecoveryProbe: true})
+	var transient transientFailure
+	if m.calls.Load() != 1 || !errors.As(err, &transient) || transient.RecoveryDelay() != 30*time.Second {
+		t.Fatalf("probe calls=%d err=%v", m.calls.Load(), err)
+	}
+	for _, tc := range []struct {
+		status  int
+		forbid  bool
+		recover bool
+	}{{429, false, true}, {503, true, false}, {401, false, false}} {
+		h := http.Header{"Retry-After": {"120"}}
+		if tc.forbid {
+			h.Set("x-should-retry", "false")
+		}
+		f := classifyModelError(&openai.Error{StatusCode: tc.status, Response: &http.Response{Header: h}})
+		if f.retry || f.recoverable != tc.recover || f.delay != 2*time.Minute {
+			t.Errorf("%d: %+v", tc.status, f)
+		}
+	}
+}
+
+// TestLiveModelEval never attaches job or messaging tools.
+func TestLiveModelEval(t *testing.T) {
+	if os.Getenv("ZEROLOOP_LIVE_EVAL") != "1" {
+		t.Skip("paid evaluation disabled")
+	}
+	model, _, closeModel, err := directModel(Config{Provider: "responses", BaseURL: os.Getenv("ZEROLOOP_EVAL_BASE_URL"), Model: os.Getenv("ZEROLOOP_EVAL_MODEL"), APIKeyEnv: "ZEROLOOP_EVAL_API_KEY", Timeout: 2 * time.Minute})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeModel()
+	input := compactFixture()
+	input.LastModelInputThrough = 0
+	input.Turn = 1
+	input.History.(imageTestHistory)[0].Message.Payload = []byte(`"Call wait now. No other action is needed."`)
+	start := time.Now()
+	out, err := model.Generate(t.Context(), input)
+	if err != nil {
+		t.Fatal(classifyModelError(err).code)
+	}
+	if len(out.Messages) == 0 || out.Messages[len(out.Messages)-1].Kind != engine.Wait {
+		t.Fatal("model did not wait")
+	}
+	t.Logf("elapsed=%s usage=%+v", time.Since(start), out.Usage)
+}

@@ -41,7 +41,7 @@ def verify(stack):
                 content_type = "application/x-www-form-urlencoded"
             else:
                 data = json.dumps(value).encode()
-        req = urllib.request.Request(origin + path, data, {"Origin": origin, "Content-Type": content_type})
+        req = urllib.request.Request(origin + path, data, {"Origin": stack.center if path == "/v1/image-keys" else origin, "Content-Type": content_type})
         with browser.open(req, timeout=10) as response:
             return response.read()
 
@@ -52,9 +52,20 @@ def verify(stack):
         return stack.compose("exec", "-T", "app", "/zeroloop-bin/edge-testfixture", action, job_id,
                              text=True, stdout=subprocess.PIPE).stdout
 
+    def send(message_id, text):
+        scope = {"workspace_id": WORKSPACE, "agent_id": AGENT, "id": message_id}
+        key = json.loads(request(stack.viewer, "/v1/image-keys", {"scope": scope, "count": 0, "format": 4}))
+        # Exercise the same encrypted text path as the browser, keeping grants off argv.
+        bundle = subprocess.check_output(["node", "--input-type=module", "-e", """
+import { sealImages } from './web/src/imageBundle.ts'
+import { readFileSync } from 'node:fs'
+const args = JSON.parse(readFileSync(0, 'utf8'))
+process.stdout.write(JSON.stringify(await sealImages(...args)))
+"""], cwd=Path(__file__).resolve().parents[2], input=json.dumps([key, WORKSPACE, AGENT, message_id, text, []]), text=True)
+        request(stack.center, base + "/messages", {"id": message_id, **json.loads(bundle)})
+
     def job_call(marker):
-        request(stack.center, f"/v1/workspaces/{WORKSPACE}/agents/{AGENT}/messages",
-                {"id": marker, "text": f"ZL_EDGE_RUN_{marker}"})
+        send(marker, f"ZL_EDGE_RUN_{marker}")
 
     def jobs():
         return json.loads(request(stack.center, "/v1/jobs"))["jobs"]
@@ -142,7 +153,29 @@ for path in ('/runtime/keys/service.sock', '/stack/enroll-key.pem', '/stack/secr
 
     marker = uuid.uuid4().hex[:12]
     previous = {item["spec"]["id"] for item in jobs()}
+    base = f"/v1/workspaces/{WORKSPACE}/agents/{AGENT}"
+    def control(action):
+        return json.loads(request(stack.center, base + "/" + action, None if action == "status" else {}))
+
+    # The first inbox message binds this workspace to its Worker.
+    send("warmup", "Wait for the next message.")
+    def idle():
+        snap = control("status")
+        return snap["state"] == "waiting" and snap.get("total_tokens") == 40
+    wait_for(idle, "idle Agent")
+    assert control("stop")["state"] == "stopped"
+    assert control("stop")["state"] == "stopped"
     job_call(marker)
+    wait_for(lambda: control("status")["pending"] == 1, "paused mailbox")
+    paused = control("status")
+    assert paused["state"] == "stopped" and not new_job(previous)
+    signal_service("worker", "SIGTERM")
+    def restored():
+        current = control("status")
+        return (current["state"] == "stopped" and current["pending"] == 1
+                and current["instance"] != paused["instance"])
+    wait_for(restored, "durable stop after Worker restart")
+    assert control("resume")["state"] in ("waiting", "running")
     first = wait_for(lambda: new_job(previous), "submitted job")
     first_id = first["spec"]["id"]
     wait_for(lambda: job(first_id).get("output_bytes"), "running output snapshot")
@@ -216,7 +249,7 @@ def main():
                           'base_url = "https://127.0.0.1:28900/v1"\nwire_api = "responses"\n')
         stack = Stack(directory, project, args.port_base)
         try:
-            stack.up(config)
+            stack.up(config, chat_images=True)
             verify(stack)
         except Exception:
             for role in ("center", "app", "executor"):

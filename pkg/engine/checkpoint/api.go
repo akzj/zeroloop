@@ -19,9 +19,21 @@ const (
 	Stopped State = "stopped"
 )
 
+type Recovery struct {
+	Code     string    `json:"code"`
+	Attempts int       `json:"attempts"`
+	Next     time.Time `json:"next"`
+}
 type Status struct {
-	State    State
-	Revision protocol.Revision
+	Instance       string
+	Sequence       uint64
+	Compacting     bool
+	Deliveries     int
+	HistoryThrough history.Seq
+	FailureCode    string
+	Recovery       *Recovery
+	State          State
+	Revision       protocol.Revision
 	// Pending is the number of events after the checkpoint's consumption cursor.
 	Pending         int
 	ResumeRequested bool
@@ -45,7 +57,16 @@ type ModelExchange struct {
 	Response json.RawMessage `json:"response,omitempty"`
 }
 
+// SnapshotReader reads status and its matching mailbox count atomically.
+type SnapshotReader interface {
+	ReadSnapshot(context.Context, protocol.AgentRef) (Status, error)
+}
+
 type Checkpoint struct {
+	WaitAfterDelivery bool              `json:"wait_after_delivery,omitempty"`
+	Recovery          *Recovery         `json:"model_recovery,omitempty"`
+	FailureCode       string            `json:"failure_code,omitempty"`
+	PausedIdle        bool              `json:"paused_idle,omitempty"`
 	CompactRequested  bool              `json:"compact_requested,omitempty"`
 	CompactOnly       bool              `json:"compact_only,omitempty"`
 	State             State             `json:"state"`

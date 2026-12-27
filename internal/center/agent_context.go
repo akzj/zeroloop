@@ -85,3 +85,68 @@ func compactAgentHandler(web *centeroidc.Web, store *storeclient.Client, workers
 		chatWriteJSON(w, map[string]string{"status": status})
 	}
 }
+
+func agentControl(web *centeroidc.Web, store *storeclient.Client, workers *centerworker.Hub, origin, action string, batch bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		owner, ok := chatRequireUser(web, w, r)
+		if !ok {
+			return
+		}
+		if action != "status" && (origin == "" || r.Header.Get("Origin") != origin || r.Header.Get("Content-Type") != "application/json") {
+			http.Error(w, "invalid command origin", 403)
+			return
+		}
+		ws := r.PathValue("ws")
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		route, err := store.ResolveWorkspaceContext(ctx, owner, ws)
+		if err != nil {
+			chatWriteStoreErr(w, err)
+			return
+		}
+		ids := route.Agents
+		// A new workspace is bound lazily on its first inbox delivery.
+		if route.WorkerID == "" {
+			agents, err := store.ListAgents(ctx, owner, ws)
+			if err != nil {
+				chatWriteStoreErr(w, err)
+				return
+			}
+			for _, a := range agents {
+				ids = append(ids, protocol.AgentID(a.ID))
+			}
+		}
+		if !batch {
+			id := protocol.AgentID(r.PathValue("agent"))
+			if !slices.Contains(ids, id) {
+				http.NotFound(w, r)
+				return
+			}
+			ids = []protocol.AgentID{id}
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		items := make([]protocol.AgentSnapshot, 0, len(ids))
+		for part := range slices.Chunk(ids, centerprotocol.MaxContextAgents) {
+			states, err := workers.Control(ctx, route.WorkerID, protocol.WorkspaceID(ws), part, action)
+			for i, id := range part {
+				ref := protocol.AgentRef{WorkspaceID: protocol.WorkspaceID(ws), AgentID: id}
+				item := protocol.AgentSnapshot{AgentStateChange: protocol.AgentStateChange{AgentRef: ref, State: protocol.AgentUnknown}}
+				if errors.Is(err, centerworker.ErrNoWorker) {
+					item.State = protocol.AgentOffline
+				} else if err == nil && i < len(states) && states[i].AgentRef == ref {
+					item = states[i]
+				}
+				if action != "status" && (item.State == protocol.AgentOffline || item.State == protocol.AgentUnknown) {
+					http.Error(w, "Worker unavailable. Check status before retrying.", 503)
+					return
+				}
+				items = append(items, item)
+			}
+		}
+		if batch {
+			chatWriteJSON(w, items)
+		} else {
+			chatWriteJSON(w, items[0])
+		}
+	}
+}

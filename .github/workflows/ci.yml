@@ -27,7 +27,8 @@ jobs:
       - run: go vet ./...
       - run: go test ./internal/store -run '^$' -bench BenchmarkIdleHistory -benchmem -benchtime=100ms
       - run: go test ./...
-      - run: go test -race ./internal/...
+      - run: go test -race ./internal/... ./pkg/engine/...
+      - run: ZEROLOOP_LONG_EVAL=1 go test -count=1 -timeout=5m -v ./pkg/engine -run 'TestThousandTurns|TestLongOutage'
       - run: go test -count=1 -v ./internal/center ./internal/centeridentity -run 'TestEventHubScale|TestMonitorScale'
 
   web:
@@ -61,6 +62,9 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - name: Prepare isolated fixtures
         run: |
           sudo apt-get update -qq

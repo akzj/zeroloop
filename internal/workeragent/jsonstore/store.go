@@ -280,6 +280,7 @@ func (s *Store) Park(ctx context.Context, ref protocol.AgentRef, expected protoc
 	if len(r.Pending) != 0 || len(r.Checkpoint.Deliveries) != 0 {
 		return false, nil
 	}
+	r.Checkpoint.WaitAfterDelivery = false
 	r.Checkpoint.State = checkpoint.Waiting
 	r.Revision++
 	if err := s.save(ctx, r); err != nil {
@@ -357,8 +358,9 @@ func (s *Store) Append(ctx context.Context, ref protocol.AgentRef, event protoco
 		}
 	}
 	if (event.Kind == protocol.UserMessage || event.Kind == protocol.ExternalEvent) &&
-		r.Checkpoint.State != checkpoint.Stopped && r.Checkpoint.Failure != "" {
+		r.Checkpoint.State != checkpoint.Stopped && r.Checkpoint.Failure != "" && r.Checkpoint.FailureCode != "model_rejected" {
 		r.Checkpoint.Failure = ""
+		r.Checkpoint.FailureCode = ""
 		r.Revision++
 	}
 	r.LastSequence++
@@ -415,6 +417,9 @@ func (s *Store) ListRunnable(ctx context.Context, limit int) ([]protocol.AgentRe
 			if err != nil {
 				return nil, err
 			}
+			if rec := r.Checkpoint.Recovery; rec != nil && r.Checkpoint.FailureNoticeID == "" && time.Now().Before(rec.Next) {
+				continue
+			}
 			if time.Now().Before(r.Checkpoint.RetryAfter) {
 				continue
 			}
@@ -453,4 +458,38 @@ func (s *Store) ReadHistory(ctx context.Context, ref protocol.AgentRef, after, t
 		return nil, protocol.ErrInvalid
 	}
 	return slices.Clone(r.History[after:through]), nil
+}
+
+// ReadSnapshot projects one record without decoding history, event bodies or model state.
+func (s *Store) ReadSnapshot(ctx context.Context, ref protocol.AgentRef) (checkpoint.Status, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var r struct {
+		Ref        protocol.AgentRef `json:"ref"`
+		Revision   protocol.Revision `json:"revision"`
+		Last       protocol.EventSeq `json:"last_sequence"`
+		Checkpoint struct {
+			checkpoint.Status
+			History  history.Seq          `json:"history_through"`
+			Consumed protocol.EventSeq    `json:"consumed_through"`
+			Resume   bool                 `json:"resume_requested"`
+			Code     string               `json:"failure_code"`
+			Rec      *checkpoint.Recovery `json:"model_recovery"`
+			Queue    []struct{}           `json:"deliveries"`
+		} `json:"checkpoint"`
+	}
+	if err := ctx.Err(); err != nil {
+		return checkpoint.Status{}, err
+	}
+	if err := s.readFile(ctx, string(ref.WorkspaceID), s.agentPath(ref), &r); err != nil {
+		return checkpoint.Status{}, storeError(err)
+	}
+	cp := r.Checkpoint
+	if r.Ref != ref || r.Revision == 0 || cp.Consumed > r.Last {
+		return checkpoint.Status{}, protocol.ErrConflict
+	}
+	st := cp.Status
+	st.Revision, st.Pending, st.Deliveries = r.Revision, int(r.Last-cp.Consumed), len(cp.Queue)
+	st.HistoryThrough, st.ResumeRequested, st.FailureCode, st.Recovery = cp.History, cp.Resume, cp.Code, cp.Rec
+	return st, nil
 }

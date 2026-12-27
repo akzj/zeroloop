@@ -43,3 +43,12 @@ it('keeps /compact out of normal messages and rejects arguments and attachments'
   expect(chatAction('Explain /compact', 0)).toBe('message')
   expect(chatAction('/compactly', 0)).toBe('message')
 })
+
+it('routes lifecycle commands locally without arguments or files', () => {
+  for (const cmd of ['stop', 'resume', 'status']) {
+    expect(chatAction(' /' + cmd + ' ', 0)).toBe(cmd)
+    expect(chatAction('/' + cmd, 1)).toBe('invalid')
+    expect(chatAction('/' + cmd + ' now', 0)).toBe('invalid')
+    expect(chatAction('/' + cmd + 'x', 0)).toBe('message')
+  }
+})

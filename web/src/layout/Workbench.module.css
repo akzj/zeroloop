@@ -324,3 +324,7 @@
 .machineStatus[data-online='true'] { color: #80d8b2; }
 .machineStatus[data-online='true']::before { background: currentColor; }
 .executorError { margin: 4px 0 6px 22px; color: var(--muted); font-size: 11px; }
+
+.agentState[data-state="recovering"] { color: #edc685; }
+.agentState[data-state="failed"] { color: #ff9f98; }
+.agentState:is([data-state="unknown"], [data-state="offline"]) { color: #a2a2aa; }

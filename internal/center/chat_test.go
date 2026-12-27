@@ -234,6 +234,13 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		}
 		workerDone <- (&centerworker.Client{
 			HTTP: workerHTTP, BaseURL: "https://" + cfg.Worker.Address, Post: func(_ context.Context, msg storeprotocol.InboxDelivery) error { inbox <- msg; return nil },
+			Control: func(_ context.Context, ref protocol.AgentRef, action string) protocol.AgentSnapshot {
+				state := protocol.AgentWaiting
+				if action == "stop" {
+					state = protocol.AgentStopped
+				}
+				return protocol.AgentSnapshot{AgentStateChange: protocol.AgentStateChange{AgentRef: ref, State: state, Instance: "fixture", Sequence: 2}}
+			},
 			RequestCompact: func(_ context.Context, ref protocol.AgentRef) string {
 				if ref.WorkspaceID != "ws1" || ref.AgentID != "agent" {
 					t.Errorf("wrong agent: %+v", ref)
@@ -576,6 +583,28 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		t.Fatalf("system notice transcript: %s", raw)
 	}
 
+	controlURL := cfg.WebOrigin + "/v1/workspaces/ws1/agents/agent/"
+	for _, action := range []string{"status", "stop", "resume"} {
+		method, body := http.MethodPost, "{}"
+		if action == "status" {
+			method, body = http.MethodGet, ""
+		} else {
+			doJSON(ownerClient, method, controlURL+action, "", http.StatusForbidden)
+		}
+		doJSON(client, method, controlURL+action, body, http.StatusUnauthorized)
+		doJSON(otherClient, method, controlURL+action, body, http.StatusNotFound)
+		var snap protocol.AgentSnapshot
+		raw := doJSON(ownerClient, method, controlURL+action, body, http.StatusOK)
+		if json.Unmarshal(raw, &snap) != nil || snap.AgentID != "agent" || snap.Instance != "fixture" || (action == "stop") != (snap.State == protocol.AgentStopped) {
+			t.Fatalf("%s: %s", action, raw)
+		}
+	}
+	statesURL := cfg.WebOrigin + "/v1/workspaces/ws1/agent-states"
+	doJSON(otherClient, http.MethodGet, statesURL, "", http.StatusNotFound)
+	var snapshots []protocol.AgentSnapshot
+	if json.Unmarshal(doJSON(ownerClient, http.MethodGet, statesURL, "", http.StatusOK), &snapshots) != nil || len(snapshots) != 1 || snapshots[0].AgentID != "agent" {
+		t.Fatalf("unexpected states %+v", snapshots)
+	}
 	compactURL := cfg.WebOrigin + "/v1/workspaces/ws1/agents/agent/compact"
 	doJSON(client, http.MethodPost, compactURL, "{}", http.StatusUnauthorized)
 	doJSON(otherClient, http.MethodPost, compactURL, "{}", http.StatusNotFound)

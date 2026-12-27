@@ -246,6 +246,7 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 		relayChat(relayCtx, st, workers, worker, hub)
 	}
 	stateBroker := &agentStateBroker{}
+	workers.ConnectionsChanged = stateBroker.invalidate
 	workerRoutes := newWorkerRouter(workerIdentity, issuer, st, scheduler, workers, stateBroker, hub)
 	executorRoutes := newExecutorRouter(identity, issuer, st, executor)
 	stateDir := c.StateDirectory

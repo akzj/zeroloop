@@ -15,16 +15,16 @@ import (
 // ContextUsage reads a bounded batch over the authenticated Worker connection.
 // Responses are independent of the durable inbox acknowledgements.
 func (h *Hub) ContextUsage(ctx context.Context, worker string, workspace protocol.WorkspaceID, agents []protocol.AgentID) ([]protocol.AgentContext, error) {
-	reply, err := h.contextRequest(ctx, worker, workspace, agents, false)
+	reply, err := h.contextRequest(ctx, worker, workspace, agents, false, "")
 	return reply.Usage, err
 }
 
 func (h *Hub) RequestCompact(ctx context.Context, worker string, ref protocol.AgentRef) (string, error) {
-	reply, err := h.contextRequest(ctx, worker, ref.WorkspaceID, []protocol.AgentID{ref.AgentID}, true)
+	reply, err := h.contextRequest(ctx, worker, ref.WorkspaceID, []protocol.AgentID{ref.AgentID}, true, "")
 	return reply.CompactStatus, err
 }
 
-func (h *Hub) contextRequest(ctx context.Context, worker string, workspace protocol.WorkspaceID, agents []protocol.AgentID, compact bool) (centerprotocol.WorkerContextReply, error) {
+func (h *Hub) contextRequest(ctx context.Context, worker string, workspace protocol.WorkspaceID, agents []protocol.AgentID, compact bool, action string) (centerprotocol.WorkerContextReply, error) {
 	h.mu.Lock()
 	s := h.sessions[worker]
 	h.mu.Unlock()
@@ -55,7 +55,7 @@ func (h *Hub) contextRequest(ctx context.Context, worker string, workspace proto
 		s.contextMu.Unlock()
 	}()
 
-	raw, err := json.Marshal(centerprotocol.WorkerContextRequest{RequestID: id, Workspace: workspace, Agents: agents, Compact: compact})
+	raw, err := json.Marshal(centerprotocol.WorkerContextRequest{RequestID: id, Action: action, Workspace: workspace, Agents: agents, Compact: compact})
 	if err != nil {
 		return centerprotocol.WorkerContextReply{}, err
 	}
@@ -86,4 +86,9 @@ func (s *session) receiveContext(reply centerprotocol.WorkerContextReply) {
 		delete(s.contextPending, reply.RequestID)
 		result <- reply
 	}
+}
+
+func (h *Hub) Control(ctx context.Context, worker string, workspace protocol.WorkspaceID, agents []protocol.AgentID, action string) ([]protocol.AgentSnapshot, error) {
+	reply, err := h.contextRequest(ctx, worker, workspace, agents, false, action)
+	return reply.States, err
 }

@@ -45,6 +45,11 @@ func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, even
 	agents := workspaces.Group("/:ws/agents")
 	getHTTP(agents, "", chatListAgents(web, store))
 	agents.POST("", serveHTTP(chatCreateAgent(web, store)))
+	getHTTP(workspaces, "/:ws/agent-states", agentControl(web, store, workers, c.WebOrigin, "status", true))
+	getHTTP(agents, "/:agent/status", agentControl(web, store, workers, c.WebOrigin, "status", false))
+	for _, action := range []string{"stop", "resume"} {
+		agents.POST("/:agent/"+action, serveHTTP(agentControl(web, store, workers, c.WebOrigin, action, false)))
+	}
 	agents.POST("/:agent/compact", serveHTTP(compactAgentHandler(web, store, workers, c.WebOrigin)))
 	getHTTP(agents, "/:agent/messages", chatListMessages(web, store))
 	agents.GET("/:agent/events", serveHTTP(chatEvents(web, events)))

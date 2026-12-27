@@ -237,3 +237,76 @@ func (s *Session) Close(ctx context.Context) error {
 	}
 	return nil
 }
+
+// Control is invoked only for a Center-authorized workspace route.
+func (s *Session) Control(ctx context.Context, ref protocol.AgentRef, action string) protocol.AgentSnapshot {
+	out := protocol.AgentSnapshot{AgentStateChange: protocol.AgentStateChange{AgentRef: ref, State: protocol.AgentUnknown}, Limit: s.autoCompactLimit}
+	if !idPattern.MatchString(string(ref.WorkspaceID)) || !idPattern.MatchString(string(ref.AgentID)) {
+		return out
+	}
+	var err error
+	switch action {
+	case "stop":
+		// Serialize first-message creation with stopping an untouched Agent.
+		s.inboxMu.Lock()
+		err = s.eng.Stop(ctx, ref)
+		if errors.Is(err, engine.ErrNotFound) {
+			err = s.eng.CreateWorkspace(ctx, ref.WorkspaceID)
+			if err == nil || errors.Is(err, engine.ErrExists) {
+				err = s.eng.CreateAgent(ctx, ref)
+			}
+			if err == nil || errors.Is(err, engine.ErrExists) {
+				err = s.eng.Stop(ctx, ref)
+			}
+		}
+		s.inboxMu.Unlock()
+	case "resume":
+		err = s.eng.Resume(ctx, ref)
+		if errors.Is(err, engine.ErrInvalidState) || errors.Is(err, engine.ErrNotFound) {
+			err = nil
+		}
+	case "status":
+	default:
+		return out
+	}
+	if err != nil {
+		return out
+	}
+	st, err := s.eng.Status(ctx, ref)
+	out.Instance, out.Sequence = st.Instance, st.Sequence
+	if errors.Is(err, engine.ErrNotFound) {
+		out.State = protocol.AgentWaiting
+		out.CanStop = true
+		return out
+	}
+	if err != nil {
+		return out
+	}
+	out.Revision = st.Revision
+	out.Pending, out.Deliveries = st.Pending, st.Deliveries
+	out.State = protocol.AgentState(st.State)
+	if st.Compacting {
+		out.State = protocol.AgentCompacting
+	}
+	if st.Failure != "" {
+		out.State = protocol.AgentFailed
+		out.Failure = st.FailureCode
+		if out.Failure == "" {
+			out.Failure = "internal"
+		}
+	}
+	if rec := st.Recovery; rec != nil && st.State == engine.Waiting {
+		out.State = protocol.AgentRecovering
+		out.Failure, out.RetryAt, out.Attempts = rec.Code, rec.Next, rec.Attempts
+	}
+	if u := st.ContextUsage; u != nil {
+		out.TotalTokens = u.TotalTokens
+		if out.TotalTokens <= 0 {
+			out.TotalTokens = u.InputTokens + u.OutputTokens
+		}
+	}
+	out.CanStop = out.State != protocol.AgentStopped
+	out.CanResume = out.State == protocol.AgentStopped || out.State == protocol.AgentRecovering || out.State == protocol.AgentFailed
+	out.CanCompact = st.HistoryThrough > 0 && !out.CanResume && !st.Compacting && st.Recovery == nil
+	return out
+}

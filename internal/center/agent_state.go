@@ -20,6 +20,10 @@ import (
 // Only Center-authored text may appear in a System message.
 func failureMessage(code string) string {
 	switch code {
+	case "model_recovering":
+		return "Model temporarily unavailable. Work is saved and the Agent will retry automatically."
+	case "model_recovered":
+		return "Model connection restored. The Agent resumed work."
 	case centerprotocol.FailureModelTimeout:
 		return "The model request timed out. Send a message to resume."
 	case centerprotocol.FailureModelRate:
@@ -99,6 +103,22 @@ func (b *agentStateBroker) subscribe(user centerpolicy.Subject) (<-chan protocol
 	}
 }
 
+// No node or workspace metadata crosses account boundaries.
+func (b *agentStateBroker) invalidate() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, channels := range b.streams {
+		for ch := range channels {
+			select {
+			case ch <- protocol.AgentStateChange{}:
+			default:
+				delete(channels, ch)
+				close(ch)
+			}
+		}
+	}
+}
+
 func (b *agentStateBroker) publish(user centerpolicy.Subject, event protocol.AgentStateChange) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -137,7 +157,7 @@ func receiveAgentState(identity *centeridentity.Authenticator, store *storeclien
 			return
 		}
 		switch update.State {
-		case protocol.AgentRunning, protocol.AgentWaiting, protocol.AgentStopped, protocol.AgentCompacting:
+		case protocol.AgentFailed, protocol.AgentRecovering, protocol.AgentRunning, protocol.AgentWaiting, protocol.AgentStopped, protocol.AgentCompacting:
 		default:
 			http.Error(w, "invalid state", http.StatusBadRequest)
 			return
@@ -192,6 +212,12 @@ func streamAgentState(web *centeroidc.Web, broker *agentStateBroker) http.Handle
 			case update, ok := <-updates:
 				if !ok {
 					return
+				}
+				if update.AgentID == "" {
+					if write("event: resync\ndata: {}\n\n") != nil {
+						return
+					}
+					continue
 				}
 				body, err := json.Marshal(update)
 				if err != nil || write("data: "+string(body)+"\n\n") != nil {

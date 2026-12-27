@@ -18,11 +18,12 @@ import (
 var ErrNoWorker = errors.New("no worker attached")
 
 type Hub struct {
-	Monitor  *centeridentity.Monitor
-	Identity *centeridentity.Authenticator
-	Relay    func(context.Context, string)
-	mu       sync.Mutex
-	sessions map[string]*session
+	Monitor            *centeridentity.Monitor
+	Identity           *centeridentity.Authenticator
+	Relay              func(context.Context, string)
+	ConnectionsChanged func()
+	mu                 sync.Mutex
+	sessions           map[string]*session
 }
 type session struct {
 	principal centeridentity.Principal
@@ -85,11 +86,17 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	h.sessions[id] = s
 	h.mu.Unlock()
+	if h.ConnectionsChanged != nil {
+		h.ConnectionsChanged()
+	}
 	defer func() {
 		h.mu.Lock()
 		delete(h.sessions, id)
 		close(s.closed)
 		h.mu.Unlock()
+		if h.ConnectionsChanged != nil {
+			h.ConnectionsChanged()
+		}
 	}()
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()

@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"github.com/akzj/zeroloop/pkg/engine/checkpoint"
+	jitter "math/rand/v2"
 	"strconv"
 	"time"
 
@@ -115,7 +117,7 @@ func (e *engine) claim(ref AgentRef, a *agent) (context.Context, bool) {
 		a.mu.Lock()
 		return nil, recheck
 	}
-	if cp.State == Stopped || cp.Failure != "" {
+	if cp.State == Stopped || cp.Failure != "" || (cp.Recovery != nil && time.Now().Before(cp.Recovery.Next)) {
 		return nil, true
 	}
 	if cp.State != Running {
@@ -161,7 +163,15 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		input := e.updateContext(ctx, ref, a, prepared)
+		if prepared.Checkpoint.State == Waiting {
+			return nil
+		}
+		input := e.modelInput(ref, prepared.Checkpoint)
+		if prepared.Checkpoint.Recovery == nil {
+			input = e.updateContext(ctx, ref, a, prepared)
+		} else {
+			input.RecoveryProbe = true
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -290,6 +300,18 @@ func (e *engine) prepare(ctx context.Context, ref AgentRef, a *agent) (AgentReco
 		return AgentRecord{}, err
 	}
 	next := record.Checkpoint
+	// A restart or a lost ACK can interrupt the gap between accept and Park.
+	if next.WaitAfterDelivery && !next.CompactRequested {
+		parked, err := e.options.Store.Park(ctx, ref, record.Revision)
+		if err != nil {
+			return AgentRecord{}, err
+		}
+		if parked {
+			e.reportState(ref, protocol.AgentWaiting)
+			return AgentRecord{Checkpoint: checkpoint.Checkpoint{State: Waiting}}, nil
+		}
+	}
+	next.WaitAfterDelivery = false
 	events, err := e.options.Store.ReadAfter(ctx, ref, next.ConsumedThrough)
 	if err != nil {
 		return AgentRecord{}, err
@@ -370,7 +392,14 @@ func (e *engine) accept(ctx context.Context, ref AgentRef, a *agent, inputThroug
 			return false, err
 		}
 	}
+	if next.Recovery != nil {
+		next.Recovery = nil
+		if e.options.ReportRunFailure != nil {
+			next.FailureNoticeID, next.FailureNoticeCode = rand.Text(), "model_recovered"
+		}
+	}
 	hasWait := endsWithWait(output.Messages)
+	next.WaitAfterDelivery = hasWait
 	_, err = e.options.Store.Commit(ctx, ref, record.Revision, next, output.Messages)
 	return hasWait, err
 }
@@ -483,6 +512,12 @@ func (e *engine) deliver(ctx context.Context, ref AgentRef, a *agent) error {
 		a.mu.Lock()
 		record, err := e.running(ctx, ref)
 		a.mu.Unlock()
+		if err == nil && record.Checkpoint.FailureNoticeID != "" {
+			if !e.deliverFailureNotice(ref, a, record.Checkpoint.FailureNoticeID, record.Checkpoint.FailureNoticeCode) {
+				return ErrRetryDelivery
+			}
+			continue
+		}
 		if errors.Is(err, ErrInvalidState) {
 			return nil
 		}
@@ -528,12 +563,33 @@ func (e *engine) failLocked(ref AgentRef, a *agent, failure error) bool {
 	next := record.Checkpoint
 	next.CompactRequested, next.CompactOnly = false, false
 	next.State, next.ResumeRequested, next.Failure = Waiting, false, message
-	if e.options.ReportRunFailure != nil {
+	var coded interface{ FailureCode() string }
+	next.FailureCode = ""
+	if errors.As(failure, &coded) {
+		next.FailureCode = coded.FailureCode()
+	}
+	var temporary interface{ RecoveryDelay() time.Duration }
+	recovering := errors.As(failure, &temporary)
+	first := next.Recovery == nil
+	if recovering {
+		attempt := 1
+		if !first {
+			attempt = next.Recovery.Attempts + 1
+		}
+		minutes := [...]int{1, 2, 5, 10, 15}
+		delay := time.Duration(minutes[min(attempt-1, len(minutes)-1)]) * time.Minute
+		delay += time.Duration(jitter.Int64N(int64(delay / 10)))
+		next.Recovery = &checkpoint.Recovery{Code: next.FailureCode, Attempts: attempt, Next: time.Now().UTC().Add(max(delay, temporary.RecoveryDelay()))}
+		next.Failure, next.ResumeRequested = "", true
+	} else {
+		next.Recovery = nil
+	}
+	if e.options.ReportRunFailure != nil && (!recovering || first) {
 		next.FailureNoticeID = rand.Text()
 		// New inbox events may clear Failure before the notice is acknowledged.
-		var coded interface{ FailureCode() string }
-		if errors.As(failure, &coded) {
-			next.FailureNoticeCode = coded.FailureCode()
+		next.FailureNoticeCode = next.FailureCode
+		if recovering {
+			next.FailureNoticeCode = "model_recovering"
 		}
 		next.RetryAfter = time.Time{}
 	}
@@ -542,7 +598,11 @@ func (e *engine) failLocked(ref AgentRef, a *agent, failure error) bool {
 		return false
 	}
 	a.failure = ""
-	e.reportState(ref, protocol.AgentWaiting)
+	if recovering {
+		e.reportState(ref, protocol.AgentRecovering)
+	} else {
+		e.reportState(ref, protocol.AgentFailed)
+	}
 	return true
 }
 

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { MessageMarkdown } from './MessageMarkdown'
-import { compactAgent, getImageKey, getImageViewer, postMessage, readViewerMessage, type MessageContent } from '../api'
+import { agentControl, type AgentSnapshot, compactAgent, getImageKey, getImageViewer, postMessage, readViewerMessage, type MessageContent } from '../api'
 import { prepareImages, type SealedImages } from '../imageBundle'
 import type { AgentEvents } from '../layout/useAgentEvents'
 import { useCatalog } from '../layout/catalog'
@@ -14,13 +14,13 @@ import { chatAction } from './chatAction'
 
 export function Chat() {
   const { ws = '', agent = '' } = useParams<{ ws: string; agent: string }>()
-  const { rows, agentStates, events } = useCatalog()
+  const { rows, agentStates, snapshots, events } = useCatalog()
   const name = rows.find(row => row.workspace.id === ws)?.agents.find(item => item.agent_id === agent)?.name ?? agent
-  return <Conversation key={JSON.stringify([ws, agent])} workspace={ws} agent={agent} name={name} state={agentStates[agentStateKey(ws, agent)]} events={events} />
+  return <Conversation key={JSON.stringify([ws, agent])} workspace={ws} agent={agent} name={name} snapshot={snapshots?.[agentStateKey(ws, agent)]} state={agentStates[agentStateKey(ws, agent)]} events={events} />
 }
 
-function Conversation({ workspace, agent, name, state, events }: {
-  workspace: string; agent: string; name: string; state?: AgentState; events: AgentEvents
+function Conversation({ workspace, agent, name, state, events, snapshot }: {
+  workspace: string; agent: string; name: string; state?: AgentState; snapshot?: AgentSnapshot; events: AgentEvents
 }) {
   const [showExecutorAccess, setShowExecutorAccess] = useState(false)
   const { transcript: { messages }, loading, error: loadError, addReceipt } = events
@@ -99,6 +99,48 @@ function Conversation({ workspace, agent, name, state, events }: {
     setFiles(next)
   }
 
+  const [details, setDetails] = useState(false)
+  const [clock, setClock] = useState(Date.now)
+  useEffect(() => {
+    if (!snapshot?.retry_at) return
+    const timer = window.setInterval(() => setClock(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [snapshot?.retry_at])
+  async function control(action: 'status' | 'stop' | 'resume' | 'compact', signal: AbortSignal) {
+    let confirmed: AgentSnapshot | undefined
+    try {
+      if (action === 'compact') {
+        compactResultSeen.current = false
+        setCompactNotice('')
+        const { status } = await compactAgent(workspace, agent, signal)
+        if (!compactResultSeen.current) setCompactNotice(status === 'empty' ? 'Nothing to compact yet.' : 'Context compaction requested.')
+      } else {
+        const result = await agentControl(workspace, agent, action, signal)
+        confirmed = result
+        if (action === 'status') setDetails(true)
+        if (result.state === 'offline' || result.state === 'unknown') throw new Error('Agent status unavailable.')
+      }
+    } finally {
+      if (!signal.aborted) window.dispatchEvent(new CustomEvent('agent-refresh', { detail: confirmed }))
+    }
+  }
+
+  async function button(action: 'status' | 'stop' | 'resume' | 'compact') {
+    if (sendRequest.current) return
+    if (action === 'status' && details) { setDetails(false); return }
+    const controller = new AbortController()
+    sendRequest.current = controller
+    setBusy(true)
+    setSendError(null)
+    try { await control(action, controller.signal) }
+    catch (err) {
+      if (!controller.signal.aborted) setSendError(err instanceof Error ? err.message : 'Could not confirm Agent state.')
+    } finally {
+      sendRequest.current = null
+      setBusy(false)
+    }
+  }
+
   async function onSend(e: FormEvent) {
     e.preventDefault()
     const body = text.trim()
@@ -111,16 +153,11 @@ function Conversation({ workspace, agent, name, state, events }: {
       const action = chatAction(body, files.length)
       if (action !== 'message') {
         if (action === 'invalid') {
-          setSendError('Use /compact without arguments or attachments.')
+          setSendError('Use a control command without arguments or attachments.')
           return
         }
-        compactResultSeen.current = false
-        setCompactNotice('')
-        const { status } = await compactAgent(workspace, agent, controller.signal)
+        await control(action, controller.signal)
         if (controller.signal.aborted) return
-        if (!compactResultSeen.current) {
-          setCompactNotice(status === 'empty' ? 'Nothing to compact yet.' : 'Context compaction requested.')
-        }
         setText('')
         sending.current = null
         return
@@ -160,6 +197,23 @@ function Conversation({ workspace, agent, name, state, events }: {
         {state && <AgentStateBadge state={state} />}
         <button type="button" className={styles.executorAccessButton} aria-haspopup="dialog"
           onClick={() => setShowExecutorAccess(true)}>Executor access</button>
+        <div className={styles.runControls}>
+          <span>{snapshot?.total_tokens ? 'Context ' + snapshot.total_tokens.toLocaleString() +
+            (snapshot.auto_compact_limit ? ' / ' + snapshot.auto_compact_limit.toLocaleString() : '') : ''}
+            {snapshot?.pending ? ' · ' + snapshot.pending + ' pending' : ''}
+          </span>
+          {snapshot?.can_stop && <button disabled={busy} onClick={() => void button('stop')}>Stop</button>}
+          {snapshot?.can_resume && <button disabled={busy} onClick={() => void button('resume')}>{state === 'recovering' ? 'Retry now' : 'Resume'}</button>}
+          {snapshot?.can_compact && <button disabled={busy} onClick={() => void button('compact')}>Compact</button>}
+          <button aria-expanded={details} disabled={busy} onClick={() => void button('status')}>Status</button>
+          {state === 'stopped' && <aside>Stopped. Dispatched commands may still be running. New messages queue until Resume.</aside>}
+          {state === 'recovering' && snapshot?.retry_at && <aside>Model temporarily unavailable · Next retry in {Math.max(0, Math.ceil((Date.parse(snapshot.retry_at) - clock) / 1000))}s</aside>}
+          {state === 'failed' && <aside>Run failed · {snapshot?.failure_code}. Check the cause before resuming.</aside>}
+          {details && <aside role="status">{state ?? 'unknown'} · Revision {snapshot?.revision ?? '—'} · {snapshot?.pending ?? '—'} pending events · {snapshot?.deliveries ?? '—'} unconfirmed deliveries
+            {snapshot?.failure_code && ' · ' + snapshot.failure_code}
+            {snapshot?.recovery_attempts ? ' · Recovery ' + snapshot.recovery_attempts : ''}
+          </aside>}
+        </div>
       </header>
       {showExecutorAccess && <AgentExecutorDialog workspace={workspace} agent={agent} name={name}
         onDismiss={() => setShowExecutorAccess(false)} />}

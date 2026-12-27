@@ -26,11 +26,20 @@ func (e runFailure) Error() string       { return e.err.Error() }
 func (e runFailure) Unwrap() error       { return e.err }
 func (e runFailure) FailureCode() string { return e.code }
 
+// Only failures before a model response was accepted may enter long recovery.
+type transientFailure struct {
+	runFailure
+	delay time.Duration
+}
+
+func (e transientFailure) RecoveryDelay() time.Duration { return e.delay }
+
 type modelFailure struct {
-	code   string
-	status int
-	retry  bool
-	delay  time.Duration
+	recoverable bool
+	code        string
+	status      int
+	retry       bool
+	delay       time.Duration
 }
 
 func classifyModelError(err error) modelFailure {
@@ -52,9 +61,14 @@ func classifyModelError(err error) modelFailure {
 			if headers.Get("x-should-retry") == "false" {
 				f.retry = false
 			}
+			f.recoverable = f.retry
 			value := headers.Get("Retry-After")
 			if seconds, err := strconv.ParseUint(value, 10, 63); err == nil {
-				if seconds > 60 {
+				if seconds > uint64((1<<63-1)/time.Second) {
+					f.recoverable = false
+					f.retry = false
+				} else if seconds > 60 {
+					f.delay = time.Duration(seconds) * time.Second
 					f.retry = false
 				} else {
 					f.delay = time.Duration(seconds) * time.Second
@@ -115,14 +129,18 @@ func (m *guardedModel) request(ctx context.Context, in engine.ModelInput) (engin
 			// Never persist the raw provider error or request.
 			err = errors.New("model request failed")
 		}
-		retry := f.retry && attempt <= defaultModelRetries && ctx.Err() == nil
+		retry := !in.RecoveryProbe && f.retry && attempt <= defaultModelRetries && ctx.Err() == nil
 		attrs = append(attrs, "success", false, "code", f.code, "http_status", f.status, "retry", retry)
 		if !retry {
 			slog.Warn("model.response", attrs...)
 			if ctx.Err() != nil {
 				return engine.ModelOutput{}, ctx.Err()
 			}
-			return engine.ModelOutput{}, runFailure{f.code, err}
+			failure := runFailure{f.code, err}
+			if f.retry || f.recoverable {
+				return engine.ModelOutput{}, transientFailure{failure, f.delay}
+			}
+			return engine.ModelOutput{}, failure
 		}
 		delay := max(f.delay, 250*time.Millisecond<<(attempt-1))
 		slog.Warn("model.response", append(attrs, "retry_after_ms", delay.Milliseconds())...)

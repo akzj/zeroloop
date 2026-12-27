@@ -331,3 +331,20 @@ export type AccessWorkspace = { owner_email?: string; id: string; owner: Session
 export function listAccessWorkspaces(after: string, signal: AbortSignal) {
   return api<{ items: AccessWorkspace[]; next?: string }>('/v1/admin/access-directory?' + new URLSearchParams({ after }), { signal })
 }
+
+export type AgentSnapshot = {
+  workspace_id: string; agent_id: string; state: import('./layout/useAgentStates').AgentState
+  instance?: string; sequence?: number; revision: number; pending: number; deliveries: number
+  total_tokens?: number; auto_compact_limit?: number; failure_code?: string; retry_at?: string
+  recovery_attempts?: number; can_resume: boolean; can_stop: boolean; can_compact: boolean
+}
+
+export function agentControl(ws: string, id: string, action: 'status' | 'stop' | 'resume', signal: AbortSignal) {
+  return api<AgentSnapshot>(`/v1/workspaces/${encodeURIComponent(ws)}/agents/${encodeURIComponent(id)}/${action}`, {
+    signal, cache: 'no-store', ...(action === 'status' ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }),
+  })
+}
+
+export function agentSnapshots(ws: string, signal: AbortSignal) {
+  return api<AgentSnapshot[]>('/v1/workspaces/' + encodeURIComponent(ws) + '/agent-states', { signal, cache: 'no-store' })
+}

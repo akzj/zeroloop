@@ -176,13 +176,13 @@ class Stack:
         openssl("genpkey", "-algorithm", "RSA", "-out", web_ca_key)
         openssl("req", "-x509", "-new", "-key", web_ca_key, "-out", self.ca,
                 "-days", 365, "-subj", "/CN=ZeroLoop Local Development CA",
-                "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+                "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "subjectKeyIdentifier=hash", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
         openssl("genpkey", "-algorithm", "RSA", "-out", cfg / "web-key.pem")
         csr = private_ca_dir / "web.csr"
         openssl("req", "-new", "-key", cfg / "web-key.pem", "-out", csr, "-subj", "/CN=localhost")
         extensions = private_ca_dir / "web.ext"
         extensions.write_text(
-            "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
+            "authorityKeyIdentifier=keyid:always\nsubjectKeyIdentifier=hash\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
             "extendedKeyUsage=serverAuth\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n"
         )
         openssl("x509", "-req", "-in", csr, "-CA", self.ca, "-CAkey", web_ca_key,
@@ -192,7 +192,7 @@ class Stack:
             leaf_key = cfg / f"{name}-key.pem"
             openssl("genpkey", "-algorithm", "ED25519", "-out", leaf_key)
             openssl("req", "-new", "-key", leaf_key, "-out", csr, "-subj", f"/CN={name}")
-            extensions.write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+            extensions.write_text("authorityKeyIdentifier=keyid:always\nsubjectKeyIdentifier=hash\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
                                   f"extendedKeyUsage=serverAuth\nsubjectAltName={names}\n")
             openssl("x509", "-req", "-in", csr, "-CA", ca, "-CAkey", ca_key, "-set_serial",
                     str(secrets.randbits(128)), "-out", cfg / f"{name}.pem", "-days", 180, "-extfile", extensions)
@@ -202,7 +202,7 @@ class Stack:
         redemption_key = private_ca_dir / "redemption-ca-key.pem"
         openssl("genpkey", "-algorithm", "ED25519", "-out", redemption_key)
         openssl("req", "-x509", "-new", "-key", redemption_key, "-out", cfg / "redemption-ca.pem", "-days", 365,
-                "-subj", "/CN=ZeroLoop Development Enrollment Server CA", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+                "-subj", "/CN=ZeroLoop Development Enrollment Server CA", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "subjectKeyIdentifier=hash", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
         leaf("redemption", cfg / "redemption-ca.pem", redemption_key, "DNS:center")
         openssl("genpkey", "-algorithm", "ED25519", "-out", cfg / "binding-key.pem")
         openssl("pkey", "-in", cfg / "binding-key.pem", "-pubout", "-out", cfg / "binding-public.pem")
@@ -213,7 +213,7 @@ class Stack:
         openssl("genpkey", "-algorithm", "ED25519", "-out", cfg / "enroll-key.pem")
         openssl("req", "-x509", "-new", "-key", cfg / "enroll-key.pem", "-out", cfg / "enroll-ca.pem",
                 "-days", 365, "-subj", "/CN=ZeroLoop Local Enrollment CA",
-                "-addext", "keyUsage=critical,keyCertSign,cRLSign")
+                "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "subjectKeyIdentifier=hash", "-addext", "keyUsage=critical,keyCertSign,cRLSign")
 
         email, password = "dev@zeroloop.local", secrets.token_urlsafe(24)
         htpasswd = subprocess.check_output(
@@ -398,8 +398,12 @@ class Stack:
                 if attempt == 29:
                     raise
                 time.sleep(1)
-        owner = call("/v1/session")
-        if owner != read(self.config / "center.json")["admins"][0] or call("/v1/session", origin=self.viewer) != owner:
+        # Session responses may include profile fields such as verified email.
+        owner = read(self.config / "center.json")["admins"][0]
+        def matches_owner(session):
+            return all(session.get(key) == owner[key] for key in ("Issuer", "ID"))
+
+        if not matches_owner(call("/v1/session")) or not matches_owner(call("/v1/session", origin=self.viewer)):
             raise RuntimeError("Unexpected Center or Viewer login identity")
 
         def enrollment_form(path, values):

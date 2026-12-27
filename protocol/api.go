@@ -67,6 +67,10 @@ type Message struct {
 type AgentState string
 
 const (
+	AgentRecovering AgentState = "recovering"
+	AgentFailed     AgentState = "failed"
+	AgentOffline    AgentState = "offline"
+	AgentUnknown    AgentState = "unknown"
 	AgentRunning    AgentState = "running"
 	AgentWaiting    AgentState = "waiting"
 	AgentStopped    AgentState = "stopped"
@@ -74,7 +78,25 @@ const (
 )
 
 type AgentStateChange struct {
+	Instance      string `json:"instance,omitempty"`
+	Sequence      uint64 `json:"sequence,omitempty"`
 	CompactResult string `json:"compact_result,omitempty"`
 	AgentRef
 	State AgentState `json:"state"`
+}
+
+// AgentSnapshot deliberately excludes raw failures, messages and model state.
+type AgentSnapshot struct {
+	AgentStateChange
+	Revision    Revision  `json:"revision"`
+	Pending     int       `json:"pending"`
+	Deliveries  int       `json:"deliveries"`
+	TotalTokens int64     `json:"total_tokens,omitempty"`
+	Limit       int64     `json:"auto_compact_limit,omitempty"`
+	Failure     string    `json:"failure_code,omitempty"`
+	RetryAt     time.Time `json:"retry_at,omitzero"`
+	Attempts    int       `json:"recovery_attempts,omitempty"`
+	CanStop     bool      `json:"can_stop"`
+	CanResume   bool      `json:"can_resume"`
+	CanCompact  bool      `json:"can_compact"`
 }

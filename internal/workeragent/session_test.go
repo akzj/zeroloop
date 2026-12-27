@@ -231,6 +231,9 @@ func (s *Session) testMessage(ctx context.Context, workspace, agent, text string
 		if err != nil {
 			return "", err
 		}
+		if status.Recovery != nil {
+			return "", errors.New(status.Recovery.Code)
+		}
 		if status.Failure != "" {
 			return "", errors.New(status.Failure)
 		}

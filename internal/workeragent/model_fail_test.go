@@ -215,7 +215,7 @@ func TestRunFailureNoticeSurvivesWorkerRestart(t *testing.T) {
 		}
 	}
 	before := receive()
-	if before.Code != centerprotocol.FailureModelUnavailable {
+	if before.Code != "model_recovering" {
 		t.Fatalf("failure code: %q", before.Code)
 	}
 	if err := first.Close(ctx); err != nil {

@@ -28,9 +28,46 @@ Responses 压缩使用独立的总超时，默认 300 秒。可在 Codex TOML �
 
 Agent 每轮执行没有模型调用次数上限。模型主动调用 `wait` 且没有待处理事件时，Agent 进入等待状态。停止或取消任务会中断重试。
 
-同一次推理遇到超时、连接中断或 HTTP 408、429、500、502、503、504 时默认最多重试 5 次，含首次请求共 6 次。每次重试前分别等待至少 250 毫秒、500 毫秒、1 秒、2 秒和 4 秒。服务端要求更久时遵循 `Retry-After`，超过一分钟或明确禁止重试时直接报告失败。重试只覆盖推理请求，不重放工具。上游可能对每次推理分别计费。
+同一次推理遇到超时、连接中断或 HTTP 408、429、500、502、503、504 时默认最多重试 5 次，含首次请求共 6 次。每次重试前分别等待至少 250 毫秒、500 毫秒、1 秒、2 秒和 4 秒。服务端要求更久时遵循 `Retry-After`，超过一分钟转为持久化等待。若上游明确禁止重试，则停止自动重试。重试只覆盖推理请求，不重放工具。上游可能对每次推理分别计费。
 
-Worker 的 `model.response` 日志按每次尝试记录本轮任务中的模型调用序号、输入历史位置、尝试序号、耗时和成功状态。失败时另记错误类别、HTTP 状态码和重试决定。临时故障恢复后不会发出系统通知。最终失败时，Center 按固定类别生成系统消息。工具返回的普通错误交给 Agent 处理，无法记录工具结果时才中断并提示检查执行状态。
+Worker 的 `model.response` 日志按每次尝试记录本轮任务中的模型调用序号、输入历史位置、尝试序号、耗时和成功状态。失败时另记错误类别、HTTP 状态码和重试决定。短期重试成功时保持静默。最终失败时，Center 按固定类别生成系统消息。工具返回的普通错误交给 Agent 处理，无法记录工具结果时才中断并提示检查执行状态。
+
+### 运行控制和断线恢复
+
+聊天框单独输入 `/stop`、`/resume`、`/status` 或使用顶部按钮。命令不接受参数和附件，不写入模型历史。Status 打开详情。控制命令本身不调用模型，恢复有待办的任务会继续推理，手动压缩仍会调用压缩模型。
+
+| 接口 | 用途 |
+| --- | --- |
+| GET `/v1/workspaces/{ws}/agents/{agent}/status` | 读取单个快照 |
+| GET `/v1/workspaces/{ws}/agent-states` | 按 Workspace 查询，Center 每批最多向 Worker 请求 64 个 Agent |
+| POST `/v1/workspaces/{ws}/agents/{agent}/stop` | 持久化停止，再取消当前推理、退避和压缩 |
+| POST `/v1/workspaces/{ws}/agents/{agent}/resume` | 恢复工作或提前探测模型服务 |
+| POST `/v1/workspaces/{ws}/agents/{agent}/compact` | 请求现有手动压缩 |
+
+所有接口都要求登录并校验归属。POST 使用同源 Origin 和 JSON 空对象。无绑定或 Worker 离线时显示 `offline`，不可用的控制返回 503，不排队。超时后界面重新查询。Worker 返回状态、实例、观察序号、版本、待处理事件数、未确认投递数、用量、失败分类、重试时间和可用操作。快照不含请求正文或原始错误。
+
+- `running`、`waiting`、`stopped` 对应持久状态。`compacting`、`recovering`、`failed` 由运行现场和检查点派生。SSE 中断时标记为 `unknown`。恢复连接、Worker 重连、页面重新可见时补取快照，可见时每 30 秒校准。只有快照能切换 Worker 实例，同实例按观察序号合并。
+- Stop 后新消息仍写入邮箱。已派发的命令可能继续执行。恢复时沿用原 Delivery ID 和 Job ID，检查原任务状态。结果未知时不要重复执行。授权到期需重新授权。普通空闲 Agent 停止再恢复不会额外推理。
+- 临时故障耗尽短期重试后，按 1、2、5、10、15 分钟等待，此后每次 15 分钟，加不足 10% 的随机延迟，且不早于 Retry-After。等待时释放活跃名额。每次恢复只探测一次，成功后恢复正常策略。进入持续故障和恢复成功时分别发送一次 System 通知。配置或认证被拒绝时先修正配置，再 Resume。
+- JSON 检查点可选字段 `model_recovery` 独立于投递的 `retry_after`，重启沿用原时间。新消息不会提前唤醒。Stop 清除恢复计划。旧记录缺少新增字段时按零值读取，无需迁移。压缩失败仍沿用原冷却逻辑。
+
+### 可靠性评测
+
+在仓库根目录执行以下命令。模拟时间测试覆盖 30 分钟服务故障、重启、并发恢复和确认丢失。千轮测试使用模拟模型、内存去重的工具处理器、真实 JSON Store 和压缩选择逻辑，记录轮数、耗时、投递及重复次数、压缩次数、检查点大小和采样时 Go 堆占用。堆占用是进程级瞬时值。
+
+```sh
+go test -race ./pkg/engine ./internal/workeragent
+ZEROLOOP_LONG_EVAL=1 go test -count=1 -timeout=5m -v ./pkg/engine -run 'TestThousandTurns|TestLongOutage'
+python3 deploy/dev/e2e.py
+```
+
+隔离集成测试需要 Docker Compose 和 Node.js 24 或更新版本，使用独立数据卷、加密聊天、模拟 Responses 和实际 Executor。测试结束只清理临时项目。
+
+真实模型单次评测默认关闭。显式设置 `ZEROLOOP_EVAL_BASE_URL`（HTTPS Responses 基址）、`ZEROLOOP_EVAL_MODEL` 和 `ZEROLOOP_EVAL_API_KEY` 后可执行以下命令。它会产生模型费用，只发送固定测试输入并验证 wait，不开放命令和消息工具。
+
+```sh
+ZEROLOOP_LIVE_EVAL=1 go test -count=1 -v ./internal/workeragent -run '^TestLiveModelEval$'
+```
 
 原有 Worker JSON 配置用法如下。
 
@@ -110,7 +147,7 @@ mTLS 凭据走 CLI（或 Admin 下发的 PEM）；`worker.json` 的 `base_url` /
 
 Executor 侧可用 `-replay-file` 持久化重放守卫，并从 Center `GET /v1/workers/{id}/sign-pub` 拉取 Worker 签名公钥。远端任务执行见 [Center 架构](CENTER-ARCHITECTURE.md)。
 
-- WebUI 通过 SSE 接收 Agent 的 `running`、`waiting`、`stopped` 和 `compacting` 状态。状态推送即时转发，采用有界内存缓冲。浏览器断开后重新订阅，等待下一次状态变化。
+- WebUI 通过有界 SSE 队列接收状态变化。慢订阅者断开后按下文的快照流程重新同步。
 
 - Agent 列表的圆环使用最近一次模型响应报告的 token 总数和 Worker 的上下文窗口。Codex TOML 使用 `model_context_window`。悬浮详情显示输入、输出以及模型上报的缓存和推理 token。
 

@@ -19,6 +19,7 @@ type Client struct {
 	HTTP               *http.Client
 	BaseURL            string
 	Post               func(context.Context, centerprotocol.InboxDelivery) error
+	Control            func(context.Context, protocol.AgentRef, string) protocol.AgentSnapshot
 	RequestCompact     func(context.Context, protocol.AgentRef) string
 	InspectContext     func(context.Context, protocol.WorkspaceID, []protocol.AgentID) []protocol.AgentContext
 	CertificateChanged func() <-chan struct{}
@@ -149,7 +150,16 @@ func (c *Client) serveContext(ctx context.Context, conn *websocket.Conn, request
 		case query := <-requests:
 			readCtx, cancel := context.WithTimeout(ctx, time.Second)
 			reply := centerprotocol.WorkerContextReply{RequestID: query.RequestID}
-			if query.Compact {
+			if query.Action != "" {
+				if c.Control != nil && !query.Compact && (query.Action == "status" || len(query.Agents) == 1) {
+					for _, id := range query.Agents {
+						if readCtx.Err() != nil {
+							break
+						}
+						reply.States = append(reply.States, c.Control(readCtx, protocol.AgentRef{WorkspaceID: query.Workspace, AgentID: id}, query.Action))
+					}
+				}
+			} else if query.Compact {
 				if len(query.Agents) == 1 && c.RequestCompact != nil {
 					reply.CompactStatus = c.RequestCompact(readCtx, protocol.AgentRef{WorkspaceID: query.Workspace, AgentID: query.Agents[0]})
 				}

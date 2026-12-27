@@ -285,3 +285,31 @@ func (j *JSON) ExecutionPolicy(ctx context.Context, q storeprotocol.ExecutionPol
 	}
 	return page, nil
 }
+
+func (j *JSON) ExecutorDirectory(ctx context.Context, q storeprotocol.LookupRequest) (storeprotocol.ExecutorDirectoryPage, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	page := storeprotocol.ExecutorDirectoryPage{Items: []storeprotocol.ExecutorDirectoryEntry{}}
+	if err := j.check(ctx); err != nil {
+		return page, err
+	}
+	if q.Key != "" && !validID.MatchString(q.Key) {
+		return page, storeprotocol.ErrInvalid
+	}
+	var ids []string
+	for id, node := range j.state.Executors {
+		if id > q.Key && node.State == storeprotocol.Active {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	if len(ids) > policyPageSize {
+		ids = ids[:policyPageSize]
+		page.Next = ids[len(ids)-1]
+	}
+	for _, id := range ids {
+		s := j.state.Sessions[id]
+		page.Items = append(page.Items, storeprotocol.ExecutorDirectoryEntry{ID: id, Name: j.state.Executors[id].Name, Online: s.Epoch != 0 && !s.Closed})
+	}
+	return page, nil
+}

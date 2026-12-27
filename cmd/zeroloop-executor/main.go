@@ -44,6 +44,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, log io.Writer) int {
+	if len(args) > 0 && (args[0] == "join" || args[0] == "start") {
+		return installedExecutor(ctx, args, log)
+	}
 	if len(args) > 0 && args[0] == "redeem" {
 		return executorRedeem(ctx, args[1:], log)
 	}

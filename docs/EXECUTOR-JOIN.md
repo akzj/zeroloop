@@ -1,0 +1,39 @@
+# Executor 一条命令接入
+
+## 管理员准备
+
+先更新 Store、Center、Enrollment，发布含 `join` 和 `start` 的 `zeroloop-executor`。
+在可信的 HTTPS 静态发布站点放置原始可执行文件（不压缩），名称为
+`zeroloop-executor-linux-amd64`、`zeroloop-executor-linux-arm64`、
+`zeroloop-executor-darwin-amd64` 或 `zeroloop-executor-darwin-arm64`。
+例如 `GOOS=linux GOARCH=amd64 go build -o zeroloop-executor-linux-amd64 ./cmd/zeroloop-executor`。
+在可信发布环境核对文件的 SHA-256，使用不可变版本目录。校验和仅验证下载内容是否与配置一致，不能取代安装脚本来源信任。
+
+在 Enrollment JSON 中添加可选 `Join`（未配置时不开放安装接口，原手工邀请仍可用）。以下是字段示意，必须换成实际地址、路径和 64 位小写十六进制摘要：
+
+```json
+{
+  "Join": {
+    "Origin": "https://enroll.example.com",
+    "Center": "https://executor.example.com",
+    "CenterCA": "/etc/zeroloop/center-ca.pem",
+    "RenewalCA": "/etc/zeroloop/enrollment-server-ca.pem",
+    "ReleaseBase": "https://releases.example.com/zeroloop/v1.0.0",
+    "SHA256": {"linux-amd64": "REPLACE_WITH_RELEASE_DIGEST"},
+    "Workers": {"worker-a": "/etc/zeroloop/worker-a-public.pem"}
+  }
+}
+```
+
+- Origin 是目标机能访问的 Enrollment **Redemption** TLS 入口，不是管理站点；同时用于续期。Center 是 Executor TLS 入口，不是 WebUI。两者均为不带路径和末尾斜线的 HTTPS origin。续期需要客户端证书，保留 TLS 透传。
+- 首次下载和注册使用系统信任，私有 CA 应预装到目标机。不要关闭 TLS 校验。ReleaseBase 直接提供二进制，不使用重定向。只列出实际发布的平台。
+- 两个 CA 文件仅放公有 CA 证书，Workers 配置该批节点允许的 Worker ID 和 Ed25519 签名公钥 PEM 路径。所有路径相对于 Enrollment 服务运行环境。安装包不含私钥。此版每个 Enrollment 实例使用同一组 Worker 信任配置。
+- 接入请求暂存在单个 Enrollment 进程，重启后未完成的申请需要重新创建。多副本暂不支持跨副本核验。已有注册身份和权限仍由持久化存储管理。
+
+## 接入步骤
+
+1. Center Admin → Registered Executors → Add or verify Executor。进入 Enrollment 管理站点，输入机器名并创建链接。仅复制可信管理站点生成的命令。链接 5 分钟有效，下载不消耗请求，URL 不含注册令牌。
+2. 在目标机使用专用非 root 账户执行。脚本按系统和架构下载校验，安装至 `~/.zeroloop-executor`。终端显示本机公钥指纹。
+3. 刷新 Enrollment 页，逐字比对终端显示的 32 位十六进制指纹，只核验对应机器。若出现多条申请，不要按先后顺序选择。确认后安装链接关闭，仅选定的 CSR 可在 5 分钟领取窗口内取回证书。安装器自动开启前台连接，运行时启用证书续期。
+4. Center Admin 每 5 秒刷新机器连接状态。在线不等于授权。管理员先给用户授权，再由用户在各 Agent 的 Executor access 中启用。
+5. 退出后使用 `~/.zeroloop-executor/zeroloop-executor start` 重启。默认工作目录为 `~/.zeroloop-executor/work`，不是沙箱；Shell 权限来自本地运行账户。此版本不自动安装系统服务，不覆盖已有节点身份。

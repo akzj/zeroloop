@@ -375,3 +375,7 @@ func (c *Client) ListReadyExecutors(ctx context.Context, q storeprotocol.ReadyEx
 func (c *Client) ImageAccess(ctx context.Context, q centerprotocol.ImageScope) (centerprotocol.ImageAccess, error) {
 	return call[centerprotocol.ImageAccess](ctx, c, "image-access", q)
 }
+
+func (c *Client) ExecutorDirectory(ctx context.Context, q storeprotocol.LookupRequest) (storeprotocol.ExecutorDirectoryPage, error) {
+	return call[storeprotocol.ExecutorDirectoryPage](ctx, c, "executor-directory", q)
+}

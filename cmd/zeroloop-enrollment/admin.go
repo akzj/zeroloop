@@ -23,6 +23,15 @@ var adminPage = template.Must(template.New("enrollment").Parse(`<!doctype html>
 <main><h1>Node enrollment</h1>
 {{if .Message}}<p role="status">{{.Message}}</p>{{end}}
 {{if .Invite.ID}}<dl><dt>Invitation ID</dt><dd><code>{{.Invite.ID}}</code></dd><dt>Token</dt><dd><code>{{.Invite.Token}}</code></dd></dl>{{end}}
+{{if .JoinEnabled}}
+<section><h2>Add Executor</h2>
+<form method="post" action="/join/create"><label>Machine name <input name="name" pattern="[a-z][a-z0-9-]{0,62}" required></label> <button>Create install link</button></form>
+<p>Run the command as a dedicated non-root user. <a href="/">Refresh pending machines</a> and compare the fingerprint with the terminal before verifying. This does not grant access to any user or Agent.</p>
+{{range .Joins}}<article><h3>{{.Name}} · <code>{{.Node}}</code></h3>
+{{if .Issued}}Verified · certificate issued. Check the connection on the Center Admin page.{{else}}
+{{if .Command}}<pre>{{.Command}}</pre>{{end}}Expires {{.Expires}}
+{{$id := .ID}}{{range .Fingerprints}}<form method="post" action="/join/approve"><input type="hidden" name="id" value="{{$id}}"><input type="hidden" name="fp" value="{{.}}"><code>{{.}}</code> <button>Verify this fingerprint</button></form>{{else}}<p>Waiting for machine</p>{{end}}
+{{end}}</article>{{end}}</section>{{end}}
 <form method="post" action="/invite"><h2>Create invitation</h2>
 <label>Role <select name="role"><option>executor</option><option>worker</option></select></label>
 <label>Node ID <input name="node" required></label>
@@ -35,10 +44,10 @@ var adminPage = template.Must(template.New("enrollment").Parse(`<!doctype html>
 <form method="post" action="/auth/logout"><button>Sign out</button></form>
 </main></body></html>`))
 
-func adminRoutes(c config, web *centeroidc.Web, enrollment centerenroll.Service, revoke func(context.Context, storeprotocol.RevokeNodeRequest) error, auth *edgeauth.Authority) http.Handler {
+func adminRoutes(c config, web *centeroidc.Web, enrollment centerenroll.Service, revoke func(context.Context, storeprotocol.RevokeNodeRequest) error, auth *edgeauth.Authority, joins *joinService) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle("/auth/", web.Routes())
-	for _, route := range []string{"GET /{$}", "POST /invite", "POST /revoke", "POST /output-key"} {
+	for _, route := range []string{"GET /{$}", "POST /join/create", "POST /join/approve", "POST /invite", "POST /revoke", "POST /output-key"} {
 		mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Content-Security-Policy", "default-src 'none'; form-action 'self'; frame-ancestors 'none'")
@@ -53,8 +62,10 @@ func adminRoutes(c config, web *centeroidc.Web, enrollment centerenroll.Service,
 				return
 			}
 			var page struct {
-				Message string
-				Invite  centerenroll.Credentials
+				JoinEnabled bool
+				Joins       []joinView
+				Message     string
+				Invite      centerenroll.Credentials
 			}
 			if r.Method == http.MethodPost {
 				r.Body = http.MaxBytesReader(w, r.Body, 8192)
@@ -65,6 +76,20 @@ func adminRoutes(c config, web *centeroidc.Web, enrollment centerenroll.Service,
 				ctx := r.Context()
 				role, node := r.FormValue("role"), r.FormValue("node")
 				switch r.URL.Path {
+				case "/join/create", "/join/approve":
+					if joins == nil {
+						http.NotFound(w, r)
+						return
+					}
+					if r.URL.Path == "/join/create" {
+						_, err = joins.create(r.PostForm.Get("name"))
+					} else {
+						err = joins.approve(ctx, r.PostForm.Get("id"), r.PostForm.Get("fp"), actor.ID)
+					}
+					if err == nil {
+						http.Redirect(w, r, "/", http.StatusSeeOther)
+						return
+					}
 				case "/invite":
 					expiry := time.Now().UTC().Add(5 * time.Minute)
 					if role == "worker" {
@@ -89,6 +114,10 @@ func adminRoutes(c config, web *centeroidc.Web, enrollment centerenroll.Service,
 					http.Error(w, "operation rejected or unavailable", http.StatusBadRequest)
 					return
 				}
+			}
+			if joins != nil {
+				page.JoinEnabled = true
+				page.Joins = joins.views()
 			}
 			if r.Header.Get("Accept") == "application/json" {
 				w.Header().Set("Content-Type", "application/json")

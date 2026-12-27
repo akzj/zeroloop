@@ -321,3 +321,8 @@ export async function readViewerMessage(url: string, signal: AbortSignal): Promi
   }
   return { text: content.text, images: content.images }
 }
+
+export type ExecutorDirectory = { items: { id: string; name: string; online: boolean }[]; next?: string }
+export function listRegisteredExecutors(after: string, signal: AbortSignal): Promise<ExecutorDirectory> {
+  return api('/v1/admin/executors?' + new URLSearchParams({ after }), { signal, cache: 'no-store' })
+}

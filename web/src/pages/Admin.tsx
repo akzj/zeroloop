@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { saveExecutorProfile, changeExecutionPolicy, getExecutionPolicy, type ExecutionPolicy, type PolicyEntry } from '../api'
+import { ExecutorDirectory } from './ExecutorDirectory'
 import styles from './Page.module.css'
 import form from './Chat.module.css'
 
@@ -92,7 +93,7 @@ export function Admin() {
   return (
     <section className={styles.page}>
       <h1 className={styles.title}>Admin</h1>
-      <p><a href="/v1/admin/enrollment">Manage node enrollment and encryption keys</a></p>
+      <ExecutorDirectory />
       <h2 className={form.cardTitle}>Executor access for users</h2>
       <p>Users can authorize individual Agents in any Workspace they own. No Agent gets automatic access.</p>
       {error && <p className={form.error} role="alert">{error}</p>}

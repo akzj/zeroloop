@@ -137,3 +137,14 @@ func DecodeSealed(raw []byte) (centersecret.Envelope, error) {
 	}
 	return env.Clone(), nil
 }
+
+// ExecutorDirectoryPage is an administrator inventory, not a permission list.
+type ExecutorDirectoryPage struct {
+	Items []ExecutorDirectoryEntry `json:"items"`
+	Next  string                   `json:"next,omitempty"`
+}
+type ExecutorDirectoryEntry struct {
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Online bool   `json:"online"`
+}

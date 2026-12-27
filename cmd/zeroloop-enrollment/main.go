@@ -39,6 +39,7 @@ type listener struct {
 }
 
 type config struct {
+	Join                                                                    *joinConfig
 	Directory, Socket, KeyServiceSocket                                     string
 	NetworkConfig, KeyServiceNetworkConfig, StoreSocket, StoreNetworkConfig string
 	CA, CAKey, TrustDomain, BindingKey                                      string
@@ -167,7 +168,11 @@ func run(ctx context.Context, c config) error {
 	if err != nil {
 		return err
 	}
-	admin := adminRoutes(c, web, enrollment, nodeStore.RevokeNode, authority)
+	joins, err := newJoin(c, issuer, bindingKey.Public().(ed25519.PublicKey))
+	if err != nil {
+		return err
+	}
+	admin := adminRoutes(c, web, enrollment, nodeStore.RevokeNode, authority, joins)
 	adminListener, err := net.Listen("tcp", c.Admin.Address)
 	if err != nil {
 		return err
@@ -190,7 +195,7 @@ func run(ctx context.Context, c config) error {
 	}
 	adminServer := httpServer(admin)
 	issuer.Renewal = renewal
-	redemptionServer := httpServer(issuer.RedemptionHandler())
+	redemptionServer := httpServer(joins.routes(issuer.RedemptionHandler()))
 	redemptionServer.TLSConfig.ClientAuth = tls.VerifyClientCertIfGiven
 	redemptionServer.TLSConfig.ClientCAs = roots
 	redemptionServer.TLSConfig.SessionTicketsDisabled = true

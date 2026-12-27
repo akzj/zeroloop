@@ -43,7 +43,7 @@ func TestCenterExecutorClientLaunchAndFinish(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := centerpolicy.Request{User: centerpolicy.Subject{Issuer: "https://issuer.fixture", ID: "user"}, WorkspaceID: "ws", AgentID: "agent", ExecutorID: "node-a", Operation: "uptime"}
+	req := centerpolicy.Request{User: centerpolicy.Subject{Issuer: "https://issuer.fixture", ID: "user"}, WorkspaceID: "ws", AgentID: "agent", ExecutorID: "node-a", Operation: "shell"}
 	if _, err := s.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: storeprotocol.Grant{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestCenterExecutorClientLaunchAndFinish(t *testing.T) {
 		ref := "content-" + jobID
 		q := storetest.Submission(storeprotocol.JobSpec{ID: jobID, ExecutorID: "node-a", ContentRef: ref, Authorization: req})
 		payload := centertask.Payload{
-			WorkerID: workerID, Purpose: ref, Permission: ref, Version: centertask.VersionTaskV1,
+			WorkerID: workerID, Purpose: ref, Permission: ref, Version: centertask.VersionShellV1,
 			TargetID: "node-a", JobID: jobID, ExpiresAt: time.Now().Add(time.Minute),
 			ContentHash: centertask.HashContent(q.Content.SignedBytes()),
 		}

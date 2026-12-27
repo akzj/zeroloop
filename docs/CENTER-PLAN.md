@@ -80,7 +80,7 @@
 - Executor WebSocket 的执行顺序为补报已有结果、发送 `ready`、接收 `offer`、发送 `received`、执行、发送 `result` 并接收 `result_ack`。任务签名与防重放由 `internal/centertask` 提供。
 - 阶段 5 组件夹具：`internal/centersecret` 落盘信封加密（换接收公钥失败）；`internal/keyservice` 独立审批与同钥重试（Center 无代批路径）；`centerpolicy.IPPolicy` 未知地址默认告警而非撤销。告警/审批 UI 与生产 Key Service 部署未做。
 - 产品化推进（开发宿主范围）已完成：密封内容引用、会话落盘、审批 UI、Worker `redeem` CLI、告警 UI。Admin 一次性签发仍保留为开发路径。生产 IdP、公网拓扑、多副本 HA、独立 Key Service/Vault 未做；仍禁止接触生产。
-- 旧部署拆除：删除 `docs/REMOTE-WORKER.md`、`docs/DISTRIBUTED.md`、`zeroloop-inference`、`zeroloop-task`、`internal/workerhub`、`internal/inference`；`zeroloop-executor` 仅保留 `center`；`internal/executor/remoteexec` 保留任务注册表供 Executor 使用。
+- 旧部署拆除：删除 `docs/REMOTE-WORKER.md`、`docs/DISTRIBUTED.md`、`zeroloop-inference`、`zeroloop-task`、`internal/workerhub`、`internal/inference`；`zeroloop-executor` 通过 Center 接收 Shell Job，不再加载本地任务注册表。
 - 拆除过渡宿主 `cmd/agent-cli`（含 apphost/webui/bashrunner/cliconfig）；不做会话或配置兼容。
 - 单一接入模式：`zeroloop-worker` / `zeroloop-executor` 直接连 Center（无 `center` 子命令、无 stdin 本地推理旁路）。
 - 产品 Web UI：仓库 `web/`（Vite + React + TypeScript），构建产物 embed 为 `internal/center/ui/dist`，由 Web TLS 口同域托管。未登录 `GET /` 与深链接回退到 `/auth/login`；登录后壳调用 `GET /v1/session`、`POST /auth/logout`；路由 `/app`、`/app/workspaces`、`/app/workspaces/:ws/agents/:agent`、`/app/jobs`、`/app/alerts`、`/app/admin`。开发可用 `-web-dir` 覆盖嵌入资源。agent-cli WebUI 不恢复。

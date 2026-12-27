@@ -44,7 +44,7 @@ func (j *JSON) ChangeExecutorProfile(ctx context.Context, q storeprotocol.Execut
 }
 
 func (j *JSON) ChangePolicyGrant(ctx context.Context, q storeprotocol.PolicyGrantChange) (uint64, error) {
-	if !q.Grant.Request.Valid() {
+	if !q.Grant.Request.Valid() || q.Grant.Request.Operation != centerpolicy.OperationShell {
 		return 0, storeprotocol.ErrInvalid
 	}
 	return j.changePolicy(ctx, func(next *snapshot) error {
@@ -89,7 +89,7 @@ func delegationKey(d storeprotocol.ExecutorDelegation) storeprotocol.ExecutorDel
 
 func (j *JSON) ChangePolicyDelegation(ctx context.Context, q storeprotocol.PolicyDelegationChange) (uint64, error) {
 	d := q.Delegation
-	if !validDelegation(d) || q.Action == storeprotocol.PolicyUpdate {
+	if d.Operation != centerpolicy.OperationShell || !validDelegation(d) || q.Action == storeprotocol.PolicyUpdate {
 		return 0, storeprotocol.ErrInvalid
 	}
 	return j.changePolicy(ctx, func(next *snapshot) error {
@@ -232,9 +232,10 @@ func (p Policy) valid() bool {
 	return true
 }
 
+// Snapshot validation must accept legacy delegations until migration. New writes are Shell-only.
 func validDelegation(d storeprotocol.ExecutorDelegation) bool {
 	return validSubject(d.User) && validID.MatchString(d.WorkspaceID) && validID.MatchString(d.ExecutorID) &&
-		(d.Operation == centerpolicy.OperationShell || d.Operation == centerpolicy.OperationTask)
+		(d.Operation == centerpolicy.OperationShell || d.Operation == "task")
 }
 
 func (j *JSON) ExecutionPolicy(ctx context.Context, q storeprotocol.ExecutionPolicyRequest) (storeprotocol.ExecutionPolicy, error) {

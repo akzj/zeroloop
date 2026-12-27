@@ -62,7 +62,7 @@ func TestFollowJobOutput(t *testing.T) {
 		json.NewEncoder(w).Encode(resp)
 	}))
 	defer srv.Close()
-	tool := taskTools{jobs: &JobClient{KeyService: liveFixture{finalOutputFixture{data: []byte(completed)}}}, control: &toolClient{http: srv.Client(), base: srv.URL}}
+	tool := agentTools{jobs: &JobClient{KeyService: liveFixture{finalOutputFixture{data: []byte(completed)}}}, control: &toolClient{http: srv.Client(), base: srv.URL}}
 	read := func(cursor string, seconds int) (followResult, error) {
 		args := map[string]any{"mode": "follow", "executor_id": "node-a", "job_id": "job", "pattern": "^ERROR", "regex": true, "limit": 1, "cursor": cursor, "timeout_sec": seconds}
 		payload, _ := json.Marshal(args)

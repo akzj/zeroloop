@@ -126,9 +126,9 @@ func (c *toolClient) call(ctx context.Context, source, action string, q any, res
 	return json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(result)
 }
 
-func (t taskTools) handleTool(ctx context.Context, ref engine.AgentRef, delivery engine.Delivery) error {
+func (t agentTools) handleTool(ctx context.Context, ref engine.AgentRef, delivery engine.Delivery) error {
 	call := summarizeToolCall(delivery)
-	if call.Name == centerprotocol.ToolExecCommand || call.Name == centerprotocol.ToolRunRegisteredTask {
+	if call.Name == centerprotocol.ToolExecCommand {
 		call.JobID = deliveryJobID(string(ref.WorkspaceID), string(ref.AgentID), delivery.ID)
 	}
 	t.recordToolCall(ctx, ref, delivery.SourceEventID, call)
@@ -152,7 +152,7 @@ func (t taskTools) handleTool(ctx context.Context, ref engine.AgentRef, delivery
 	slog.Info("tool.executed", "code", reason, "http_status", int(code), "tool", call.Name, "workspace_id", ref.WorkspaceID, "agent_id", ref.AgentID, "source_event_id", delivery.SourceEventID, "tool_call_id", call.ID, "job_id", call.JobID, "duration_ms", time.Since(start).Milliseconds(), "success", err == nil)
 	call.State = centerprotocol.ToolCompleted
 	if err != nil {
-		effect := delivery.Message.ToolName == centerprotocol.ToolSendTo || delivery.Message.ToolName == centerprotocol.ToolRunRegisteredTask || delivery.Message.ToolName == centerprotocol.ToolExecCommand
+		effect := delivery.Message.ToolName == centerprotocol.ToolSendTo || delivery.Message.ToolName == centerprotocol.ToolExecCommand
 		if effect && (errors.As(err, &network) || (errors.As(err, &code) && code >= 500)) {
 			return engine.ErrRetryDelivery
 		}
@@ -198,7 +198,7 @@ func summarizeToolCall(d engine.Delivery) centerprotocol.ToolCallUpdate {
 	return update
 }
 
-func (t taskTools) recordToolCall(ctx context.Context, ref engine.AgentRef, source string, call centerprotocol.ToolCallUpdate) {
+func (t agentTools) recordToolCall(ctx context.Context, ref engine.AgentRef, source string, call centerprotocol.ToolCallUpdate) {
 	if t.control == nil || source == "" {
 		return
 	}
@@ -214,7 +214,7 @@ func (t taskTools) recordToolCall(ctx context.Context, ref engine.AgentRef, sour
 
 var errToolInput = errors.New("invalid tool arguments")
 
-func (t taskTools) runTool(ctx context.Context, ref engine.AgentRef, d engine.Delivery) (any, error) {
+func (t agentTools) runTool(ctx context.Context, ref engine.AgentRef, d engine.Delivery) (any, error) {
 	if d.Message.ToolName == centerprotocol.ToolQueryJobOutput {
 		return t.queryJobOutput(ctx, ref, d)
 	}
@@ -226,7 +226,6 @@ func (t taskTools) runTool(ctx context.Context, ref engine.AgentRef, d engine.De
 		Message    string `json:"message"`
 		Shell      string `json:"shell"`
 		Intent     string `json:"intent"`
-		Task       string `json:"task"`
 		Offset     int    `json:"offset"`
 		Size       int    `json:"size"`
 		Timeout    *int   `json:"timeout_sec"`
@@ -239,12 +238,6 @@ func (t taskTools) runTool(ctx context.Context, ref engine.AgentRef, d engine.De
 	action := d.Message.ToolName
 	source := d.SourceEventID
 	q := toolRequest{Cursor: args.Cursor, ChatRef: centerprotocol.ChatRef{WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID)}, ExecutorID: args.ExecutorID, JobID: args.JobID, Recipient: args.Recipient, Message: args.Message, DeliveryID: d.ID}
-	if action == centerprotocol.ToolRunRegisteredTask {
-		if t.jobs == nil || !idPattern.MatchString(q.ExecutorID) || !idPattern.MatchString(args.Task) {
-			return nil, errToolInput
-		}
-		return t.submitJob(ctx, d, q, args.Task, centerpolicy.OperationTask, centertask.VersionTaskV1)
-	}
 	if t.control == nil {
 		return nil, errors.New("Center tools unavailable")
 	}
@@ -292,7 +285,7 @@ func (t taskTools) runTool(ctx context.Context, ref engine.AgentRef, d engine.De
 		if err := centerprotocol.ValidateShell(args.Shell); err != nil {
 			return nil, fmt.Errorf("%w: %s", errToolInput, err)
 		}
-		job, err := t.submitJob(ctx, d, q, args.Shell, centerpolicy.OperationShell, centertask.VersionShellV1)
+		job, err := t.submitJob(ctx, d, q, args.Shell)
 		if err != nil {
 			return nil, err
 		}
@@ -325,7 +318,7 @@ func deliveryJobID(workspaceID, agentID, deliveryID string) string {
 	return hex.EncodeToString(key[:16])
 }
 
-func (t taskTools) submitJob(ctx context.Context, d engine.Delivery, q toolRequest, input, operation, version string) (map[string]string, error) {
+func (t agentTools) submitJob(ctx context.Context, d engine.Delivery, q toolRequest, input string) (map[string]string, error) {
 	// Delivery IDs are stable across crashes. A retry can discover its prior
 	// accepted job without obtaining a second execution ID.
 	q.JobID = deliveryJobID(q.WorkspaceID, q.AgentID, d.ID)
@@ -351,7 +344,7 @@ func (t taskTools) submitJob(ctx context.Context, d engine.Delivery, q toolReque
 		}
 	}
 	ref := engine.AgentRef{WorkspaceID: engine.WorkspaceID(q.WorkspaceID), AgentID: engine.AgentID(q.AgentID)}
-	if _, err := t.jobs.submit(ctx, ref, q.ExecutorID, input, operation, version, d.SourceEventID, q.JobID); err != nil {
+	if _, err := t.jobs.SubmitShell(ctx, ref, q.ExecutorID, input, d.SourceEventID, q.JobID); err != nil {
 		if t.control == nil || check() != nil {
 			// A new tool call would allocate a different execution ID. Preserve this one.
 			if errors.Is(err, errSubmissionUnknown) {
@@ -366,7 +359,7 @@ func (t taskTools) submitJob(ctx context.Context, d engine.Delivery, q toolReque
 	return result, nil
 }
 
-func (t taskTools) readJob(ctx context.Context, source string, q toolRequest, offset, size int, timeout time.Duration, waitForFinish bool) (any, error) {
+func (t agentTools) readJob(ctx context.Context, source string, q toolRequest, offset, size int, timeout time.Duration, waitForFinish bool) (any, error) {
 	out, err := t.loadJobOutput(ctx, source, q, timeout, func(v *jobOutputView) (bool, error) { return !waitForFinish && len(v.data) > offset, nil })
 	if err != nil {
 		return nil, err
@@ -374,7 +367,7 @@ func (t taskTools) readJob(ctx context.Context, source string, q toolRequest, of
 	return out.page(offset, size, waitForFinish), nil
 }
 
-func (t taskTools) loadJobOutput(ctx context.Context, source string, q toolRequest, timeout time.Duration, ready func(*jobOutputView) (bool, error)) (*jobOutputView, error) {
+func (t agentTools) loadJobOutput(ctx context.Context, source string, q toolRequest, timeout time.Duration, ready func(*jobOutputView) (bool, error)) (*jobOutputView, error) {
 	if t.jobs == nil || t.jobs.KeyService == nil {
 		return nil, errors.New("job key service unavailable")
 	}

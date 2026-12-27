@@ -30,15 +30,8 @@ func TestDelegatedExecutorAccessControlsDiscoveryAndSubmission(t *testing.T) {
 	auth := centerpolicy.Request{
 		User: owner, WorkspaceID: "ws", AgentID: "agent", ExecutorID: "node", Operation: centerpolicy.OperationShell,
 	}
-	task := auth
-	task.Operation = centerpolicy.OperationTask
-	directTask := storeprotocol.Grant{Request: task, UserAllows: true, AgentAllows: true, ExecutorAllows: true}
 	delegation := storeprotocol.ExecutorDelegation{
 		User: owner, WorkspaceID: auth.WorkspaceID, ExecutorID: auth.ExecutorID, Operation: auth.Operation,
-	}
-	taskRevision, err := s.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: directTask})
-	if err != nil {
-		t.Fatal(err)
 	}
 	revision, err := s.ChangePolicyDelegation(ctx, storeprotocol.PolicyDelegationChange{Action: storeprotocol.PolicyCreate, Delegation: delegation})
 	if err != nil {
@@ -58,10 +51,6 @@ func TestDelegatedExecutorAccessControlsDiscoveryAndSubmission(t *testing.T) {
 	if _, err := s.SubmitSealedJob(ctx, job); !errors.Is(err, storeprotocol.ErrFenced) {
 		t.Fatalf("submission before opt-in: %v", err)
 	}
-	if _, err := s.SetAgentExecutorAccess(ctx, update); err != nil {
-		t.Fatal(err)
-	}
-	update.Operation, update.Enabled, update.Expected = centerpolicy.OperationTask, false, taskRevision
 	if _, err := s.SetAgentExecutorAccess(ctx, update); err != nil {
 		t.Fatal(err)
 	}
@@ -192,7 +181,6 @@ func TestExecutorLeases(t *testing.T) {
 	if _, err := s.SetAgentExecutorAccess(ctx, q); err != nil {
 		t.Fatal(err)
 	}
-	allow("prod", "task", 0)
 	q.RevokeAll = true
 	q.Enabled = false
 	q.DurationMinutes = 0

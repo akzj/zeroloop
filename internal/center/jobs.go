@@ -76,7 +76,7 @@ func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedu
 			env.JobID != spec.ID || env.TargetID != spec.ExecutorID || env.WorkerID != principal.Node().ID ||
 			env.ContentHash != centertask.HashContent(sealedEnv.SignedBytes()) ||
 			env.Purpose != spec.ContentRef || env.Permission != spec.ContentRef ||
-			!((env.Version == centertask.VersionTaskV1 && operation == centerpolicy.OperationTask) || (env.Version == centertask.VersionShellV1 && operation == centerpolicy.OperationShell)) ||
+			env.Version != centertask.VersionShellV1 || operation != centerpolicy.OperationShell ||
 			len(env.Signature) == 0 ||
 			spec.Authorization.ExecutorID != spec.ExecutorID ||
 			!spec.Authorization.Valid() {

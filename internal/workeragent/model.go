@@ -24,8 +24,8 @@ import (
 )
 
 const (
-	prompt             = "Process available messages and events. Call " + centerprotocol.ToolWait + " when there is no work left."
-	promptWithTasks    = prompt + " You may call " + centerprotocol.ToolRunRegisteredTask + " with executor_id and task (registry name only)."
+	prompt = "Process available messages and events. Call " + centerprotocol.ToolWait + " when there is no work left."
+
 	continuePrompt     = "Continue processing the inbox and tool results. Call " + centerprotocol.ToolWait + " when idle."
 	conversationPrompt = `
 Use ` + centerprotocol.ToolSendTo + ` with id="user" for every message the user should see. Ordinary assistant text stays in model history. Use the user's language.
@@ -56,7 +56,7 @@ type Config struct {
 	WorkspaceKeys                               jsonstore.WorkspaceKeys
 	MigrateWorkspaceState                       bool
 	MaxActive                                   int
-	Jobs                                        *JobClient // optional Center job submitter for run_registered_task
+	Jobs                                        *JobClient // optional Center Shell job submitter
 	ListExecutors                               func(context.Context, storeprotocol.ChatOrigin) ([]storeprotocol.AvailableExecutor, error)
 	ToolHTTP                                    *http.Client
 	ToolBaseURL                                 string
@@ -97,27 +97,9 @@ func directModel(c Config) (engine.Model, engine.UpdateContext, func(), error) {
 		"type": "object", "properties": map[string]any{},
 		"required": []string{}, "additionalProperties": false,
 	}
-	taskSchema := map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"executor_id": map[string]any{"type": "string"},
-			"task":        map[string]any{"type": "string"},
-		},
-		"required":             []string{"executor_id", "task"},
-		"additionalProperties": false,
-	}
 	instructions, continuation := prompt, continuePrompt
 	chatTools := []chatcompletions.Tool{{Name: centerprotocol.ToolWait, Description: "Yield execution until new input arrives.", Parameters: waitSchema}}
 	respTools := []openairesponses.Tool{{Name: centerprotocol.ToolWait, Description: "Yield execution until new input arrives.", Parameters: waitSchema}}
-	if c.Jobs != nil {
-		instructions = promptWithTasks
-		chatTools = append(chatTools, chatcompletions.Tool{
-			Name: centerprotocol.ToolRunRegisteredTask, Description: "Run an operator-registered Executor task by name.", Parameters: taskSchema,
-		})
-		respTools = append(respTools, openairesponses.Tool{
-			Name: centerprotocol.ToolRunRegisteredTask, Description: "Run an operator-registered Executor task by name.", Parameters: taskSchema,
-		})
-	}
 	if c.ToolHTTP != nil {
 		instructions += "\n" + conversationPrompt
 		continuation = conversationContinuePrompt

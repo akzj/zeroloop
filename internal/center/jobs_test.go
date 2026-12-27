@@ -60,7 +60,7 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := centerpolicy.Request{
-		User: owner, WorkspaceID: "ws1", AgentID: "agent", ExecutorID: "node-a", Operation: "task",
+		User: owner, WorkspaceID: "ws1", AgentID: "agent", ExecutorID: "node-a", Operation: "shell",
 	}
 	if _, err := s.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: storeprotocol.Grant{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
 		t.Fatal(err)
@@ -117,7 +117,7 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 	}
 	ref := protocol.AgentRef{WorkspaceID: "ws1", AgentID: "agent"}
 	jobs.WorkerID = "worker-b"
-	if _, err := jobs.SubmitRegistered(ctx, ref, "node-a", "uptime", "event-1", "wrong-worker"); err == nil {
+	if _, err := jobs.SubmitShell(ctx, ref, "node-a", "uptime", "event-1", "wrong-worker"); err == nil {
 		t.Fatal("accepted a signed Worker ID that differs from the mTLS identity")
 	}
 	jobs.WorkerID = "worker-a"
@@ -126,11 +126,11 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	jobs.SignKey = wrongKey
-	if _, err := jobs.SubmitRegistered(ctx, ref, "node-a", "uptime", "event-1", "wrong-key"); err == nil {
+	if _, err := jobs.SubmitShell(ctx, ref, "node-a", "uptime", "event-1", "wrong-key"); err == nil {
 		t.Fatal("accepted a Worker signature made with a different key")
 	}
 	jobs.SignKey = signKey
-	jobID, err := jobs.SubmitRegistered(ctx, ref, "node-a", "uptime", "event-1", "job-1")
+	jobID, err := jobs.SubmitShell(ctx, ref, "node-a", "uptime", "event-1", "job-1")
 	if err != nil || jobID == "" {
 		t.Fatalf("submit: %q %v", jobID, err)
 	}
@@ -139,7 +139,7 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if jobMeta.Spec.ContentRef == "uptime" {
-		t.Fatal("content_ref must be opaque, not the task name")
+		t.Fatal("content_ref must be opaque, not the command")
 	}
 	sealedEnv, err := s.GetSealed(ctx, jobMeta.Spec.ContentRef)
 	if err != nil {
@@ -154,7 +154,7 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(rawDisk), `"content_ref":"uptime"`) || strings.Contains(string(rawDisk), `"purpose":"uptime"`) {
-		t.Fatal("plaintext task name present as content_ref/purpose in store.json")
+		t.Fatal("plaintext command present as content_ref/purpose in store.json")
 	}
 
 	eTr := execSrv.Client().Transport.(*http.Transport).Clone()
@@ -171,7 +171,7 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 				return centertask.Verify(signPub, p, sig, time.Now(), nil)
 			},
 			Execute: func(ctx context.Context, offer executorclient.Offer, p centertask.Payload) (int, string, error) {
-				task, err := openSealedTask(offer, p, dataKey)
+				task, err := openSealedCommand(offer, p, dataKey)
 				if err != nil {
 					return 0, "", err
 				}
@@ -271,7 +271,7 @@ func TestJobsPolicyDeniesUnauthorizedSubmission(t *testing.T) {
 		WorkerID: "worker-a", HTTP: &http.Client{Transport: wTr}, BaseURL: workerSrv.URL, SignKey: signKey,
 		KeyService: jobFixture{key: dataKey},
 	}
-	if _, err := jobs.SubmitRegistered(ctx, protocol.AgentRef{WorkspaceID: "ws1", AgentID: "agent"}, "node-a", "uptime", "event-1", "job-1"); err == nil {
+	if _, err := jobs.SubmitShell(ctx, protocol.AgentRef{WorkspaceID: "ws1", AgentID: "agent"}, "node-a", "uptime", "event-1", "job-1"); err == nil {
 		t.Fatal("policy deny expected")
 	}
 
@@ -293,7 +293,7 @@ func TestJobsRejectTamperedEnvelope(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := centerpolicy.Request{
-		User: owner, WorkspaceID: "ws1", AgentID: "agent", ExecutorID: "node-a", Operation: "task",
+		User: owner, WorkspaceID: "ws1", AgentID: "agent", ExecutorID: "node-a", Operation: "shell",
 	}
 	if _, err := s.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: storeprotocol.Grant{Request: req, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); err != nil {
 		t.Fatal(err)
@@ -325,7 +325,7 @@ func TestJobsRejectTamperedEnvelope(t *testing.T) {
 		t.Fatal(err)
 	}
 	payload := centertask.Payload{
-		WorkerID: "worker-a", Purpose: "content-tamper", Version: "v1", ContentHash: centertask.HashContent(sealed.Ciphertext),
+		WorkerID: "worker-a", Purpose: "content-tamper", Version: centertask.VersionShellV1, ContentHash: centertask.HashContent(sealed.Ciphertext),
 		Permission: "content-tamper", TargetID: "node-a", JobID: "job-tamper",
 		ExpiresAt: time.Now().Add(time.Minute).UTC().Truncate(time.Second),
 	}
@@ -366,7 +366,7 @@ func TestJobsRejectTamperedEnvelope(t *testing.T) {
 	}
 }
 
-func openSealedTask(offer executorclient.Offer, p centertask.Payload, dataKey []byte) (string, error) {
+func openSealedCommand(offer executorclient.Offer, p centertask.Payload, dataKey []byte) (string, error) {
 	env, err := storeprotocol.DecodeSealed(offer.Sealed)
 	if err != nil {
 		return "", err

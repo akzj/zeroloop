@@ -32,7 +32,7 @@ func (q outputQuery) followCursor(prefix []byte) string {
 	return fmt.Sprintf("%d:%x", len(prefix), h.Sum(nil)[:16])
 }
 
-func (t taskTools) followOutput(ctx context.Context, source string, req toolRequest, q outputQuery, re *regexp.Regexp) (followResult, error) {
+func (t agentTools) followOutput(ctx context.Context, source string, req toolRequest, q outputQuery, re *regexp.Regexp) (followResult, error) {
 	timeout := 5
 	if q.Timeout != nil {
 		timeout = *q.Timeout

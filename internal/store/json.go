@@ -96,6 +96,9 @@ func OpenJSONWithEvents(path string, events event.Publisher) (*JSON, error) {
 	}
 	j.state = s
 	j.rebuildActive()
+	if err := j.retireRegisteredTasks(); err != nil {
+		return nil, err
+	}
 	return j, nil
 }
 

@@ -379,8 +379,6 @@ def run(state, dex):
             openssl("pkey", "-in", dirs[name] / "sign-key.pem", "-pubout", "-out", pub)
             worker_trust.append({"worker_id": node, "sign_public_key": str(pub)})
         trust = configure("trust", {"workers": worker_trust})
-        tasks = configure("tasks", {"tasks": {"hello": {
-            "argv": ["/bin/echo", "network fixture"], "dir": str(dirs["executor"]), "timeout_seconds": 5}}})
         model_cfg = cfg / "model.toml"
         model_cfg.write_text('model = "fixture"\nmodel_provider = "fixture"\n[model_providers.fixture]\n'
                              f'base_url = "https://{public["model"]}/v1"\nwire_api = "responses"\n')
@@ -393,7 +391,7 @@ def run(state, dex):
         executor_args = [binary("executor"), *node_args("executor"), "-worker-trust", trust,
               "-renew-url", "https://" + ports["redeem"], "-renew-ca", public_pki.cert, "-node-ca", enrollment_pki.cert,
               "-binding-root", binding_pub, "-hpke-key", dirs["executor"] / "current.key",
-              "-outbox", dirs["executor"] / "outbox", "-config", tasks, "-shell-dir", dirs["executor"]]
+              "-outbox", dirs["executor"] / "outbox", "-shell-dir", dirs["executor"]]
         remote_args = executor_args.copy()
         remote_args[remote_args.index("-url") + 1] = "https://" + stream_ports["executor"]
         executor = start("executor", remote_args, osenv)

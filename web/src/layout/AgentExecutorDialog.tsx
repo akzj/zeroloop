@@ -4,10 +4,6 @@ import { active, groupExecutors } from './executorAccess'
 import form from '../pages/Chat.module.css'
 import styles from './Workbench.module.css'
 
-function permissionKey(permission: AgentExecutorPermission): string {
-  return permission.executor_id + '/' + permission.operation
-}
-
 export function AgentExecutorDialog({ workspace, agent, name, onDismiss }: {
   workspace: string
   agent: string
@@ -51,15 +47,15 @@ export function AgentExecutorDialog({ workspace, agent, name, onDismiss }: {
   const count = groupExecutors(permissions, now).filter(g => g.authorized).length
   const visible = groups.filter(g => showAll || search.trim() || g.authorized || !count)
 
-  async function change(permission: AgentExecutorPermission, enabled: boolean, all = false) {
+  async function change(permission: AgentExecutorPermission, enabled: boolean) {
     if (pending) return
-    const minutes = enabled ? durations[permissionKey(permission)] ?? 30 : 0
-    if (!enabled && !window.confirm(`Revoke ${all ? 'all operations' : permission.operation} on ${permission.executor_id}? Queued jobs will be cancelled. Running jobs will not be stopped.`)) return
-    if (enabled && !minutes && !window.confirm(`Allow ${permission.operation} on ${permission.executor_id} without expiry?`)) return
-    setPending(permissionKey(permission))
+    const minutes = enabled ? durations[permission.executor_id] ?? 30 : 0
+    if (!enabled && !window.confirm(`Revoke Shell access on ${permission.executor_id}? Queued jobs will be cancelled. Running jobs will not be stopped.`)) return
+    if (enabled && !minutes && !window.confirm(`Allow Shell commands on ${permission.executor_id} without expiry?`)) return
+    setPending(permission.executor_id)
     setError(null)
     try {
-      await setAgentExecutorAccess(workspace, agent, permission, enabled, minutes, all)
+      await setAgentExecutorAccess(workspace, agent, permission, enabled, minutes)
       window.dispatchEvent(new CustomEvent('executor-access-changed', { detail: { workspace, agent } }))
       setNow(Date.now())
       setLoading(true)
@@ -75,6 +71,7 @@ export function AgentExecutorDialog({ workspace, agent, name, onDismiss }: {
     <dialog ref={dialog} className={`${styles.createAgentDialog} ${styles.executorDialog}`} aria-labelledby={title}
       onCancel={event => { event.preventDefault(); if (!pending) onDismiss() }}>
       <h2 id={title}>Executor access</h2>
+      <p>Granting access lets this Agent run Shell commands on the selected machine.</p>
       <p>{workspace} / {name}</p>
       {loading && <p role="status">Loading permissions…</p>}
       {!loading && !error && permissions.length === 0 &&
@@ -87,40 +84,34 @@ export function AgentExecutorDialog({ workspace, agent, name, onDismiss }: {
           onChange={e => setShowAll(e.target.checked)} /> Show available · {count} authorized</label>
       </div>
       <ul className={styles.executorPermissions}>
-        {visible.map(({ entries, authorized }) => {
-          const node = entries[0]
+        {visible.map(({ entries }) => {
+          const permission = entries[0]
+          const key = permission.executor_id
+          const enabled = active(permission, now)
+          const end = permission.expires_at
+          const minutes = durations[key] ?? 30
+          const disabled = loading || !!pending
           return (
-            <li key={node.executor_id}>
-              <strong>{node.executor_name}</strong> · {node.environment || 'Unspecified'} · {node.online ? 'Online' : 'Offline'}
-              <small>{node.executor_id}</small>
-              {node.purpose && <p>{node.purpose}</p>}
-              {entries.map(permission => {
-                const key = permissionKey(permission)
-                const enabled = active(permission, now)
-                const end = permission.expires_at
-                const minutes = durations[key] ?? 30
-                const disabled = loading || !!pending
-                return (
-                  <div key={key} className={styles.accessRow}>
-                    <span>{permission.operation}<small title={end ? new Date(end).toLocaleString() : undefined}>
-                      {!enabled ? end ? 'Expired' : 'Not granted' : end ? `${Math.ceil((Date.parse(end) - now) / 60000)} min left` : 'Permanent'}
-                    </small></span>
-                    {(!enabled || end) && <>
-                      <select className={form.input} disabled={disabled} value={minutes} aria-label={`${permission.executor_id} ${permission.operation} duration`}
-                        onChange={e => setDurations({ ...durations, [key]: Number(e.target.value) })}>
-                        {[15, 30, 60].map(n => <option key={n} value={n}>{n} min</option>)}
-                        <option value={0}>Permanent</option>
-                      </select>
-                      <button className={form.button} disabled={disabled} onClick={() => void change(permission, true)}>
-                        {!enabled ? 'Grant' : minutes ? 'Extend' : 'Make permanent'}
-                      </button>
-                    </>}
-                    {enabled && <button className={styles.addAgent} disabled={disabled} onClick={() => void change(permission, false)}>Revoke</button>}
-                  </div>
-                )
-              })}
-              {authorized && entries.length > 1 && <button className={styles.addAgent} disabled={loading || !!pending}
-                onClick={() => void change(node, false, true)}>Revoke all on this Executor</button>}
+            <li key={permission.executor_id}>
+              <strong>{permission.executor_name}</strong> · {permission.environment || 'Unspecified'} · {permission.online ? 'Online' : 'Offline'}
+              <small>{permission.executor_id}</small>
+              {permission.purpose && <p>{permission.purpose}</p>}
+              <div className={styles.accessRow}>
+                <span>Shell<small title={end ? new Date(end).toLocaleString() : undefined}>
+                  {!enabled ? end ? 'Expired' : 'Not granted' : end ? `${Math.ceil((Date.parse(end) - now) / 60000)} min left` : 'Permanent'}
+                </small></span>
+                {(!enabled || end) && <>
+                  <select className={form.input} disabled={disabled} value={minutes} aria-label={`${permission.executor_id} ${permission.operation} duration`}
+                    onChange={e => setDurations({ ...durations, [key]: Number(e.target.value) })}>
+                    {[15, 30, 60].map(n => <option key={n} value={n}>{n} min</option>)}
+                    <option value={0}>Permanent</option>
+                  </select>
+                  <button className={form.button} disabled={disabled} onClick={() => void change(permission, true)}>
+                    {!enabled ? 'Grant' : minutes ? 'Extend' : 'Make permanent'}
+                  </button>
+                </>}
+                {enabled && <button className={styles.addAgent} disabled={disabled} onClick={() => void change(permission, false)}>Revoke</button>}
+              </div>
             </li>
           )
         })}

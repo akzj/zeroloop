@@ -17,7 +17,7 @@ func TestPolicyAuthorizationAfterReopenAndRevocation(t *testing.T) {
 	if _, err := s.RegisterExecutor(ctx, "operator", "node-a", "node-a"); err != nil {
 		t.Fatal(err)
 	}
-	r := centerpolicy.Request{User: centerpolicy.Subject{Issuer: "https://idp.fixture", ID: "user-a"}, WorkspaceID: "ws", AgentID: "agent", ExecutorID: "node-a", Operation: "inspect"}
+	r := centerpolicy.Request{User: centerpolicy.Subject{Issuer: "https://idp.fixture", ID: "user-a"}, WorkspaceID: "ws", AgentID: "agent", ExecutorID: "node-a", Operation: "shell"}
 	if rev, err := s.ChangePolicyGrant(ctx, storeprotocol.PolicyGrantChange{Action: storeprotocol.PolicyCreate, Grant: storeprotocol.Grant{Request: r, UserAllows: true, AgentAllows: true, ExecutorAllows: true}}); rev != 1 || err != nil {
 		t.Fatalf("set policy %d %v", rev, err)
 	}

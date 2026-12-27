@@ -78,7 +78,7 @@ func (q outputQuery) compile() (*regexp.Regexp, error) {
 	}
 	return re, nil
 }
-func (t taskTools) queryJobOutput(ctx context.Context, ref engine.AgentRef, d engine.Delivery) (any, error) {
+func (t agentTools) queryJobOutput(ctx context.Context, ref engine.AgentRef, d engine.Delivery) (any, error) {
 	var args outputQuery
 	dec := json.NewDecoder(bytes.NewReader(d.Message.Payload))
 	dec.DisallowUnknownFields()

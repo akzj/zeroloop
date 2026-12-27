@@ -8,10 +8,10 @@ const now = Date.parse(expired.expires_at)
 
 it('renders each authorized machine once and distinguishes online and offline', () => {
   const html = renderToStaticMarkup(<ExecutorRows agent="agent" now={now} permissions={[
-    dev, { ...dev, operation: 'task' }, { ...dev, executor_id: 'test', executor_name: 'Testing', online: false }, expired,
+    dev, dev, { ...dev, executor_id: 'test', executor_name: 'Testing', online: false }, expired,
   ]} />)
   expect(html.match(/>Dev machine</g)).toHaveLength(1)
-  expect(html).toContain('shell, task')
+  expect(html).toContain('shell')
   expect(html).toContain('>Online<')
   expect(html).toContain('>Testing<')
   expect(html).toContain('>Offline<')

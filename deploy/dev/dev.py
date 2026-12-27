@@ -158,7 +158,7 @@ class Stack:
         for name in ("center.json", "center.pem", "center-key.pem", "web-ca.pem", "enroll-ca.pem"):
             shutil.copyfile(self.config / name, self.center_files / name)
         write_json(self.center_files / "secrets.json", {"CENTER_OIDC_SECRET": credentials["CENTER_OIDC_SECRET"]})
-        for name in ("web-ca.pem", "redemption-ca.pem", "enroll-ca.pem", "binding-public.pem", "tasks.json"):
+        for name in ("web-ca.pem", "redemption-ca.pem", "enroll-ca.pem", "binding-public.pem"):
             shutil.copyfile(self.config / name, self.edge_files / name)
 
     def initialize_config(self):
@@ -274,10 +274,6 @@ class Stack:
                 {"Role": role, "TokenEnv": f"KEY_SERVICE_{role.upper()}", **({"Node": node} if node else {})}
                 for role, node in (("worker", WORKER), ("authority", ""), ("viewer", ""))
             ],
-        })
-        write_json(cfg / "tasks.json", {
-            "tasks": {"hello": {"argv": ["/bin/echo", "ZeroLoop development environment"],
-                                "dir": "/runtime/tasks", "timeout_seconds": 10}},
         })
         return credentials
 
@@ -454,10 +450,10 @@ class Stack:
             call(workspace_api, {"id": AGENT, "name": "development-agent"})
         if new_agent or call("/v1/admin/policy")["revision"] == 0:
             fixture_model = read(self.config / "deployment.json")["fixture_model"]
-            for operation in (("task", "shell") if fixture_model else ("task",)):
+            if fixture_model:
                 grant = {"action": "create", "grant": {
                     "request": {"User": owner, "WorkspaceID": WORKSPACE, "AgentID": AGENT,
-                                "ExecutorID": EXECUTOR, "Operation": operation},
+                                "ExecutorID": EXECUTOR, "Operation": "shell"},
                     "user_allows": True, "agent_allows": True, "executor_allows": True,
                 }}
                 for attempt in range(12):

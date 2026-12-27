@@ -96,7 +96,7 @@ async def main(role):
                      "-renew-url", "https://center:28445", "-renew-ca", STACK / "redemption-ca.pem",
                      "-node-ca", STACK / "enroll-ca.pem",
                      "-binding-root", STACK / "binding-public.pem", "-hpke-key", executor / "current.key",
-                     "-config", STACK / "tasks.json", "-shell-dir", "/runtime/tasks", "-outbox", "/runtime/outbox"],
+                     "-shell-dir", "/runtime/tasks", "-outbox", "/runtime/outbox"],
                      requires=(executor / "certificate.pem", STACK / "trust.json"))]
     else:
         private_dirs("store", "keys", "workers", "enrollment-gateway", "enrollment", "enrollment-store")

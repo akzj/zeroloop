@@ -1,5 +1,5 @@
 // zeroloop-executor connects to Center over the restricted Executor WSS protocol
-// and runs Bash and registered tasks locally after Worker signature checks.
+// and runs Bash locally after Worker signature checks.
 package main
 
 import (
@@ -30,7 +30,6 @@ import (
 	"github.com/akzj/zeroloop/internal/centertask"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/executor/centerexecutor"
-	"github.com/akzj/zeroloop/internal/executor/remoteexec"
 	"github.com/akzj/zeroloop/internal/noderenewal"
 	"github.com/akzj/zeroloop/internal/retry"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
@@ -63,7 +62,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	flags := flag.NewFlagSet("zeroloop-executor", flag.ContinueOnError)
 	flags.SetOutput(log)
 	flags.Usage = func() {
-		fmt.Fprintln(log, "usage: zeroloop-executor -url URL -cert FILE -key FILE -ca FILE -worker-trust FILE -binding-root FILE -hpke-key FILE -outbox DIR -config FILE [-renew-url URL -renew-ca FILE -node-ca FILE] [-shell-dir DIR] [-replay-file FILE] [-seal-dir DIR]")
+		fmt.Fprintln(log, "usage: zeroloop-executor -url URL -cert FILE -key FILE -ca FILE -worker-trust FILE -binding-root FILE -hpke-key FILE -outbox DIR [-renew-url URL -renew-ca FILE -node-ca FILE] [-shell-dir DIR] [-replay-file FILE] [-seal-dir DIR]")
 	}
 	base := flags.String("url", "", "Center Executor HTTPS origin")
 	certFile := flags.String("cert", "", "Executor client certificate PEM")
@@ -72,7 +71,6 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	var renewal noderenewal.Options
 	renewal.Flags(flags)
 	workerTrust := flags.String("worker-trust", "", "JSON configuration of trusted Worker signing public keys")
-	config := flags.String("config", "", "operator-managed task registry")
 	replayFile := flags.String("replay-file", "", "optional durable replay guard path (default: in-memory)")
 	sealDir := flags.String("seal-dir", "", "optional local mirror directory for sealed stdout")
 	bindingRoot := flags.String("binding-root", "", "trusted HPKE binding signer public key PEM")
@@ -85,7 +83,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		}
 		return 2
 	}
-	if *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || *workerTrust == "" || *config == "" || *bindingRoot == "" || *hpkeKey == "" || *outbox == "" || flags.NArg() != 0 {
+	if *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || *workerTrust == "" || *bindingRoot == "" || *hpkeKey == "" || *outbox == "" || flags.NArg() != 0 {
 		flags.Usage()
 		return 2
 	}
@@ -96,7 +94,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	opts := connectOpts{
 		renewal: renewal,
 		base:    *base, certFile: *certFile, keyFile: *keyFile, caFile: *caFile,
-		workerTrustPath: *workerTrust, configPath: *config, replayFile: *replayFile,
+		workerTrustPath: *workerTrust, replayFile: *replayFile,
 		sealDir:     *sealDir,
 		shellDir:    *shellDir,
 		bindingRoot: *bindingRoot, hpkeKey: *hpkeKey, outbox: *outbox,
@@ -109,20 +107,16 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 }
 
 type connectOpts struct {
-	renewal                                                                  noderenewal.Options
-	bindingRoot, hpkeKey, outbox                                             string
-	base, certFile, keyFile, caFile, workerTrustPath, configPath, replayFile string
-	sealDir                                                                  string
-	shellDir                                                                 string
+	renewal                                                      noderenewal.Options
+	bindingRoot, hpkeKey, outbox                                 string
+	base, certFile, keyFile, caFile, workerTrustPath, replayFile string
+	sealDir                                                      string
+	shellDir                                                     string
 }
 
 func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 	base, certFile, keyFile, caFile := opts.base, opts.certFile, opts.keyFile, opts.caFile
-	configPath, replayFile := opts.configPath, opts.replayFile
-	registry, err := remoteexec.Load(configPath)
-	if err != nil {
-		return err
-	}
+	replayFile := opts.replayFile
 	shellDir, err := filepath.Abs(opts.shellDir)
 	if err != nil {
 		return err
@@ -204,7 +198,7 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 			if p.JobID != offer.JobID || p.Permission != offer.ContentRef || p.Purpose != offer.ContentRef {
 				return 0, "", centertask.ErrInvalid
 			}
-			input, err := openSealedTask(offer, p, keys)
+			input, err := openSealedCommand(offer, p, keys)
 			if errors.Is(err, centersecret.ErrDenied) || errors.Is(err, centersecret.ErrInvalid) || errors.Is(err, centertask.ErrInvalid) {
 				fmt.Fprintf(log, "job %q from Worker %q could not open its sealed input: %v\n", p.JobID, p.WorkerID, err)
 				return 125, "", nil
@@ -220,20 +214,13 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 			started := time.Now()
 			slog.Info("job.started", "job_id", offer.JobID, "dispatch_id", offer.DispatchID)
 			result, err := trackJob(ctx, control, func(runCtx context.Context, out *jobOutput) executionResult {
-				if p.Version == centertask.VersionShellV1 {
-					if err := centerprotocol.ValidateShell(input); err != nil {
-						return executionResult{code: 125, output: err.Error()}
-					}
-					return runShell(runCtx, shellDir, input, out)
-				}
-				if p.Version != centertask.VersionTaskV1 {
+				if p.Version != centertask.VersionShellV1 {
 					return executionResult{code: 125, output: "unsupported execution version"}
 				}
-				res := registry.Run(runCtx, input)
-				if res.ExitCode == nil {
-					return executionResult{code: 1, output: res.Stdout + res.Stderr + res.Error}
+				if err := centerprotocol.ValidateShell(input); err != nil {
+					return executionResult{code: 125, output: err.Error()}
 				}
-				return executionResult{code: *res.ExitCode, output: res.Stdout + res.Stderr}
+				return runShell(runCtx, shellDir, input, out)
 			})
 			if err != nil {
 				return 1, "", err
@@ -381,7 +368,7 @@ func uploadSealedLogs(ctx context.Context, client *http.Client, httpsOrigin, job
 	return out.LogsRef, nil
 }
 
-func openSealedTask(offer centerexecutor.Offer, p centertask.Payload, keys map[string]*ecdh.PrivateKey) (string, error) {
+func openSealedCommand(offer centerexecutor.Offer, p centertask.Payload, keys map[string]*ecdh.PrivateKey) (string, error) {
 	env, err := storeprotocol.DecodeSealed(offer.Sealed)
 	if err != nil {
 		return "", err

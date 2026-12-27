@@ -134,7 +134,7 @@ func TestQueryToolUsesScopedReadOnly(t *testing.T) {
 		json.NewEncoder(w).Encode(centerprotocol.JobRead{Job: centerprotocol.Job{Spec: centerprotocol.JobSpec{ID: "job", ExecutorID: "node-a"}, State: centerprotocol.Finished, Result: centerprotocol.Result{LogsRef: "final"}}})
 	}))
 	defer srv.Close()
-	tool := taskTools{jobs: &JobClient{KeyService: finalOutputFixture{data: []byte("test\nFAIL something")}}, control: &toolClient{base: srv.URL, http: srv.Client()}}
+	tool := agentTools{jobs: &JobClient{KeyService: finalOutputFixture{data: []byte("test\nFAIL something")}}, control: &toolClient{base: srv.URL, http: srv.Client()}}
 	d := engine.Delivery{ID: "d", SourceEventID: "source", Message: engine.Message{ToolName: centerprotocol.ToolQueryJobOutput, Payload: []byte(`{"job_id":"job","executor_id":"node-a","mode":"search","pattern":"FAIL","regex":null,"capture":null,"before":null,"after":null,"limit":null,"cursor":null}`)}}
 	got, err := tool.runTool(t.Context(), engine.AgentRef{WorkspaceID: "ws", AgentID: "agent"}, d)
 	if err != nil {

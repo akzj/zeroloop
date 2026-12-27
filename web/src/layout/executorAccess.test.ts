@@ -5,10 +5,10 @@ const dev = { executor_id: 'dev', executor_name: 'Local', policy_revision: 1, op
 const prod = { ...dev, executor_id: 'api-01', environment: 'Production', purpose: 'Orders API', expires_at: '2026-01-01T12:00:00Z' }
 const expiry = Date.parse(prod.expires_at)
 
-it('counts a machine once, and keeps other operations visible after one expires', () => {
+it('does not treat a legacy permission as Shell access', () => {
   const permissions = [prod, { ...prod, operation: 'task', expires_at: undefined }, dev]
   expect(groupExecutors(permissions, expiry)).toHaveLength(2)
-  expect(groupExecutors(permissions, expiry).every(g => g.authorized)).toBe(true)
+  expect(groupExecutors(permissions, expiry).filter(g => g.authorized)).toEqual([{ entries: [dev], authorized: true }])
   expect(active(prod, expiry - 1)).toBe(true)
   expect(active(prod, expiry)).toBe(false)
   expect(active(dev, expiry)).toBe(true)

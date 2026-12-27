@@ -36,7 +36,7 @@ func (j *JSON) agentGrants(user centerpolicy.Subject, workspaceID, agentID strin
 	s, now := j.state, j.now()
 	grants := make(map[executorOperation]executionGrant)
 	for _, d := range s.Policy.Delegations {
-		if d.User == user && d.WorkspaceID == workspaceID {
+		if d.Operation == centerpolicy.OperationShell && d.User == user && d.WorkspaceID == workspaceID {
 			grants[executorOperation{d.ExecutorID, d.Operation}] = executionGrant{
 				Grant:        storeprotocol.Grant{Revision: d.Revision, UserAllows: true, ExecutorAllows: true},
 				configurable: true,
@@ -45,7 +45,7 @@ func (j *JSON) agentGrants(user centerpolicy.Subject, workspaceID, agentID strin
 	}
 	for _, g := range s.Policy.Grants {
 		r := g.Request
-		if r.User == user && r.WorkspaceID == workspaceID && r.AgentID == agentID {
+		if r.Operation == centerpolicy.OperationShell && r.User == user && r.WorkspaceID == workspaceID && r.AgentID == agentID {
 			grants[executorOperation{r.ExecutorID, r.Operation}] = executionGrant{
 				Grant: g, configurable: g.UserAllows && g.AgentAllows && g.ExecutorAllows,
 			}

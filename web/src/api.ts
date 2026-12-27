@@ -153,12 +153,12 @@ export function listAgentExecutorAccess(workspaceId: string, agentId: string, si
 }
 
 export function setAgentExecutorAccess(
-  workspaceId: string, agentId: string, permission: AgentExecutorPermission, enabled: boolean, minutes = 0, revokeAll = false,
+  workspaceId: string, agentId: string, permission: AgentExecutorPermission, enabled: boolean, minutes = 0,
 ): Promise<AgentExecutorPermission> {
   return api(executorAccessPath(workspaceId, agentId), {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ executor_id: permission.executor_id, operation: permission.operation, enabled, duration_minutes: minutes, revoke_all: revokeAll, expected: permission.policy_revision }),
+    body: JSON.stringify({ executor_id: permission.executor_id, operation: 'shell', enabled, duration_minutes: minutes, expected: permission.policy_revision }),
   })
 }
 

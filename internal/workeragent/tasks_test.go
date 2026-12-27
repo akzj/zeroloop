@@ -25,10 +25,6 @@ import (
 	"github.com/akzj/zeroloop/pkg/engine"
 )
 
-func TestSessionRunRegisteredTaskReturnsJobID(t *testing.T) {
-	testSessionJob(t, centerprotocol.ToolRunRegisteredTask, centerpolicy.OperationTask, "uptime", false)
-}
-
 func TestSessionSubmitsLargeShellScript(t *testing.T) {
 	const header, end = "cat > output.txt <<'EOF'\n", "\nEOF"
 	shell := header + strings.Repeat("文", (centerprotocol.MaxShellBytes-len(header)-len(end))/len("文"))
@@ -37,7 +33,7 @@ func TestSessionSubmitsLargeShellScript(t *testing.T) {
 }
 
 func TestExecCommandRejectsInvalidIntent(t *testing.T) {
-	tool := taskTools{jobs: &JobClient{}, control: &toolClient{}}
+	tool := agentTools{jobs: &JobClient{}, control: &toolClient{}}
 	for _, intent := range []string{"", "two\nlines", strings.Repeat("测", centerprotocol.MaxExecIntentChars+1)} {
 		args, err := json.Marshal(map[string]string{"executor_id": "node-a", "shell": "pwd", "intent": intent})
 		if err != nil {
@@ -289,7 +285,7 @@ func TestJobWaitCursorAndUnknown(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(centerprotocol.JobRead{Job: j})
 	}))
 	defer srv.Close()
-	tool := taskTools{jobs: &JobClient{KeyService: jobFixture{}}, control: &toolClient{http: srv.Client(), base: srv.URL}}
+	tool := agentTools{jobs: &JobClient{KeyService: jobFixture{}}, control: &toolClient{http: srv.Client(), base: srv.URL}}
 	_, err := tool.readJob(t.Context(), "source", toolRequest{JobID: "job"}, 0, 128, execCommandWait, true)
 	if err != nil || calls.Load() != 2 {
 		t.Fatalf("calls=%d err=%v", calls.Load(), err)
@@ -337,9 +333,9 @@ func TestSubmissionReconciliation(t *testing.T) {
 				json.NewEncoder(w).Encode(centerprotocol.JobRead{Job: centerprotocol.Job{Spec: centerprotocol.JobSpec{ID: id, ExecutorID: q.ExecutorID}}})
 			}))
 			defer srv.Close()
-			tool := taskTools{jobs: &JobClient{HTTP: srv.Client(), BaseURL: srv.URL, WorkerID: "worker-a", SignKey: key, KeyService: jobFixture{key: make([]byte, 32)}}, control: &toolClient{http: srv.Client(), base: srv.URL}}
+			tool := agentTools{jobs: &JobClient{HTTP: srv.Client(), BaseURL: srv.URL, WorkerID: "worker-a", SignKey: key, KeyService: jobFixture{key: make([]byte, 32)}}, control: &toolClient{http: srv.Client(), base: srv.URL}}
 			submit := func() (map[string]string, error) {
-				return tool.submitJob(t.Context(), d, q, "uptime", centerpolicy.OperationTask, centertask.VersionTaskV1)
+				return tool.submitJob(t.Context(), d, q, "uptime")
 			}
 			got, err := submit()
 			if tc.want == "" {
@@ -404,7 +400,7 @@ func TestFinishedOutputPages(t *testing.T) {
 		json.NewEncoder(w).Encode(centerprotocol.JobRead{Job: centerprotocol.Job{State: centerprotocol.Finished, Spec: centerprotocol.JobSpec{ID: "job"}, Result: centerprotocol.Result{LogsRef: "final"}}})
 	}))
 	defer srv.Close()
-	tool := taskTools{jobs: &JobClient{KeyService: finalOutputFixture{data: []byte(text)}}, control: &toolClient{http: srv.Client(), base: srv.URL}}
+	tool := agentTools{jobs: &JobClient{KeyService: finalOutputFixture{data: []byte(text)}}, control: &toolClient{http: srv.Client(), base: srv.URL}}
 	var got strings.Builder
 	for offset := 0; ; {
 		result, err := tool.readJob(t.Context(), "source", toolRequest{JobID: "job"}, offset, 2048, 0, offset == 0)

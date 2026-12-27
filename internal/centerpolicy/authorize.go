@@ -9,7 +9,6 @@ import (
 )
 
 const (
-	OperationTask  = "task"
 	OperationShell = "shell"
 )
 

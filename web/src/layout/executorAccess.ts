@@ -8,6 +8,7 @@ export function groupExecutors(permissions: AgentExecutorPermission[], now: numb
   const groups = new Map<string, AgentExecutorPermission[]>()
   const query = search.trim().toLowerCase()
   for (const p of permissions) {
+    if (p.operation !== 'shell') continue
     if (query && ![p.executor_id, p.executor_name, p.environment, p.purpose].join(' ').toLowerCase().includes(query)) continue
     const group = groups.get(p.executor_id) ?? []
     group.push(p)

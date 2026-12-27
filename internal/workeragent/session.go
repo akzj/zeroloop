@@ -42,14 +42,11 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 	}
 	s := &Session{sealedInbox: c.Images != nil, closeModel: closeModel, tempDir: tempDir, st: st, contextWindow: c.ContextWindow, autoCompactLimit: c.AutoCompactLimit}
 	guard := &guardedModel{Model: model, images: c.Images, allowed: make(map[string]bool)}
-	if c.Jobs != nil {
-		guard.allowed[centerprotocol.ToolRunRegisteredTask] = true
-	}
 	for _, tool := range agentToolDefinitions(c) {
 		guard.allowed[tool.name] = true
 	}
 	ready := make(chan struct{})
-	handler := taskTools{replyKeys: c.ReplyKeys, jobs: c.Jobs, listExecutors: c.ListExecutors, post: func(ctx context.Context, ref engine.AgentRef, event engine.Event) (engine.EventSeq, error) {
+	handler := agentTools{replyKeys: c.ReplyKeys, jobs: c.Jobs, listExecutors: c.ListExecutors, post: func(ctx context.Context, ref engine.AgentRef, event engine.Event) (engine.EventSeq, error) {
 		select {
 		case <-ready:
 		case <-ctx.Done():

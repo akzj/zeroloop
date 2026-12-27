@@ -34,7 +34,7 @@ type JobKeyService interface {
 }
 
 // JobClient submits Worker-signed jobs to Center over Worker mTLS.
-// Task names are sealed before submit; content_ref is an opaque sealed-object id.
+// Shell commands are sealed before submit; content_ref is an opaque sealed-object id.
 type JobClient struct {
 	KeyService JobKeyService
 	Keys       *edgeauth.Directory
@@ -45,26 +45,20 @@ type JobClient struct {
 	PendingDir string
 }
 
-func (c *JobClient) SubmitRegistered(ctx context.Context, ref engine.AgentRef, executorID, task, sourceID, jobID string) (string, error) {
-	return c.submit(ctx, ref, executorID, task, centerpolicy.OperationTask, centertask.VersionTaskV1, sourceID, jobID)
-}
-
 var errSubmissionUnknown = errors.New("job submission outcome unknown")
 
-func (c *JobClient) submit(ctx context.Context, ref engine.AgentRef, executorID, input, operation, version, sourceID, jobID string) (string, error) {
+func (c *JobClient) SubmitShell(ctx context.Context, ref engine.AgentRef, executorID, input, sourceID, jobID string) (string, error) {
 	if c == nil || c.HTTP == nil || c.KeyService == nil || c.BaseURL == "" || len(c.SignKey) != ed25519.PrivateKeySize || !centeridentity.ValidNodeID(c.WorkerID) {
 		return "", errors.New("job client unavailable")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	if !idPattern.MatchString(string(ref.WorkspaceID)) || !idPattern.MatchString(string(ref.AgentID)) ||
-		!idPattern.MatchString(jobID) || !idPattern.MatchString(executorID) || (operation == centerpolicy.OperationTask && !idPattern.MatchString(input)) {
-		return "", errors.New("invalid task request")
+		!idPattern.MatchString(jobID) || !idPattern.MatchString(executorID) {
+		return "", errors.New("invalid job request")
 	}
-	if operation == centerpolicy.OperationShell {
-		if err := centerprotocol.ValidateShell(input); err != nil {
-			return "", err
-		}
+	if err := centerprotocol.ValidateShell(input); err != nil {
+		return "", err
 	}
 	job := keyservice.Job{ID: jobID, Workspace: string(ref.WorkspaceID), Agent: string(ref.AgentID), Executor: executorID}
 	pending, err := c.prepareInput(ctx, job, []byte(input))
@@ -73,7 +67,7 @@ func (c *JobClient) submit(ctx context.Context, ref engine.AgentRef, executorID,
 		return "", err
 	}
 	payload := centertask.Payload{
-		WorkerID: c.WorkerID, Purpose: contentRef, Version: version,
+		WorkerID: c.WorkerID, Purpose: contentRef, Version: centertask.VersionShellV1,
 		ContentHash: centertask.HashContent(sealed.SignedBytes()),
 		Permission:  contentRef, TargetID: executorID, JobID: jobID,
 		ExpiresAt: time.Now().Add(2 * time.Minute).UTC().Truncate(time.Second),
@@ -83,13 +77,13 @@ func (c *JobClient) submit(ctx context.Context, ref engine.AgentRef, executorID,
 		return "", err
 	}
 	if contentRef == input {
-		return "", errors.New("content_ref must not equal plaintext task")
+		return "", errors.New("content_ref must not equal plaintext command")
 	}
 	body, err := json.Marshal(map[string]any{
 		"id": jobID, "executor_id": executorID, "content_ref": contentRef,
 		"authorization": centerpolicy.Request{
 			WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID),
-			ExecutorID: executorID, Operation: operation,
+			ExecutorID: executorID, Operation: centerpolicy.OperationShell,
 		},
 		"envelope": centertask.NewEnvelope(payload, sig),
 		"sealed":   sealed,
@@ -134,7 +128,7 @@ func newJobID() (string, error) {
 	return hex.EncodeToString(b[:]), nil
 }
 
-type taskTools struct {
+type agentTools struct {
 	replyKeys     replyKeyIssuer
 	jobs          *JobClient
 	post          func(context.Context, engine.AgentRef, engine.Event) (engine.EventSeq, error)
@@ -142,7 +136,7 @@ type taskTools struct {
 	listExecutors func(context.Context, storeprotocol.ChatOrigin) ([]storeprotocol.AvailableExecutor, error)
 }
 
-func (t taskTools) Handle(ctx context.Context, ref engine.AgentRef, d engine.Delivery) error {
+func (t agentTools) Handle(ctx context.Context, ref engine.AgentRef, d engine.Delivery) error {
 	switch d.Message.Kind {
 	case engine.AssistantMessage:
 		return nil // user-visible messages are explicit send_to effects
@@ -153,7 +147,7 @@ func (t taskTools) Handle(ctx context.Context, ref engine.AgentRef, d engine.Del
 	}
 }
 
-func (t taskTools) result(ctx context.Context, ref engine.AgentRef, d engine.Delivery, value any) error {
+func (t agentTools) result(ctx context.Context, ref engine.AgentRef, d engine.Delivery, value any) error {
 	payload, err := json.Marshal(value)
 	if err != nil {
 		return err

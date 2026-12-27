@@ -55,7 +55,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	var renewalOpts noderenewal.Options
 	renewalOpts.Flags(flags)
 	config := flags.String("config", "", "model configuration (Codex TOML or Worker JSON)")
-	signKeyFile := flags.String("sign-key", "", "optional Ed25519 private key PEM for run_registered_task")
+	signKeyFile := flags.String("sign-key", "", "optional Ed25519 private key PEM for Shell job submission")
 	bindingRoot := flags.String("binding-root", "", "trusted HPKE binding signer public key PEM")
 	keySocket := flags.String("key-service-socket", "", "Key Service Unix socket for Workspace keys and tasks")
 	keyNetwork := flags.String("key-service-network-config", "", "Key Service mTLS client configuration")

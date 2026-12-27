@@ -14,7 +14,7 @@ function policyFormEntry(kind: PolicyEntry['kind'], data: FormData): PolicyEntry
   const user = { Issuer: value('issuer'), ID: value('subject') }
   const workspace = value('workspace')
   const executor = value('executor')
-  const operation = value('operation')
+  const operation = 'shell'
   if (kind === 'delegation') {
     return { kind, value: { user, workspace_id: workspace, executor_id: executor, operation } }
   }
@@ -126,11 +126,7 @@ export function Admin() {
           <label className={form.label}>Executor ID
             <input className={form.input} name="executor" required maxLength={128} readOnly={!!editing} defaultValue={scope?.executor_id} />
           </label>
-          <label className={form.label}>Operation
-            {kind === 'grant'
-              ? <input className={form.input} name="operation" required maxLength={128} readOnly={!!editing} defaultValue={scope?.operation ?? 'shell'} />
-              : <select className={form.input} name="operation" defaultValue="shell"><option value="shell">Shell</option><option value="task">Task</option></select>}
-          </label>
+          <p>Allows Shell commands on this Executor.</p>
           {kind === 'grant' && <>
             <label><input type="checkbox" name="user_allows" defaultChecked={grant?.user_allows ?? true} /> User allows</label>
             <label><input type="checkbox" name="agent_allows" defaultChecked={grant?.agent_allows ?? true} /> Agent allows</label>
@@ -194,7 +190,7 @@ export function Admin() {
               <p><strong>{s.workspace_id}{s.agent_id && ` / ${s.agent_id}`}</strong>{' · '}{s.executor_id}{' · '}{s.operation}{' · '}{access}
                 <br /><small>{s.user.ID} ({s.user.Issuer})</small>
               </p>
-              {entry.kind === 'grant' && <button className={form.button} type="button" disabled={busy} onClick={() => {
+              {entry.kind === 'grant' && s.operation === 'shell' && <button className={form.button} type="button" disabled={busy} onClick={() => {
                 setKind('grant')
                 setEditing(entry)
               }}>Edit</button>}

@@ -6,7 +6,6 @@ import (
 )
 
 const (
-	VersionTaskV1  = "v1"
 	VersionShellV1 = "shell-v1"
 )
 

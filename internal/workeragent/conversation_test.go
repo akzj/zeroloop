@@ -124,7 +124,7 @@ func TestConversationDeliverySequence(t *testing.T) {
 		}, []string{"send:我会检查在线 Executor，并汇报名称。", "lookup", "send:查询被拒绝，在线节点无法确认。"}},
 		{"async completion", []turn{
 			{"send_to", `{"id":"user","message":"我会提交 hello 并汇报退出码。"}`, ""},
-			{"run_registered_task", `{"executor_id":"fixture","task":"hello"}`, "delivered"},
+			{"exec_command", `{"executor_id":"fixture","intent":"Print hello.","shell":"echo hello"}`, "delivered"},
 			{"send_to", `{"id":"user","message":"任务已排队，正在等完成事件。"}`, "accepted"}, wait,
 			{"send_to", `{"id":"user","message":"hello 已结束，退出码 0。"}`, "job_finished"}, wait,
 		}, []string{"send:我会提交 hello 并汇报退出码。", "submit", "send:任务已排队，正在等完成事件。", "send:hello 已结束，退出码 0。"}},
@@ -296,7 +296,7 @@ func TestEncryptedReplyLostReceipt(t *testing.T) {
 		w.WriteHeader(200)
 	}))
 	defer srv.Close()
-	tool := taskTools{replyKeys: &retryReplyKeys{}, control: &toolClient{base: srv.URL, http: srv.Client()}}
+	tool := agentTools{replyKeys: &retryReplyKeys{}, control: &toolClient{base: srv.URL, http: srv.Client()}}
 	q := toolRequest{ChatRef: centerprotocol.ChatRef{WorkspaceID: "ws", AgentID: "a"}, Recipient: "user", Message: "private reply", DeliveryID: "1"}
 	if _, err := tool.sendReply(t.Context(), "src", q); err != toolHTTPError(503) {
 		t.Fatal("expected ambiguous result", err)

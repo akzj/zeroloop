@@ -27,6 +27,7 @@ var (
 )
 
 type snapshot struct {
+	UserEmails       map[string]string                        `json:"user_emails,omitempty"`
 	ExecutorProfiles map[string]storeprotocol.ExecutorProfile `json:"executor_profiles,omitempty"`
 	AccessExpiry     map[string]time.Time                     `json:"agent_executor_expiry,omitempty"`
 	AuthorityKeys    map[string][32]byte                      `json:"authority_keys,omitempty"`

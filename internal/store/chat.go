@@ -447,3 +447,61 @@ func (j *JSON) ResolveWorkspaceContext(ctx context.Context, owner centerpolicy.S
 	slices.Sort(route.Agents)
 	return route, nil
 }
+
+// AccessDirectory reads only workspace and Agent metadata. Atomic workspace
+// replacement allows each file to be read without locking out chat writers.
+func (j *JSON) AccessDirectory(ctx context.Context, q storeprotocol.LookupRequest) (storeprotocol.AccessDirectoryPage, error) {
+	page := storeprotocol.AccessDirectoryPage{Items: []storeprotocol.AccessWorkspace{}}
+	if q.Key != "" && !validID.MatchString(q.Key) {
+		return page, storeprotocol.ErrInvalid
+	}
+	if err := j.Ready(ctx); err != nil {
+		return page, err
+	}
+	files, err := os.ReadDir(j.workspaceDir())
+	if err != nil {
+		return page, err
+	}
+	var ids []string
+	for _, f := range files {
+		if !f.IsDir() && filepath.Ext(f.Name()) == ".json" {
+			id := f.Name()[:len(f.Name())-5]
+			if id > q.Key && validID.MatchString(id) {
+				ids = append(ids, id)
+			}
+		}
+	}
+	slices.Sort(ids)
+	if len(ids) > policyPageSize {
+		ids = ids[:policyPageSize]
+		page.Next = ids[len(ids)-1]
+	}
+	for _, id := range ids {
+		if err := ctx.Err(); err != nil {
+			return page, err
+		}
+		var ws struct {
+			storeprotocol.Workspace
+			Format int                                  `json:"format"`
+			Agents map[string]storeprotocol.AccessAgent `json:"agents"`
+		}
+		if err := readChat(j.workspacePath(id), &ws); err != nil {
+			return page, err
+		}
+		if ws.Format != workspaceChatFormat || ws.ID != id || !validSubject(ws.Owner) || ws.Agents == nil {
+			return page, storeprotocol.ErrUnavailable
+		}
+		item := storeprotocol.AccessWorkspace{ID: id, Owner: ws.Owner, Agents: []storeprotocol.AccessAgent{}}
+		for _, agent := range ws.Agents {
+			item.Agents = append(item.Agents, agent)
+		}
+		slices.SortFunc(item.Agents, func(a, b storeprotocol.AccessAgent) int { return cmp.Compare(a.ID, b.ID) })
+		page.Items = append(page.Items, item)
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for i, row := range page.Items {
+		page.Items[i].OwnerEmail = j.state.UserEmails[emailKey(row.Owner)]
+	}
+	return page, nil
+}

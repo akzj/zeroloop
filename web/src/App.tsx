@@ -56,7 +56,7 @@ export default function App() {
         </Route>
         {session.admin && <>
           <Route path="alerts" element={<Alerts />} />
-          <Route path="admin" element={<Admin />} />
+          <Route path="admin" element={<Admin session={session} />} />
           <Route path="status" element={<Status />} />
         </>}
       </Route>

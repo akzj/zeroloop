@@ -76,7 +76,7 @@ func centerOperation(path string) bool {
 	switch strings.TrimPrefix(path, "/v1/") {
 	case "ready", "event-stats", "node-bindings", "events", "list-ready-executors", "handoff-workspace", "node-binding", "lookup", "evaluate-execution", "worker-sign-key",
 		"create-workspace", "list-workspaces", "create-agent", "list-agents", "append-message", "list-messages", "message-page", "read-agent-events",
-		"executor-directory", "execution-policy", "change-executor-profile", "change-policy-grant", "change-policy-delegation", "agent-executor-access", "set-agent-executor-access",
+		"access-directory", "executor-directory", "execution-policy", "change-executor-profile", "change-policy-grant", "change-policy-delegation", "agent-executor-access", "set-agent-executor-access",
 		"record-tool-call", "list-tool-calls", "submit-sealed-job", "put-sealed", "get-sealed",
 		"list-jobs-for-user", "jobs-for-agent", "executors-for-agent", "publish-job-output", "read-agent-job",
 		"cancel-agent-job", "next-inbox", "acknowledge-inbox", "resolve-agent-scope", "resolve-workspace-context", "resolve-agent-owner":

@@ -82,7 +82,7 @@ func TestOIDCOneUseBrowserBindingPKCEAndNonce(t *testing.T) {
 			t.Fatal(err)
 		}
 		q := u.Query()
-		if q.Get("code_challenge_method") != "S256" || q.Get("nonce") == "" || q.Get("state") == "" {
+		if q.Get("scope") != "openid email" || q.Get("code_challenge_method") != "S256" || q.Get("nonce") == "" || q.Get("state") == "" {
 			t.Fatalf("incomplete login URL: %v", q)
 		}
 		f := expected{q.Get("nonce"), q.Get("code_challenge"), client}
@@ -98,7 +98,7 @@ func TestOIDCOneUseBrowserBindingPKCEAndNonce(t *testing.T) {
 	if _, err := l.Finish(ctx, strings.Repeat("x", 32), state, "good"); !errors.Is(err, ErrDenied) {
 		t.Fatalf("browser mismatch = %v", err)
 	}
-	if subject, err := l.Finish(ctx, browser, state, "good"); err != nil || subject.ID != "person-17" || subject.Issuer != provider.URL {
+	if subject, err := l.Finish(ctx, browser, state, "good"); err != nil || subject.ID != "person-17" || subject.Issuer != provider.URL || subject.Email != "untrusted@example.invalid" {
 		t.Fatalf("subject %+v, %v", subject, err)
 	}
 	if _, err := l.Finish(ctx, browser, state, "good"); !errors.Is(err, ErrDenied) {

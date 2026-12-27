@@ -25,12 +25,8 @@ export function Home({ session }: Props) {
       </p>
       <dl className={styles.meta}>
         <div>
-          <dt>Subject</dt>
-          <dd>{session.ID}</dd>
-        </div>
-        <div>
-          <dt>Issuer</dt>
-          <dd>{session.Issuer}</dd>
+          <dt>Email</dt>
+          <dd>{session.Email?.trim() || 'Not provided'}</dd>
         </div>
       </dl>
     </section>

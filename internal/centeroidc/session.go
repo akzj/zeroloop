@@ -21,12 +21,14 @@ const (
 
 type LoginFlow interface {
 	Begin(ctx context.Context, browser string) (string, error)
-	Finish(ctx context.Context, browser, state, code string) (centerpolicy.Subject, error)
+	Finish(ctx context.Context, browser, state, code string) (Identity, error)
 }
 
 type Session struct {
-	Subject   centerpolicy.Subject
-	ExpiresAt time.Time
+	Subject       centerpolicy.Subject
+	Email         string `json:"Email,omitempty"`
+	EmailVerified bool   `json:"EmailVerified,omitempty"`
+	ExpiresAt     time.Time
 }
 
 // Sessions is independent of the IdP's access token. Replace must atomically
@@ -152,7 +154,7 @@ func (w *Web) finish(out http.ResponseWriter, r *http.Request) {
 		http.Error(out, "login unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	if err := w.sessions.Replace(r.Context(), sessionHash(r), sha256.Sum256([]byte(secret)), Session{Subject: user, ExpiresAt: time.Now().Add(sessionLifetime)}); err != nil {
+	if err := w.sessions.Replace(r.Context(), sessionHash(r), sha256.Sum256([]byte(secret)), Session{Subject: user.Subject, Email: user.Email, EmailVerified: user.EmailVerified, ExpiresAt: time.Now().Add(sessionLifetime)}); err != nil {
 		http.Error(out, "login unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -178,17 +180,22 @@ func (w *Web) logout(out http.ResponseWriter, r *http.Request) {
 // User verifies browser session identity only. App mutations still need their
 // own origin check and Workspace authorization, using the returned subject.
 func (w *Web) User(r *http.Request) (centerpolicy.Subject, error) {
+	identity, err := w.Identity(r)
+	return identity.Subject, err
+}
+
+func (w *Web) Identity(r *http.Request) (Identity, error) {
 	if !w.secure(r) {
-		return centerpolicy.Subject{}, ErrDenied
+		return Identity{}, ErrDenied
 	}
 	s, err := w.sessions.Current(r.Context(), sessionHash(r))
 	if err != nil {
-		return centerpolicy.Subject{}, err
+		return Identity{}, err
 	}
 	if s.Subject.Issuer == "" || s.Subject.ID == "" || !time.Now().Before(s.ExpiresAt) {
-		return centerpolicy.Subject{}, ErrDenied
+		return Identity{}, ErrDenied
 	}
-	return s.Subject, nil
+	return Identity{Subject: s.Subject, Email: s.Email, EmailVerified: s.EmailVerified}, nil
 }
 
 func sessionHash(r *http.Request) [32]byte {
@@ -205,8 +212,10 @@ func cookie(w http.ResponseWriter, name, value string, max int, sameSite http.Sa
 
 // MemorySessions is development-only. It never stores the bearer cookie.
 type MemorySessions struct {
-	mu      sync.Mutex
-	records map[[32]byte]Session
+	// RecordEmail stores only verified directory labels. An empty email clears a stale label.
+	RecordEmail func(context.Context, centerpolicy.Subject, string) error
+	mu          sync.Mutex
+	records     map[[32]byte]Session
 }
 
 func (m *MemorySessions) Replace(ctx context.Context, oldHash, newHash [32]byte, s Session) error {
@@ -232,6 +241,15 @@ func (m *MemorySessions) Replace(ctx context.Context, oldHash, newHash [32]byte,
 	}
 	if _, exists := m.records[oldHash]; !exists && len(m.records) >= 4096 {
 		return ErrUnavailable
+	}
+	if m.RecordEmail != nil {
+		email := ""
+		if s.EmailVerified {
+			email = s.Email
+		}
+		if err := m.RecordEmail(ctx, s.Subject, email); err != nil {
+			return ErrUnavailable
+		}
 	}
 	delete(m.records, oldHash)
 	m.records[newHash] = s

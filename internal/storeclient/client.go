@@ -379,3 +379,7 @@ func (c *Client) ImageAccess(ctx context.Context, q centerprotocol.ImageScope) (
 func (c *Client) ExecutorDirectory(ctx context.Context, q storeprotocol.LookupRequest) (storeprotocol.ExecutorDirectoryPage, error) {
 	return call[storeprotocol.ExecutorDirectoryPage](ctx, c, "executor-directory", q)
 }
+
+func (c *Client) AccessDirectory(ctx context.Context, q storeprotocol.LookupRequest) (storeprotocol.AccessDirectoryPage, error) {
+	return call[storeprotocol.AccessDirectoryPage](ctx, c, "access-directory", q)
+}

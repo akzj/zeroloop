@@ -51,7 +51,7 @@ func run(ctx context.Context, dir, remote, enrollmentSocket string) error {
 	}
 	local := http.NewServeMux()
 	rpc.RegisterEvents(local, bus)
-	local.Handle(statewire.Prefix, statewire.Routes(new(centeroidc.MemoryFlows), new(centeroidc.MemorySessions)))
+	local.Handle(statewire.Prefix, statewire.Routes(new(centeroidc.MemoryFlows), &centeroidc.MemorySessions{RecordEmail: store.RecordEmail}))
 	local.Handle("/", rpc.Handler(store))
 	if enrollmentSocket != "" {
 		if !filepath.IsAbs(enrollmentSocket) || filepath.Dir(enrollmentSocket) == filepath.Clean(dir) {

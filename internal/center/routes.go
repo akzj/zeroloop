@@ -56,6 +56,18 @@ func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, even
 	getHTTP(agents, "/:agent/jobs/:id", webJobDetailsHandler(web, store, c.ViewerOrigin))
 
 	admin := api.Group("/admin", requireAdmin(web, c.isAdmin))
+	getHTTP(admin, "/access-directory", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := chatSessionUser(web, w, r); !ok {
+			return
+		}
+		page, err := store.AccessDirectory(r.Context(), storeprotocol.LookupRequest{Key: r.URL.Query().Get("after")})
+		if err != nil {
+			chatWriteStoreErr(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		chatWriteJSON(w, page)
+	}))
 	getHTTP(admin, "/executors", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := chatSessionUser(web, w, r); !ok {
 			return

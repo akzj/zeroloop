@@ -275,12 +275,21 @@ func (j *JSON) ExecutionPolicy(ctx context.Context, q storeprotocol.ExecutionPol
 			page.Grants = append(page.Grants, p.Grants[e.index])
 		}
 	}
+	seen := make(map[centerpolicy.Subject]bool)
+	addEmail := func(user centerpolicy.Subject) {
+		if email := j.state.UserEmails[emailKey(user)]; email != "" && !seen[user] {
+			page.UserEmails = append(page.UserEmails, storeprotocol.UserEmail{User: user, Email: email})
+			seen[user] = true
+		}
+	}
 	page.Profiles = make(map[string]storeprotocol.ExecutorProfile)
 	for _, g := range page.Grants {
+		addEmail(g.Request.User)
 		id := g.Request.ExecutorID
 		page.Profiles[id] = j.state.ExecutorProfiles[id]
 	}
 	for _, d := range page.Delegations {
+		addEmail(d.User)
 		page.Profiles[d.ExecutorID] = j.state.ExecutorProfiles[d.ExecutorID]
 	}
 	return page, nil

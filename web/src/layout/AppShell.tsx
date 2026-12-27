@@ -8,6 +8,7 @@ type Props = {
 }
 
 export function AppShell({ session }: Props) {
+  const email = session.Email?.trim()
   const workbench = useMatch('/app/workspaces/*')
   return (
     <div className={`${styles.shell} ${workbench ? styles.fullHeight : ''}`}>
@@ -27,9 +28,7 @@ export function AppShell({ session }: Props) {
           </>}
         </nav>
         <div className={styles.session}>
-          <span className={styles.subject} title={session.Issuer}>
-            {session.ID}
-          </span>
+          {email && <span className={styles.subject} title={email}>{email}</span>}
           <button type="button" className={styles.logout} onClick={() => void logout()}>
             Log out
           </button>

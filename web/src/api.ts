@@ -57,7 +57,7 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T
 }
 
-export type Login = Session & { admin: boolean }
+export type Login = Session & { admin: boolean; Email?: string; EmailVerified?: boolean }
 
 export async function fetchSession(signal?: AbortSignal): Promise<Login> {
   const res = await request('/v1/session', { signal })
@@ -276,7 +276,7 @@ export function saveExecutorProfile(executorID: string, profile: ExecutorProfile
   })
 }
 
-export type ExecutionPolicy = { profiles?: Record<string, ExecutorProfile>; next?: number; revision: number; grants: ExecutionGrant[]; delegations: ExecutorDelegation[] }
+export type ExecutionPolicy = { user_emails?: { user: Session; email: string }[]; profiles?: Record<string, ExecutorProfile>; next?: number; revision: number; grants: ExecutionGrant[]; delegations: ExecutorDelegation[] }
 export type PolicyEntry = { kind: 'grant'; value: ExecutionGrant } | { kind: 'delegation'; value: ExecutorDelegation }
 
 export function getExecutionPolicy(filters: Record<string, string>, after: number, signal?: AbortSignal): Promise<ExecutionPolicy> {
@@ -325,4 +325,9 @@ export async function readViewerMessage(url: string, signal: AbortSignal): Promi
 export type ExecutorDirectory = { items: { id: string; name: string; online: boolean }[]; next?: string }
 export function listRegisteredExecutors(after: string, signal: AbortSignal): Promise<ExecutorDirectory> {
   return api('/v1/admin/executors?' + new URLSearchParams({ after }), { signal, cache: 'no-store' })
+}
+
+export type AccessWorkspace = { owner_email?: string; id: string; owner: Session; agents: Pick<Agent, 'agent_id' | 'name'>[] }
+export function listAccessWorkspaces(after: string, signal: AbortSignal) {
+  return api<{ items: AccessWorkspace[]; next?: string }>('/v1/admin/access-directory?' + new URLSearchParams({ after }), { signal })
 }

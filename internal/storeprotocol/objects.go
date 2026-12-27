@@ -101,7 +101,13 @@ type ExecutionPolicyRequest struct {
 	User        *centerpolicy.Subject
 }
 
+type UserEmail struct {
+	User  centerpolicy.Subject `json:"user"`
+	Email string               `json:"email"`
+}
+
 type ExecutionPolicy struct {
+	UserEmails  []UserEmail                `json:"user_emails,omitempty"`
 	Profiles    map[string]ExecutorProfile `json:"profiles,omitempty"`
 	Next        uint64                     `json:"next,omitempty"`
 	Revision    uint64                     `json:"revision"`
@@ -147,4 +153,20 @@ type ExecutorDirectoryEntry struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
 	Online bool   `json:"online"`
+}
+
+// AccessDirectoryPage lists workspace owners and Agent labels for admin filters.
+type AccessDirectoryPage struct {
+	Items []AccessWorkspace `json:"items"`
+	Next  string            `json:"next,omitempty"`
+}
+type AccessWorkspace struct {
+	OwnerEmail string               `json:"owner_email,omitempty"`
+	ID         string               `json:"id"`
+	Owner      centerpolicy.Subject `json:"owner"`
+	Agents     []AccessAgent        `json:"agents"`
+}
+type AccessAgent struct {
+	ID   string `json:"agent_id"`
+	Name string `json:"name"`
 }

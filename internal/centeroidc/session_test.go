@@ -16,11 +16,11 @@ func (f *testFlow) Begin(_ context.Context, browser string) (string, error) {
 	f.browser = browser
 	return "https://idp.fixture/authorize?state=fixture-state", nil
 }
-func (f *testFlow) Finish(_ context.Context, browser, state, code string) (centerpolicy.Subject, error) {
+func (f *testFlow) Finish(_ context.Context, browser, state, code string) (Identity, error) {
 	if browser != f.browser || state != "fixture-state" || code != "fixture-code" {
-		return centerpolicy.Subject{}, ErrDenied
+		return Identity{}, ErrDenied
 	}
-	return centerpolicy.Subject{Issuer: "https://idp.fixture", ID: "user-a"}, nil
+	return Identity{Subject: centerpolicy.Subject{Issuer: "https://idp.fixture", ID: "user-a"}, Email: "user@example.org"}, nil
 }
 
 func TestWebSessionRotationAndLogout(t *testing.T) {
@@ -76,7 +76,7 @@ func TestWebSessionRotationAndLogout(t *testing.T) {
 		return find(w, sessionCookie)
 	}
 	old := login(nil)
-	if who, err := web.User(request(http.MethodGet, "/", "", old)); err != nil || who.ID != "user-a" {
+	if who, err := web.Identity(request(http.MethodGet, "/", "", old)); err != nil || who.ID != "user-a" || who.Email != "user@example.org" {
 		t.Fatalf("login %+v %v", who, err)
 	}
 	fresh := login(old)

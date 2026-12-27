@@ -1,0 +1,42 @@
+.admin { font-size: .9rem; }
+.admin h2 { font-size: 1rem; margin: 0; }
+.admin a { color: #b6c9ff; text-decoration: none; font-size: .85rem; }
+.admin a:hover { text-decoration: underline; }
+.panel, .rules { border: 1px solid #39393e; border-radius: 12px; background: #222225; }
+.panel { display: grid; gap: 16px; padding: 20px; min-width: 0; }
+.grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; }
+.bar, .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.bar { justify-content: space-between; }
+.hint, .notice, .status { margin: 0; font-size: .82rem; color: #b3b3bd; overflow-wrap: anywhere; }
+.notice, .status[data-online=true] { color: #8edcb3; }
+.picker { position: relative; min-width: 0; }
+.picker label { display: block; color: #ceced6; font-size: .8rem; margin-bottom: 6px; }
+.field { position: relative; }
+.admin input, .admin select, .admin button {
+  color: inherit; font: inherit; border: 1px solid #45454d; border-radius: 7px; background: #19191c; padding: 9px 11px; max-width: 100%;
+}
+.field input { width: 100%; padding-right: 32px; text-overflow: ellipsis; }
+.field input::placeholder { color: #a2a2ae; }
+.admin button, .admin select { cursor: pointer; }
+.admin button:hover:enabled { border-color: #a9bcfb; }
+.admin button:disabled { opacity: .5; cursor: default; }
+.field button, .field span { position: absolute; right: 0; top: 0; height: 100%; display: grid; place-items: center; width: 32px; color: #bbbcc9; padding: 0; border: 0; background: transparent; }
+.field span { pointer-events: none; }
+.admin .grant { background: #b1c4fa; color: #151a27; font-weight: 600; padding-inline: 20px; }
+.options { background: #2c2c32; position: absolute; z-index: 3; top: calc(100% + 5px); width: 100%; border: 1px solid #494950; border-radius: 8px; padding: 4px; max-height: 260px; overflow: auto; box-shadow: 0 12px 26px #0005; }
+.options > div { overflow-wrap: anywhere; padding: 8px; border-radius: 5px; }
+.options [role=option] { cursor: pointer; }
+.options [data-active=true], .options [role=option]:hover { background: #40465a; }
+.options small { display: block; color: #c1c4d3; }
+.rules { list-style: none; padding: 0; margin: 0; }
+.rules:empty { display: none; }
+.rules li { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 16px; }
+.rules li + li { border-top: 1px solid #39393e; }
+.rules p { flex: 1 1 230px; overflow-wrap: anywhere; margin: 0; font-size: .82rem; color: #bbbcc6; }
+.rules strong { color: #ececf1; font-size: .92rem; }
+.admin summary { cursor: pointer; color: #b3b3bd; }
+@media(max-width: 680px) {
+  .grid { grid-template-columns: minmax(0,1fr); }
+  .panel { padding: 14px; }
+  .admin .grant { width: 100%; }
+}

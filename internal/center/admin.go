@@ -18,14 +18,14 @@ import (
 func sessionHandler(web *centeroidc.Web, isAdmin func(centerpolicy.Subject) bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		sub, err := web.User(r)
+		identity, err := web.Identity(r)
 		if err != nil {
 			http.Error(w, "login required", http.StatusUnauthorized)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("X-Zeroloop-Admin", strconv.FormatBool(isAdmin(sub)))
-		_ = json.NewEncoder(w).Encode(sub)
+		w.Header().Set("X-Zeroloop-Admin", strconv.FormatBool(isAdmin(identity.Subject)))
+		_ = json.NewEncoder(w).Encode(identity)
 	}
 }
 

@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -84,4 +85,35 @@ func TestChatOwnershipAndTranscript(t *testing.T) {
 
 func testChatRef(kind centerprotocol.ChatKind) *centerprotocol.ImageRef {
 	return &centerprotocol.ImageRef{Direction: kind, Format: centerprotocol.SealedMessageFormat, Version: "0123456789abcdef0123456789abcdef", Wrapped: "d3JhcHBlZA==", Digest: centerprotocol.ImageDigest(make([]byte, 48))}
+}
+
+func TestAccessDirectory(t *testing.T) {
+	s, err := OpenJSON(filepath.Join(t.TempDir(), "registry.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	for i := 0; i <= policyPageSize; i++ {
+		id := fmt.Sprintf("ws%03d", i)
+		owner := centerpolicy.Subject{Issuer: "https://idp.fixture", ID: id}
+		if _, err := s.CreateWorkspace(ctx, owner, id); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 || i == policyPageSize {
+			if _, err := s.CreateAgent(ctx, owner, id, "agent", "bot"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	p, err := s.AccessDirectory(ctx, storeprotocol.LookupRequest{})
+	if err != nil || len(p.Items) != policyPageSize || p.Next != p.Items[policyPageSize-1].ID || len(p.Items[1].Agents) != 0 {
+		t.Fatalf("page: %+v %v", p, err)
+	}
+	last, err := s.AccessDirectory(ctx, storeprotocol.LookupRequest{Key: p.Next})
+	if err != nil || len(last.Items) != 1 || last.Next != "" || last.Items[0].Owner.ID != last.Items[0].ID || last.Items[0].Agents[0].Name != "bot" || last.Items[0].Agents[0].ID != "agent" {
+		t.Fatalf("last: %+v %v", last, err)
+	}
+	if _, err := s.AccessDirectory(ctx, storeprotocol.LookupRequest{Key: "../"}); !errors.Is(err, storeprotocol.ErrInvalid) {
+		t.Fatal(err)
+	}
 }

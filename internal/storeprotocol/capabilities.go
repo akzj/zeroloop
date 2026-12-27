@@ -17,6 +17,7 @@ type WorkerDirectory interface {
 }
 
 type PolicyManagement interface {
+	AccessDirectory(context.Context, LookupRequest) (AccessDirectoryPage, error)
 	ExecutorDirectory(context.Context, LookupRequest) (ExecutorDirectoryPage, error)
 	ChangeExecutorProfile(context.Context, ExecutorProfileUpdate) (uint64, error)
 	ChangePolicyGrant(context.Context, PolicyGrantChange) (uint64, error)

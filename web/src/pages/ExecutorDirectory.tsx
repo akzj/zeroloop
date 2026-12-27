@@ -1,39 +1,31 @@
 import { useEffect, useState } from 'react'
-import { listRegisteredExecutors, type ExecutorDirectory as Page } from '../api'
-import form from './Chat.module.css'
+import { listRegisteredExecutors, listAccessWorkspaces, type AccessWorkspace, type ExecutorDirectory } from '../api'
+import { allPages } from './accessOptions'
 
-export function ExecutorDirectory() {
-  const [cursors, setCursors] = useState([''])
-  const [page, setPage] = useState<Page>()
-  const [error, setError] = useState(false)
-  const after = cursors.at(-1) ?? ''
+export function useAccessDirectory(refresh: number) {
+  const [nodes, setNodes] = useState<ExecutorDirectory['items']>()
+  const [rows, setRows] = useState<AccessWorkspace[]>()
+  const [nodeError, setNodeError] = useState(false)
+  const [userError, setUserError] = useState(false)
   useEffect(() => {
     const controller = new AbortController()
+    const { signal } = controller
     let timer: number | undefined
-    async function refresh() {
+    async function poll() {
       try {
-        const result = await listRegisteredExecutors(after, controller.signal)
-        if (!controller.signal.aborted) { setPage(result); setError(false) }
+        const result = await allPages(listRegisteredExecutors, signal)
+        if (!signal.aborted) { setNodes(result); setNodeError(false) }
       } catch {
-        if (!controller.signal.aborted) setError(true)
+        if (!signal.aborted) setNodeError(true)
       } finally {
-        if (!controller.signal.aborted) timer = window.setTimeout(refresh, 5000)
+        if (!signal.aborted) timer = window.setTimeout(poll, 5000)
       }
     }
-    void refresh()
+    void poll()
+    void allPages(listAccessWorkspaces, signal).then(result => {
+      if (!signal.aborted) { setRows(result); setUserError(false) }
+    }).catch(() => { if (!signal.aborted) setUserError(true) })
     return () => { controller.abort(); window.clearTimeout(timer) }
-  }, [after])
-  return <section>
-    <h2 className={form.cardTitle}>Registered Executors</h2>
-    <p><a href="/v1/admin/enrollment" target="_blank" rel="noopener noreferrer">Add or verify Executor · Manage node enrollment and keys</a></p>
-    <p>Connection status is independent of user and Agent access.</p>
-    {error ? <p role="alert">Connection status unavailable.</p> : !page ? <p>Loading…</p> : <>
-      {!page.items.length && <p>No registered Executors on this page.</p>}
-      <ul>{page.items.map(node => <li key={node.id}>
-        <strong>{node.name}</strong> · <code>{node.id}</code> · {node.online ? '🟢 Online' : '○ Offline'}
-      </li>)}</ul>
-      {cursors.length > 1 && <button className={form.button} onClick={() => { setPage(undefined); setCursors(cursors.slice(0, -1)) }}>Previous</button>}
-      {page.next && <button className={form.button} onClick={() => { setPage(undefined); setCursors([...cursors, page.next!]) }}>Next</button>}
-    </>}
-  </section>
+  }, [refresh])
+  return { nodes, rows, unavailable: nodeError || userError }
 }

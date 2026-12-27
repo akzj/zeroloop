@@ -12,6 +12,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
@@ -76,7 +77,7 @@ func New(ctx context.Context, c Config, flow FlowStore, h *http.Client) (*Login,
 	if err := provider.Claims(&metadata); err != nil || !httpsURL(metadata.JWKS) {
 		return nil, ErrDenied
 	}
-	return &Login{issuer: c.Issuer, cfg: oauth2.Config{ClientID: c.ClientID, ClientSecret: c.ClientSecret, RedirectURL: c.RedirectURL, Endpoint: e, Scopes: []string{oidc.ScopeOpenID}}, verifier: provider.Verifier(&oidc.Config{ClientID: c.ClientID}), flows: flow, http: &client}, nil
+	return &Login{issuer: c.Issuer, cfg: oauth2.Config{ClientID: c.ClientID, ClientSecret: c.ClientSecret, RedirectURL: c.RedirectURL, Endpoint: e, Scopes: []string{oidc.ScopeOpenID, "email"}}, verifier: provider.Verifier(&oidc.Config{ClientID: c.ClientID}), flows: flow, http: &client}, nil
 }
 
 func (l *Login) Begin(ctx context.Context, browser string) (string, error) {
@@ -98,36 +99,52 @@ func (l *Login) Begin(ctx context.Context, browser string) (string, error) {
 	return l.cfg.AuthCodeURL(state, oidc.Nonce(nonce), oauth2.S256ChallengeOption(f.Verifier)), nil
 }
 
-func (l *Login) Finish(ctx context.Context, browser, state, code string) (centerpolicy.Subject, error) {
+// Identity includes display metadata. Only Subject identifies an account for authorization.
+type Identity struct {
+	centerpolicy.Subject
+	Email         string `json:"Email,omitempty"`
+	EmailVerified bool   `json:"EmailVerified,omitempty"`
+}
+
+func (l *Login) Finish(ctx context.Context, browser, state, code string) (Identity, error) {
 	if len(browser) < 32 || len(browser) > 256 || len(state) != 43 || code == "" || len(code) > 4096 {
-		return centerpolicy.Subject{}, ErrDenied
+		return Identity{}, ErrDenied
 	}
 	f, err := l.flows.Consume(ctx, state, sha256.Sum256([]byte(browser)), time.Now())
 	if err != nil {
-		return centerpolicy.Subject{}, err
+		return Identity{}, err
 	}
 	ctx = oidc.ClientContext(ctx, l.http)
 	tok, err := l.cfg.Exchange(ctx, code, oauth2.VerifierOption(f.Verifier))
 	if err != nil {
-		return centerpolicy.Subject{}, ErrDenied
+		return Identity{}, ErrDenied
 	}
 	raw, ok := tok.Extra("id_token").(string)
 	if !ok || len(raw) > 64<<10 {
-		return centerpolicy.Subject{}, ErrDenied
+		return Identity{}, ErrDenied
 	}
 	claims, err := l.verifier.Verify(ctx, raw)
 	if err != nil || claims.Issuer != l.issuer || claims.Subject == "" || len(claims.Subject) > 255 || subtle.ConstantTimeCompare([]byte(claims.Nonce), []byte(f.Nonce)) != 1 {
-		return centerpolicy.Subject{}, ErrDenied
+		return Identity{}, ErrDenied
 	}
 	if len(claims.Audience) > 1 {
 		var parties struct {
 			AuthorizedParty string `json:"azp"`
 		}
 		if claims.Claims(&parties) != nil || parties.AuthorizedParty != l.cfg.ClientID {
-			return centerpolicy.Subject{}, ErrDenied
+			return Identity{}, ErrDenied
 		}
 	}
-	return centerpolicy.Subject{Issuer: claims.Issuer, ID: claims.Subject}, nil
+	identity := Identity{Subject: centerpolicy.Subject{Issuer: claims.Issuer, ID: claims.Subject}}
+	var profile struct {
+		Email    string `json:"email"`
+		Verified bool   `json:"email_verified"`
+	}
+	if claims.Claims(&profile) == nil && len(profile.Email) <= 320 {
+		identity.Email = strings.TrimSpace(profile.Email)
+		identity.EmailVerified = profile.Verified && identity.Email != ""
+	}
+	return identity, nil
 }
 
 func httpsURL(raw string) bool {

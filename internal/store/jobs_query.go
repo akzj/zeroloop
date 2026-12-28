@@ -82,7 +82,7 @@ func (j *JSON) JobsForAgent(ctx context.Context, q storeprotocol.AgentJobsReques
 	if !validJobScope(q.Scope) || q.Scope.ExecutorID == "" {
 		return storeprotocol.JobPage{}, storeprotocol.ErrInvalid
 	}
-	return j.listJobs(ctx, q.After, q.Scope.Owns)
+	return j.listJobs(ctx, q.After, nil, q.Scope.Owns)
 }
 
 func (j *JSON) ExecutorsForAgent(ctx context.Context, scope storeprotocol.JobScope) ([]storeprotocol.AvailableExecutor, error) {
@@ -158,7 +158,7 @@ func (j *JSON) CancelAgentJob(ctx context.Context, scope storeprotocol.JobScope,
 	if !ok || !scope.Owns(job) {
 		return storeprotocol.Job{}, storeprotocol.ErrNotFound
 	}
-	if job.CancelRequested || job.State == storeprotocol.Finished || job.State == storeprotocol.Cancelled {
+	if job.CancelRequested || !activeJob(job) {
 		return job, nil
 	}
 	job.CancelRequested = true
@@ -177,14 +177,21 @@ func (j *JSON) ListJobsForUser(ctx context.Context, q storeprotocol.JobsForUserR
 			return storeprotocol.JobPage{}, storeprotocol.ErrInvalid
 		}
 	}
-	return j.listJobs(ctx, q.After, func(job storeprotocol.Job) bool {
+	var scope *storeprotocol.JobScope
+	if q.Unresolved {
+		scope = &storeprotocol.JobScope{User: q.User, WorkspaceID: q.WorkspaceID, AgentID: q.AgentID}
+		if !validJobScope(*scope) {
+			return storeprotocol.JobPage{}, storeprotocol.ErrInvalid
+		}
+	}
+	return j.listJobs(ctx, q.After, scope, func(job storeprotocol.Job) bool {
 		r := job.Spec.Authorization
-		return r.User == q.User && (q.WorkspaceID == "" || r.WorkspaceID == q.WorkspaceID) &&
+		return (!q.Unresolved || activeJob(job) || job.State == storeprotocol.ResultUnknown) && r.User == q.User && (q.WorkspaceID == "" || r.WorkspaceID == q.WorkspaceID) &&
 			(q.AgentID == "" || r.AgentID == q.AgentID) && (q.ExecutorID == "" || r.ExecutorID == q.ExecutorID)
 	})
 }
 
-func (j *JSON) listJobs(ctx context.Context, after string, matches func(storeprotocol.Job) bool) (storeprotocol.JobPage, error) {
+func (j *JSON) listJobs(ctx context.Context, after string, unresolved *storeprotocol.JobScope, matches func(storeprotocol.Job) bool) (storeprotocol.JobPage, error) {
 	if after != "" && !validID.MatchString(after) {
 		return storeprotocol.JobPage{}, storeprotocol.ErrInvalid
 	}
@@ -195,9 +202,17 @@ func (j *JSON) listJobs(ctx context.Context, after string, matches func(storepro
 	}
 	const limit = 50
 	ids := make([]string, 0)
-	for id, job := range j.state.Jobs {
-		if id > after && matches(job) {
-			ids = append(ids, id)
+	if unresolved != nil {
+		for id := range j.unresolved[*unresolved] {
+			if id > after && matches(j.state.Jobs[id]) {
+				ids = append(ids, id)
+			}
+		}
+	} else {
+		for id, job := range j.state.Jobs {
+			if id > after && matches(job) {
+				ids = append(ids, id)
+			}
 		}
 	}
 	slices.Sort(ids)
@@ -244,4 +259,60 @@ func (j *JSON) ListReadyExecutors(ctx context.Context, q storeprotocol.ReadyExec
 		page.Next = page.IDs[511]
 	}
 	return page, nil
+}
+
+func activeJob(job storeprotocol.Job) bool {
+	return job.State == storeprotocol.Pending || job.State == storeprotocol.Claimed || job.State == storeprotocol.Accepted
+}
+
+// CancelActiveJobs selects the whole Agent under the dispatch lock, independently
+// of browser pagination and the current grants for submitting new work.
+func (j *JSON) CancelActiveJobs(ctx context.Context, scope storeprotocol.JobScope) (storeprotocol.CancelSummary, error) {
+	var summary storeprotocol.CancelSummary
+	if !validJobScope(scope) || scope.ExecutorID != "" {
+		return summary, storeprotocol.ErrInvalid
+	}
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if err := j.check(ctx); err != nil {
+		return summary, err
+	}
+	next := j.state
+	var changes []event.Event
+	scope.PeerDepth = 0
+	for id := range j.unresolved[scope] {
+		job := j.state.Jobs[id]
+		if !scope.Owns(job) {
+			continue
+		}
+		if job.State == storeprotocol.ResultUnknown {
+			summary.Unknown++
+			continue
+		}
+		if !activeJob(job) {
+			continue
+		}
+		if job.State == storeprotocol.Pending {
+			job.State = storeprotocol.Cancelled
+			summary.Cancelled++
+		} else {
+			summary.Cancelling++
+			if job.CancelRequested {
+				continue
+			}
+		}
+		job.CancelRequested = true
+		if len(changes) == 0 {
+			next.Jobs = cloneMap(next.Jobs)
+		}
+		next.Jobs[id] = job
+		changes = append(changes, jobChange(job, event.JobStateChanged), jobChange(job, event.JobCancelRequested))
+	}
+	if len(changes) == 0 {
+		return summary, nil
+	}
+	if err := j.publish(next, changes...); err != nil {
+		return storeprotocol.CancelSummary{}, err
+	}
+	return summary, nil
 }

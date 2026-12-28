@@ -135,6 +135,10 @@ func (c *Client) ExecutorsForAgent(ctx context.Context, scope storeprotocol.JobS
 	return call[[]storeprotocol.AvailableExecutor](ctx, c, "executors-for-agent", scope)
 }
 
+func (c *Client) CancelActiveJobs(ctx context.Context, scope storeprotocol.JobScope) (storeprotocol.CancelSummary, error) {
+	return call[storeprotocol.CancelSummary](ctx, c, "cancel-active-jobs", scope)
+}
+
 func (c *Client) CancelAgentJob(ctx context.Context, scope storeprotocol.JobScope, id string) (storeprotocol.Job, error) {
 	return call[storeprotocol.Job](ctx, c, "cancel-agent-job", storeprotocol.CancelAgentJobRequest{Scope: scope, ID: id})
 }

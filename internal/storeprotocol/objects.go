@@ -15,7 +15,14 @@ type JobReadRequest struct {
 	ID    string
 }
 
+type CancelSummary struct {
+	Cancelled  int `json:"cancelled"`
+	Cancelling int `json:"cancelling"`
+	Unknown    int `json:"unknown"`
+}
+
 type JobTools interface {
+	CancelActiveJobs(context.Context, JobScope) (CancelSummary, error)
 	JobsForAgent(context.Context, AgentJobsRequest) (JobPage, error)
 	ExecutorsForAgent(context.Context, JobScope) ([]AvailableExecutor, error)
 	CancelAgentJob(context.Context, JobScope, string) (Job, error)

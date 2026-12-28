@@ -1,16 +1,24 @@
 import type { ToolCall } from '../api'
 
-export function toolCallProgress(call: ToolCall) {
-  switch (call.job_state) {
+export function jobProgress(state?: string, requested?: boolean, cancelled?: boolean, exitCode?: number) {
+  if (state === 'finished' && cancelled) return { state: 'Cancelled', active: false, failed: false }
+  if (requested && ['pending', 'claimed', 'accepted'].includes(state ?? '')) {
+    return { state: 'Cancelling', active: true, failed: false }
+  }
+  switch (state) {
     case 'pending': return { state: 'Queued', active: true, failed: false }
     case 'claimed': return { state: 'Dispatching', active: true, failed: false }
     case 'accepted': return { state: 'Running', active: true, failed: false }
-    case 'finished': return { state: 'Completed', active: false, failed: (call.job_exit_code ?? 0) !== 0 }
+    case 'finished': return { state: exitCode ? 'Failed' : 'Completed', active: false, failed: !!exitCode }
     case 'cancelled': return { state: 'Cancelled', active: false, failed: false }
     case 'result_unknown': return { state: 'Result unknown', active: false, failed: true }
-    default:
-      if (call.state === 'running') return { state: 'Calling tool', active: true, failed: false }
-      if (call.state === 'failed') return { state: 'Failed', active: false, failed: true }
-      return { state: 'Completed', active: false, failed: false }
   }
+}
+
+export function toolCallProgress(call: ToolCall) {
+  const job = jobProgress(call.job_state, call.job_cancel_requested, call.job_cancelled, call.job_exit_code)
+  if (job) return job
+  if (call.state === 'running') return { state: 'Calling tool', active: true, failed: false }
+  if (call.state === 'failed') return { state: 'Failed', active: false, failed: true }
+  return { state: 'Completed', active: false, failed: false }
 }

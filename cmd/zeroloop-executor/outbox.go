@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/akzj/zeroloop/internal/centerprotocol"
+
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/executor/centerexecutor"
 	"github.com/akzj/zeroloop/internal/jsonfile"
@@ -27,19 +29,20 @@ type resultOutbox struct {
 }
 
 type pendingResult struct {
-	Offer    centerexecutor.Offer
-	Code     int
-	Envelope centersecret.Envelope
+	Offer     centerexecutor.Offer
+	Code      int
+	Cancelled bool
+	Envelope  centersecret.Envelope
 }
 
-func (o resultOutbox) save(offer centerexecutor.Offer, code int, env centersecret.Envelope) error {
+func (o resultOutbox) save(offer centerexecutor.Offer, code int, cancelled bool, env centersecret.Envelope) error {
 	if !validJobID.MatchString(offer.JobID) {
 		return errors.New("invalid Job identifier")
 	}
-	return jsonfile.Write(filepath.Join(o.dir, offer.JobID+".json"), pendingResult{offer, code, env})
+	return jsonfile.Write(filepath.Join(o.dir, offer.JobID+".json"), pendingResult{offer, code, cancelled, env})
 }
 
-func (o resultOutbox) recover(ctx context.Context, report func(centerexecutor.Offer, int, string) error) error {
+func (o resultOutbox) recover(ctx context.Context, report func(centerexecutor.Offer, centerprotocol.Result) error) error {
 	entries, err := os.ReadDir(o.dir)
 	if err != nil {
 		return err
@@ -58,7 +61,7 @@ func (o resultOutbox) recover(ctx context.Context, report func(centerexecutor.Of
 		}
 		ref, err := uploadSealedLogs(ctx, o.client, o.origin, result.Offer.JobID, result.Envelope)
 		if err == nil {
-			err = report(result.Offer, result.Code, ref)
+			err = report(result.Offer, centerprotocol.Result{ExitCode: result.Code, LogsRef: ref, Cancelled: result.Cancelled})
 		}
 		var upload uploadError
 		if errors.Is(err, centerexecutor.ErrResultConflict) || errors.As(err, &upload) && upload.status == http.StatusConflict {

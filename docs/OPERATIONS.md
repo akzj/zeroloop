@@ -37,7 +37,7 @@ Center、Store、Worker 和 Executor 使用标准库 slog 向标准错误输出 
 
 1. 从 `chat.accepted` 取得 `message_id`。用工作区和 `inbox.acknowledged` 的批首 ID、水位核对投递。批次可以包含多条消息。
 2. 查看 Worker 的 `tool.executed` 和 Center 的 `job.submitted`，用 `source_event_id` 及 `job_id` 关联。模型调用 `model.response` 记录工作区、Agent、耗时和可用的 token 用量。
-3. 按 `job_id` 找到 `job.dispatched`，用同一个 `dispatch_id` 核对 `job.started`、`job.executed` 和 `job.result_saved`。取消请求确认可查 `job.cancel_confirmed`。最终状态以 Store 为准。
+3. 按 `job_id` 找到 `job.dispatched`，用同一个 `dispatch_id` 核对 `job.started`、`job.executed` 和 `job.result_saved`。Store 持久化取消请求后记录 `job.cancel_requested`，排队任务直接记录 `job.cancelled`。已派发任务查看 Center 的 `job.cancel_sent`，随后检查 `job.result_saved` 或断线补报 `job.result_recovered` 中的 `cancelled`。失联或超期时查看 `job.result_unknown` 的 `deadline_passed` 字段，保留原任务等候核实，禁止自动重跑。组合操作查看 `agent.stop_and_cancel` 的停止和批量取消确认字段。最终状态以 Store 为准。
 
 关联日志仅记录标识和运行信息。不要添加对话正文、命令、执行输出、凭据或密钥。日志访问权限由部署方控制。
 

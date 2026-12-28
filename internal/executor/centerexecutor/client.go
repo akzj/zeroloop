@@ -21,10 +21,10 @@ type Client struct {
 	HTTP    *http.Client
 	BaseURL string // https://loopback-or-private/host:port
 	Verify  func(centertask.Payload, []byte) error
-	Execute func(context.Context, Offer, centertask.Payload) (int, string, error)
+	Execute func(context.Context, Offer, centertask.Payload) (centerprotocol.Result, error)
 	// Replay rejects relaunch of the same job ID. Nil defaults to an in-memory guard.
 	Replay      centertask.ReplayGuard
-	Recover     func(context.Context, func(Offer, int, string) error) error
+	Recover     func(context.Context, func(Offer, centerprotocol.Result) error) error
 	Acknowledge func(Offer) error
 }
 
@@ -67,8 +67,8 @@ func (c *Client) RunWithDrain(ctx context.Context, changed <-chan struct{}) erro
 	}
 	conn.SetReadLimit(centerprotocol.ExecutorFrameLimit)
 	if c.Recover != nil {
-		if err := c.Recover(ctx, func(offer Offer, code int, ref string) error {
-			return c.finish(ctx, conn, conn.Read, offer, code, ref)
+		if err := c.Recover(ctx, func(offer Offer, result centerprotocol.Result) error {
+			return c.finish(ctx, conn, conn.Read, offer, result)
 		}); err != nil {
 			return err
 		}
@@ -126,7 +126,7 @@ func (c *Client) RunWithDrain(ctx context.Context, changed <-chan struct{}) erro
 			Sealed: frame.Sealed, StartBy: *frame.StartBy, Cancelled: received.cancellation(frame.JobID, frame.DispatchID),
 		}
 		if !time.Now().Before(offer.StartBy) {
-			if err := c.finish(ctx, conn, read, offer, 125, ""); err != nil {
+			if err := c.finish(ctx, conn, read, offer, centerprotocol.Result{ExitCode: 125}); err != nil {
 				return err
 			}
 			continue
@@ -143,7 +143,7 @@ func (c *Client) RunWithDrain(ctx context.Context, changed <-chan struct{}) erro
 			if !errors.Is(err, centertask.ErrInvalid) && !errors.Is(err, centertask.ErrExpired) {
 				return err
 			}
-			if err := c.finish(ctx, conn, read, offer, 125, ""); err != nil {
+			if err := c.finish(ctx, conn, read, offer, centerprotocol.Result{ExitCode: 125}); err != nil {
 				return err
 			}
 			continue
@@ -157,11 +157,11 @@ func (c *Client) RunWithDrain(ctx context.Context, changed <-chan struct{}) erro
 		if err := c.write(ctx, conn, map[string]string{"type": "received", "job_id": offer.JobID, "dispatch_id": offer.DispatchID}); err != nil {
 			return err
 		}
-		code, logsRef, err := c.Execute(ctx, offer, payload)
+		result, err := c.Execute(ctx, offer, payload)
 		if err != nil {
 			return err
 		}
-		if err := c.finish(ctx, conn, read, offer, code, logsRef); err != nil {
+		if err := c.finish(ctx, conn, read, offer, result); err != nil {
 			return err
 		}
 		if c.Acknowledge != nil {
@@ -172,10 +172,10 @@ func (c *Client) RunWithDrain(ctx context.Context, changed <-chan struct{}) erro
 	}
 }
 
-func (c *Client) finish(ctx context.Context, conn *websocket.Conn, read readMessage, offer Offer, code int, logsRef string) error {
+func (c *Client) finish(ctx context.Context, conn *websocket.Conn, read readMessage, offer Offer, result centerprotocol.Result) error {
 	body, err := json.Marshal(map[string]any{
 		"type": "result", "job_id": offer.JobID, "dispatch_id": offer.DispatchID,
-		"result": map[string]any{"exit_code": code, "logs_ref": logsRef},
+		"result": result,
 	})
 	if err != nil {
 		return err

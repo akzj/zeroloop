@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -54,13 +55,14 @@ type snapshot struct {
 // file is not. Use a dedicated, private state directory on a local filesystem.
 // It is neither an HA store nor an independently retained audit log.
 type JSON struct {
-	mu       sync.Mutex
-	path     string
-	state    snapshot
-	poisoned bool
-	now      func() time.Time
-	events   event.Publisher
-	active   map[string]map[string]struct{} // executor -> unfinished jobs, under mu
+	mu         sync.Mutex
+	path       string
+	state      snapshot
+	poisoned   bool
+	now        func() time.Time
+	events     event.Publisher
+	unresolved map[storeprotocol.JobScope]map[string]struct{} // owner, Workspace and Agent -> active or uncertain jobs
+	active     map[string]map[string]struct{}                 // executor -> unfinished jobs, under mu
 }
 
 var _ storeprotocol.Registry = (*JSON)(nil)
@@ -75,12 +77,13 @@ func OpenJSONWithEvents(path string, events event.Publisher) (*JSON, error) {
 	if err != nil {
 		return nil, err
 	}
-	j := &JSON{active: make(map[string]map[string]struct{}), events: events, path: abs, now: time.Now, state: snapshot{Version: snapshotVersion, Executors: map[string]storeprotocol.Executor{}}}
+	j := &JSON{events: events, path: abs, now: time.Now, state: snapshot{Version: snapshotVersion, Executors: map[string]storeprotocol.Executor{}}}
 	if err := j.prepareChat(); err != nil {
 		return nil, err
 	}
 	data, err := os.ReadFile(abs)
 	if errors.Is(err, os.ErrNotExist) {
+		j.rebuildActive()
 		return j, nil
 	}
 	if err != nil {
@@ -282,7 +285,16 @@ func (j *JSON) publish(next snapshot, changes ...event.Event) error {
 	j.state = next
 	for _, change := range changes {
 		if change.Type == event.JobStateChanged {
-			j.indexJob(next.Jobs[change.JobID])
+			job := next.Jobs[change.JobID]
+			j.indexJob(job)
+			if job.State == storeprotocol.ResultUnknown {
+				slog.Warn("job.result_unknown", "job_id", change.JobID, "dispatch_id", job.DispatchID, "cancel_requested", job.CancelRequested, "deadline_passed", deadlinePassed(job, j.now()))
+			} else if job.State == storeprotocol.Cancelled {
+				slog.Info("job.cancelled", "job_id", change.JobID)
+			}
+		}
+		if change.Type == event.JobCancelRequested {
+			slog.Info("job.cancel_requested", "job_id", change.JobID)
 		}
 		j.emit(change)
 	}

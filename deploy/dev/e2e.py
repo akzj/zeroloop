@@ -26,6 +26,19 @@ def wait_for(check, description, timeout=35):
     raise RuntimeError(f"timed out waiting for {description}")
 
 
+def send_text(stack, request, base, message_id, text):
+    scope = {"workspace_id": WORKSPACE, "agent_id": AGENT, "id": message_id}
+    key = json.loads(request(stack.viewer, "/v1/image-keys", {"scope": scope, "count": 0, "format": 4}))
+    # Exercise the same encrypted text path as the browser, keeping grants off argv.
+    bundle = subprocess.check_output(["node", "--experimental-strip-types", "--input-type=module", "-e", """
+import { sealImages } from './web/src/imageBundle.ts'
+import { readFileSync } from 'node:fs'
+const args = JSON.parse(readFileSync(0, 'utf8'))
+process.stdout.write(JSON.stringify(await sealImages(...args)))
+"""], cwd=Path(__file__).resolve().parents[2], input=json.dumps([key, WORKSPACE, AGENT, message_id, text, []]), text=True)
+    return request(stack.center, base + "/messages", {"id": message_id, **json.loads(bundle)})
+
+
 def verify(stack):
     browser = stack.browser()
     stack.login(browser, stack.center, True)
@@ -52,16 +65,7 @@ def verify(stack):
                              text=True, stdout=subprocess.PIPE).stdout
 
     def send(message_id, text):
-        scope = {"workspace_id": WORKSPACE, "agent_id": AGENT, "id": message_id}
-        key = json.loads(request(stack.viewer, "/v1/image-keys", {"scope": scope, "count": 0, "format": 4}))
-        # Exercise the same encrypted text path as the browser, keeping grants off argv.
-        bundle = subprocess.check_output(["node", "--input-type=module", "-e", """
-import { sealImages } from './web/src/imageBundle.ts'
-import { readFileSync } from 'node:fs'
-const args = JSON.parse(readFileSync(0, 'utf8'))
-process.stdout.write(JSON.stringify(await sealImages(...args)))
-"""], cwd=Path(__file__).resolve().parents[2], input=json.dumps([key, WORKSPACE, AGENT, message_id, text, []]), text=True)
-        request(stack.center, base + "/messages", {"id": message_id, **json.loads(bundle)})
+        send_text(stack, request, base, message_id, text)
 
     def job_call(marker):
         send(marker, f"ZL_EDGE_RUN_{marker}")
@@ -224,6 +228,54 @@ for path in ('/runtime/keys/service.sock', '/stack/enroll-key.pem', '/stack/secr
                                "outbox", second_id), "replayed persisted result")
     assert exec_edge("cat", f"/runtime/tasks/{outage}.count") == "run\n"
     wait_for(lambda: fixture("binding", "dev-executor") != before_rotation, "new signed input key")
+    # User controls are independent of model tools. Preserve captured output and
+    # distinguish a cancellation request from an acknowledged process exit.
+    for combined in (False, True):
+        previous = {item["spec"]["id"] for item in jobs()}
+        marker = uuid.uuid4().hex[:12]
+        send(marker, f"ZL_EDGE_PROGRESS_{marker}")
+        active = wait_for(lambda: new_job(previous), "active job")
+        ident = active["spec"]["id"]
+        wait_for(lambda: job(ident).get("output_bytes"), "cancellable snapshot")
+        page = json.loads(request(stack.center, base + "/jobs?after="))
+        assert any(j["id"] == ident for j in page["jobs"])
+        assert marker not in json.dumps(page)
+        path = base + "/jobs/" + ident
+        for wrong in (base.replace(WORKSPACE, "other-workspace"), base.replace(AGENT, "other-agent")):
+            try:
+                request(stack.center, wrong + "/jobs/" + ident + "/cancel", {})
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 404, exc
+            else:
+                raise AssertionError("wrong scope could cancel a job")
+        if combined:
+            response = control("stop-and-cancel")
+            assert response["stopped"] and response["confirmed"], response
+        else:
+            for _ in range(2):
+                assert json.loads(request(stack.center, path + "/cancel", {}))["cancel_requested"]
+        final = wait_for(lambda: (j := job(ident))["state"] == "finished" and j, "cancel confirmation")
+        assert final["result"].get("cancelled") and final["result"]["exit_code"] == 130, final
+        assert json.loads(request(stack.center, path))["cancelled"]
+        output = request(stack.viewer, f"/jobs/{WORKSPACE}/{AGENT}/{ident}")
+        assert f"progress-{marker}".encode() in output and f"final-{marker}".encode() not in output
+        assert exec_edge("cat", f"/runtime/tasks/{marker}.count") == "run\n"
+        assert f"progress-{marker}".encode() not in request(stack.center, base + "/messages")
+    assert control("status")["state"] == "stopped"
+    control("resume")
+    previous = {item["spec"]["id"] for item in jobs()}
+    marker = uuid.uuid4().hex[:12]
+    send(marker, f"ZL_EDGE_PROGRESS_{marker}")
+    ident = wait_for(lambda: new_job(previous), "third active job")["spec"]["id"]
+    wait_for(lambda: job(ident).get("output_bytes"), "snapshot before Worker suspension")
+    signal_service("worker", "SIGSTOP")
+    try:
+        response = control("stop-and-cancel")
+        assert not response["stopped"] and response["confirmed"], response
+        wait_for(lambda: job(ident)["result"].get("cancelled"), "cancellation without Worker")
+    finally:
+        signal_service("worker", "SIGCONT")
+    print("Individual, combined and Worker-unavailable owner cancellation passed")
     request(stack.center, "/v1/admin/enrollment/revoke", {"role": "executor", "node": "dev-executor"}, forms=True)
     try:
         cli("collect", ticket)

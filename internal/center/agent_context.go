@@ -3,6 +3,7 @@ package center
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"github.com/akzj/zeroloop/internal/center/centerworker"
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/storeclient"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/protocol"
 )
 
@@ -92,7 +94,11 @@ func agentControl(web *centeroidc.Web, store *storeclient.Client, workers *cente
 		if !ok {
 			return
 		}
-		if action != "status" && (origin == "" || r.Header.Get("Origin") != origin || r.Header.Get("Content-Type") != "application/json") {
+		combined := action == "stop-and-cancel"
+		if combined && !validJobCommand(w, r, origin) {
+			return
+		}
+		if !combined && action != "status" && (origin == "" || r.Header.Get("Origin") != origin || r.Header.Get("Content-Type") != "application/json") {
 			http.Error(w, "invalid command origin", 403)
 			return
 		}
@@ -125,9 +131,13 @@ func agentControl(web *centeroidc.Web, store *storeclient.Client, workers *cente
 			ids = []protocol.AgentID{id}
 		}
 		w.Header().Set("Cache-Control", "no-store")
+		command := action
+		if combined {
+			command = "stop"
+		}
 		items := make([]protocol.AgentSnapshot, 0, len(ids))
 		for part := range slices.Chunk(ids, centerprotocol.MaxContextAgents) {
-			states, err := workers.Control(ctx, route.WorkerID, protocol.WorkspaceID(ws), part, action)
+			states, err := workers.Control(ctx, route.WorkerID, protocol.WorkspaceID(ws), part, command)
 			for i, id := range part {
 				ref := protocol.AgentRef{WorkspaceID: protocol.WorkspaceID(ws), AgentID: id}
 				item := protocol.AgentSnapshot{AgentStateChange: protocol.AgentStateChange{AgentRef: ref, State: protocol.AgentUnknown}}
@@ -136,14 +146,32 @@ func agentControl(web *centeroidc.Web, store *storeclient.Client, workers *cente
 				} else if err == nil && i < len(states) && states[i].AgentRef == ref {
 					item = states[i]
 				}
-				if action != "status" && (item.State == protocol.AgentOffline || item.State == protocol.AgentUnknown) {
+				if !combined && action != "status" && (item.State == protocol.AgentOffline || item.State == protocol.AgentUnknown) {
 					http.Error(w, "Worker unavailable. Check status before retrying.", 503)
 					return
 				}
 				items = append(items, item)
 			}
 		}
-		if batch {
+		if combined {
+			// Worker timeout must not consume the Store cancellation budget.
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer cancel()
+			scope := storeprotocol.JobScope{User: owner, WorkspaceID: ws, AgentID: string(ids[0])}
+			summary, err := store.CancelActiveJobs(ctx, scope)
+			if err == nil {
+				// Recheck submissions that crossed the Worker stop acknowledgement.
+				var latest storeprotocol.CancelSummary
+				latest, err = store.CancelActiveJobs(ctx, scope)
+				if err == nil {
+					latest.Cancelled += summary.Cancelled
+					summary = latest
+				}
+			}
+			stopped := items[0].State == protocol.AgentStopped
+			slog.Info("agent.stop_and_cancel", "stopped", stopped, "confirmed", err == nil, "cancelled", summary.Cancelled, "cancelling", summary.Cancelling, "unknown", summary.Unknown)
+			chatWriteJSON(w, map[string]any{"stopped": stopped, "confirmed": err == nil, "jobs": summary})
+		} else if batch {
 			chatWriteJSON(w, items)
 		} else {
 			chatWriteJSON(w, items[0])

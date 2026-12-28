@@ -344,17 +344,17 @@ func TestCertificateRenewalAndDrainOverMTLS(t *testing.T) {
 	var executions atomic.Int64
 	client := &centerexecutor.Client{HTTP: &http.Client{Transport: transport}, BaseURL: center.URL,
 		Verify: func(centertask.Payload, []byte) error { return nil },
-		Execute: func(ctx context.Context, offer centerexecutor.Offer, _ centertask.Payload) (int, string, error) {
+		Execute: func(ctx context.Context, offer centerexecutor.Offer, _ centertask.Payload) (centerprotocol.Result, error) {
 			executions.Add(1)
 			if offer.JobID == "job-a" {
 				close(started)
 				select {
 				case <-release:
 				case <-ctx.Done():
-					return 1, "", ctx.Err()
+					return centerprotocol.Result{}, ctx.Err()
 				}
 			}
-			return 0, "", nil
+			return centerprotocol.Result{}, nil
 		},
 	}
 	auth := storetest.Grant(t, s, "node-a")

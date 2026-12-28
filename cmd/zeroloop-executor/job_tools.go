@@ -76,8 +76,9 @@ func (o *jobOutput) snapshot() string {
 }
 
 type executionResult struct {
-	code   int
-	output string
+	cancelled bool
+	code      int
+	output    string
 }
 
 // trackJob handles cancellation separately from task execution. The Executor
@@ -85,7 +86,7 @@ type executionResult struct {
 func trackJob(ctx context.Context, control jobControl, run func(context.Context, *jobOutput) executionResult) (executionResult, error) {
 	select {
 	case <-control.offer.Cancelled:
-		return executionResult{code: 130}, nil
+		return executionResult{code: 130, cancelled: true}, nil
 	default:
 	}
 	if !time.Now().Before(control.offer.StartBy) {
@@ -110,11 +111,15 @@ func trackJob(ctx context.Context, control jobControl, run func(context.Context,
 			<-done
 			return executionResult{}, ctx.Err()
 		case result := <-done:
+			// Parent shutdown is not a user cancellation. Do not commit an
+			// unrequested cancellation if shutdown races the child exit.
+			if result.cancelled && ctx.Err() != nil {
+				return executionResult{}, ctx.Err()
+			}
 			return result, nil
 		case <-control.offer.Cancelled:
 			cancel()
 			result := <-done
-			result.code = 130
 			return result, nil
 		case <-ticker.C:
 
@@ -144,10 +149,13 @@ func runShell(ctx context.Context, dir, script string, out *jobOutput) execution
 	code := 0
 	var exit *exec.ExitError
 	switch {
-	case ctx.Err() != nil:
-		code = 124
+	case err == nil:
 	case errors.As(err, &exit) && exit.ExitCode() >= 0:
 		code = exit.ExitCode()
+	case errors.Is(ctx.Err(), context.Canceled):
+		return executionResult{code: 130, cancelled: true, output: out.snapshot()}
+	case ctx.Err() != nil:
+		code = 124
 	case err != nil:
 		code = 125
 		fmt.Fprintln(out, err)

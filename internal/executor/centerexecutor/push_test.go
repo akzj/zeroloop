@@ -35,7 +35,7 @@ func TestPushedJobStartsWithoutAcknowledgmentAndReceivesCancellation(t *testing.
 					return err
 				}
 				var reply centerprotocol.ExecutorReply
-				if json.Unmarshal(raw, &reply) != nil || reply.Type != want || want == "result" && (reply.Result == nil || reply.Result.ExitCode == nil || *reply.Result.ExitCode != 130) {
+				if json.Unmarshal(raw, &reply) != nil || reply.Type != want || want == "result" && (reply.Result == nil || !reply.Result.Cancelled || reply.Result.ExitCode == nil || *reply.Result.ExitCode != 130) {
 					return errors.New("unexpected executor reply: " + string(raw))
 				}
 				return nil
@@ -83,18 +83,18 @@ func TestPushedJobStartsWithoutAcknowledgmentAndReceivesCancellation(t *testing.
 	defer server.Close()
 	client := &Client{
 		HTTP: server.Client(), BaseURL: server.URL,
-		Recover: func(context.Context, func(Offer, int, string) error) error { return nil },
+		Recover: func(context.Context, func(Offer, centerprotocol.Result) error) error { return nil },
 		Verify:  func(centertask.Payload, []byte) error { return nil },
-		Execute: func(ctx context.Context, offer Offer, _ centertask.Payload) (int, string, error) {
+		Execute: func(ctx context.Context, offer Offer, _ centertask.Payload) (centerprotocol.Result, error) {
 			if string(offer.Sealed) != `{"sealed":true}` {
-				return 0, "", errors.New("missing sealed input")
+				return centerprotocol.Result{}, errors.New("missing sealed input")
 			}
 			close(executing)
 			select {
 			case <-offer.Cancelled:
-				return 130, "logs", nil
+				return centerprotocol.Result{ExitCode: 130, LogsRef: "logs", Cancelled: true}, nil
 			case <-ctx.Done():
-				return 0, "", ctx.Err()
+				return centerprotocol.Result{}, ctx.Err()
 			}
 		},
 	}

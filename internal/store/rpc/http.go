@@ -199,6 +199,7 @@ func bindJobs(m *http.ServeMux, s jobStore) {
 	bind(m, "executors-for-agent", s.ExecutorsForAgent)
 	bindLarge(m, "publish-job-output", s.PublishJobOutput)
 	bind(m, "read-agent-job", s.ReadAgentJob)
+	bind(m, "cancel-active-jobs", s.CancelActiveJobs)
 	bind(m, "cancel-agent-job", func(ctx context.Context, q storeprotocol.CancelAgentJobRequest) (storeprotocol.Job, error) {
 		return s.CancelAgentJob(ctx, q.Scope, q.ID)
 	})

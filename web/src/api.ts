@@ -183,6 +183,8 @@ export type ToolCall = {
   job_id?: string
   recipient?: string
   job_state?: string
+  job_cancel_requested?: boolean
+  job_cancelled?: boolean
   job_exit_code?: number
   job_output_bytes?: number
 }
@@ -228,6 +230,8 @@ export function postMessage(workspaceId: string, agentId: string, id: string, im
 }
 
 export type OwnerJobDetails = {
+  cancel_requested?: boolean
+  cancelled?: boolean
   executor_environment?: string
   state: string
   content_ref?: string
@@ -363,4 +367,34 @@ export function agentControl(ws: string, id: string, action: 'status' | 'stop' |
 
 export function agentSnapshots(ws: string, signal: AbortSignal) {
   return api<AgentSnapshot[]>('/v1/workspaces/' + encodeURIComponent(ws) + '/agent-states', { signal, cache: 'no-store' })
+}
+
+export type OwnerJob = {
+  id: string
+  executor_id: string
+  state: string
+  output_bytes: number
+  cancel_requested: boolean
+  cancelled: boolean
+}
+
+function agentPath(workspace: string, agent: string) {
+  return `/v1/workspaces/${encodeURIComponent(workspace)}/agents/${encodeURIComponent(agent)}`
+}
+
+export function listOpenJobs(workspace: string, agent: string, after: string, signal: AbortSignal) {
+  return api<{ jobs: OwnerJob[]; next: string }>(`${agentPath(workspace, agent)}/jobs?after=${encodeURIComponent(after)}`, { signal })
+}
+
+function jobCommand<T>(path: string, signal?: AbortSignal) {
+  return api<T>(path, { method: 'POST', signal, headers: { 'Content-Type': 'application/json' }, body: '{}' })
+}
+
+export function cancelJob(workspace: string, agent: string, id: string) {
+  return jobCommand<OwnerJob>(`${agentPath(workspace, agent)}/jobs/${encodeURIComponent(id)}/cancel`)
+}
+
+export function stopAndCancel(workspace: string, agent: string, signal: AbortSignal) {
+  return jobCommand<{ stopped: boolean; confirmed: boolean; jobs: { cancelled: number; cancelling: number; unknown: number } }>(
+    `${agentPath(workspace, agent)}/stop-and-cancel`, signal)
 }

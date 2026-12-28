@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"time"
@@ -113,6 +114,8 @@ func jobsGetHandler(web *centeroidc.Web, st *storeclient.Client) http.HandlerFun
 // ownerJobDetails is the metadata slice of owner access. Content grants will
 // be issued separately; this response never carries sealed envelopes or keys.
 type ownerJobDetails struct {
+	CancelRequested     bool                   `json:"cancel_requested,omitempty"`
+	Cancelled           bool                   `json:"cancelled,omitempty"`
 	ExecutorEnvironment string                 `json:"executor_environment,omitempty"`
 	PreviewViewerURL    string                 `json:"preview_viewer_url,omitempty"`
 	InputViewerURL      string                 `json:"input_viewer_url,omitempty"`
@@ -154,7 +157,7 @@ func serveOwnerJobDetails(out http.ResponseWriter, r *http.Request, owner center
 		http.Error(out, "store unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	details := ownerJobDetails{ExecutorEnvironment: job.ExecutorEnvironment, State: job.State, ContentRef: job.Spec.ContentRef, SnapshotBytes: job.OutputBytes}
+	details := ownerJobDetails{CancelRequested: job.CancelRequested, Cancelled: job.Result.Cancelled, ExecutorEnvironment: job.ExecutorEnvironment, State: job.State, ContentRef: job.Spec.ContentRef, SnapshotBytes: job.OutputBytes}
 	if job.State == storeprotocol.Finished {
 		details.LogsRef = job.Result.LogsRef
 		details.ExitCode = &job.Result.ExitCode
@@ -175,4 +178,101 @@ func serveOwnerJobDetails(out http.ResponseWriter, r *http.Request, owner center
 
 	out.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(out).Encode(details)
+}
+
+type ownerJobStatus struct {
+	ID              string                 `json:"id"`
+	ExecutorID      string                 `json:"executor_id"`
+	State           storeprotocol.JobState `json:"state"`
+	OutputBytes     int                    `json:"output_bytes"`
+	CancelRequested bool                   `json:"cancel_requested"`
+	Cancelled       bool                   `json:"cancelled"`
+}
+
+func jobStatusForOwner(j storeprotocol.Job) ownerJobStatus {
+	return ownerJobStatus{ID: j.Spec.ID, ExecutorID: j.Spec.ExecutorID, State: j.State, OutputBytes: j.OutputBytes, CancelRequested: j.CancelRequested, Cancelled: j.Result.Cancelled}
+}
+
+func ownerJobs(web *centeroidc.Web, st *storeclient.Client, origin string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		owner, ok := chatSessionUser(web, w, r)
+		if !ok {
+			return
+		}
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || r.URL.ForceQuery || (r.URL.RawQuery != "" && (r.Method != http.MethodGet || len(query) != 1 || len(query["after"]) != 1)) {
+			http.Error(w, "invalid job query", 400)
+			return
+		}
+		scope := storeprotocol.JobScope{User: owner, WorkspaceID: r.PathValue("ws"), AgentID: r.PathValue("agent")}
+		if scope.WorkspaceID == "" || scope.AgentID == "" {
+			http.NotFound(w, r)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		if r.Method == http.MethodPost {
+			if !validJobCommand(w, r, origin) {
+				return
+			}
+			id := r.PathValue("id")
+			job, err := st.Job(ctx, id)
+			if errors.Is(err, storeprotocol.ErrInvalid) || err == nil && (job.Spec.ID != id || !scope.Owns(job)) {
+				http.NotFound(w, r)
+				return
+			}
+			if err != nil {
+				chatWriteStoreErr(w, err)
+				return
+			}
+			scope.ExecutorID = job.Spec.ExecutorID
+			job, err = st.CancelAgentJob(ctx, scope, id)
+			if err != nil {
+				chatWriteStoreErr(w, err)
+				return
+			}
+			chatWriteJSON(w, jobStatusForOwner(job))
+			return
+		}
+		agents, err := st.ListAgents(ctx, owner, scope.WorkspaceID)
+		if err != nil {
+			chatWriteStoreErr(w, err)
+			return
+		}
+		found := false
+		for _, a := range agents {
+			if a.ID == scope.AgentID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			http.NotFound(w, r)
+			return
+		}
+		page, err := st.ListJobsForUser(ctx, storeprotocol.JobsForUserRequest{User: owner, WorkspaceID: scope.WorkspaceID, AgentID: scope.AgentID, After: query.Get("after"), Unresolved: true})
+		if err != nil {
+			chatWriteStoreErr(w, err)
+			return
+		}
+		jobs := make([]ownerJobStatus, 0, len(page.Jobs))
+		for _, job := range page.Jobs {
+			jobs = append(jobs, jobStatusForOwner(job))
+		}
+		chatWriteJSON(w, map[string]any{"jobs": jobs, "next": page.Next})
+	}
+}
+
+func validJobCommand(w http.ResponseWriter, r *http.Request, origin string) bool {
+	if origin == "" || r.Header.Get("Origin") != origin || r.Header.Get("Content-Type") != "application/json" {
+		http.Error(w, "invalid command origin", 403)
+		return false
+	}
+	var body map[string]json.RawMessage
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	if dec.Decode(&body) != nil || body == nil || len(body) != 0 || dec.Decode(&body) != io.EOF {
+		http.Error(w, "expected empty JSON object", 400)
+		return false
+	}
+	return true
 }

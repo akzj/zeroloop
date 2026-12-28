@@ -56,6 +56,9 @@ func status(job centerprotocol.Job) jobStatus {
 	result := jobStatus{ID: job.Spec.ID, ExecutorID: job.Spec.ExecutorID, State: job.State, CancelRequested: job.CancelRequested}
 	if job.State == centerprotocol.Finished {
 		result.ExitCode = &job.Result.ExitCode
+		if job.Result.Cancelled {
+			result.State = centerprotocol.Cancelled
+		}
 	}
 	return result
 }

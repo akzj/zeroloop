@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/akzj/zeroloop/internal/centerprotocol"
+
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/executor/centerexecutor"
 )
@@ -46,7 +48,7 @@ func TestOutboxRetriesSameCiphertextAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := resultOutbox{client: server.Client(), origin: server.URL, dir: dir}
-	if err := first.save(offer, 0, env); err != nil {
+	if err := first.save(offer, 130, true, env); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := uploadSealedLogs(t.Context(), first.client, first.origin, offer.JobID, env); err == nil {
@@ -54,9 +56,9 @@ func TestOutboxRetriesSameCiphertextAfterRestart(t *testing.T) {
 	}
 	reopened := resultOutbox{client: server.Client(), origin: server.URL, dir: dir}
 	reported := false
-	err = reopened.recover(t.Context(), func(got centerexecutor.Offer, code int, ref string) error {
+	err = reopened.recover(t.Context(), func(got centerexecutor.Offer, result centerprotocol.Result) error {
 		reported = true
-		if got.JobID != offer.JobID || got.DispatchID != offer.DispatchID || got.ContentRef != offer.ContentRef || code != 0 || ref != "job-logs" {
+		if got.JobID != offer.JobID || got.DispatchID != offer.DispatchID || got.ContentRef != offer.ContentRef || !result.Cancelled || result.ExitCode != 130 || result.LogsRef != "job-logs" {
 			return errors.New("invalid resumed result")
 		}
 		return nil

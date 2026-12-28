@@ -215,6 +215,9 @@ func (j *JSON) reply(ctx context.Context, session storeprotocol.Session, jobID, 
 	if job.DispatchID != dispatchID {
 		return storeprotocol.Job{}, storeprotocol.ErrConflict
 	}
+	if result.Cancelled && !job.CancelRequested {
+		return job, storeprotocol.ErrConflict
+	}
 	if job.State == state && job.Result == result {
 		return job, nil
 	}

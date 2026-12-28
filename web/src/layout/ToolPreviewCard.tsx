@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { getOwnerJobDetails, type OwnerJobDetails, type ToolCall } from '../api'
+import { CancelJob } from './JobControls'
 import styles from './Workbench.module.css'
 
 type Props = {
@@ -34,7 +35,7 @@ export function ToolPreviewCard({ id, anchor, cardRef, call, workspace, agent, s
       if (!controller.signal.aborted) setError(true)
     })
     return () => controller.abort()
-  }, [workspace, agent, jobId, call.job_state, call.job_output_bytes, reload])
+  }, [workspace, agent, jobId, call.job_state, call.job_cancel_requested, call.job_output_bytes, reload])
 
   useEffect(() => {
     function onVisible() {
@@ -82,6 +83,8 @@ export function ToolPreviewCard({ id, anchor, cardRef, call, workspace, agent, s
         <span>{state}{exitCode !== undefined ? ` · Exit ${exitCode}` : ''}</span>
         <button type="button" aria-label="Close tool preview" onClick={onClose}>×</button>
       </div>
+      {jobId && !call.job_cancel_requested && <CancelJob key={jobId} workspace={workspace} agent={agent}
+        id={jobId} state={call.job_state} requested={job?.cancel_requested} />}
       {call.intent && <p>{call.intent}</p>}
       <div className={styles.previewMeta}>
         <span>Started <time dateTime={call.at}>{new Date(call.at).toLocaleString()}</time></span>

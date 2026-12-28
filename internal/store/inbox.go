@@ -166,13 +166,17 @@ func (j *JSON) enqueueJobNotices(ctx context.Context, ws *workspaceChat) error {
 		if _, err := ws.agent(agentID); err != nil {
 			return err
 		}
+		state := job.State
+		if job.Result.Cancelled {
+			state = storeprotocol.Cancelled
+		}
 		payload, err := json.Marshal(struct {
 			Type       string                 `json:"type"`
 			JobID      string                 `json:"job_id"`
 			ExecutorID string                 `json:"executor_id"`
 			State      storeprotocol.JobState `json:"state"`
 			ExitCode   *int                   `json:"exit_code,omitempty"`
-		}{kind, id, job.Spec.ExecutorID, job.State, jobExitCode(job)})
+		}{kind, id, job.Spec.ExecutorID, state, jobExitCode(job)})
 		if err != nil {
 			return err
 		}

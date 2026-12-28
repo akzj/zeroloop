@@ -194,24 +194,24 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 			}
 			return nil
 		},
-		Execute: func(ctx context.Context, offer centerexecutor.Offer, p centertask.Payload) (int, string, error) {
+		Execute: func(ctx context.Context, offer centerexecutor.Offer, p centertask.Payload) (centerprotocol.Result, error) {
 			if p.TargetID == "" || p.Permission == "" {
-				return 0, "", centertask.ErrInvalid
+				return centerprotocol.Result{}, centertask.ErrInvalid
 			}
 			if p.JobID != offer.JobID || p.Permission != offer.ContentRef || p.Purpose != offer.ContentRef {
-				return 0, "", centertask.ErrInvalid
+				return centerprotocol.Result{}, centertask.ErrInvalid
 			}
 			input, err := openSealedCommand(offer, p, keys)
 			if errors.Is(err, centersecret.ErrDenied) || errors.Is(err, centersecret.ErrInvalid) || errors.Is(err, centertask.ErrInvalid) {
 				fmt.Fprintf(log, "job %q from Worker %q could not open its sealed input: %v\n", p.JobID, p.WorkerID, err)
-				return 125, "", nil
+				return centerprotocol.Result{ExitCode: 125}, nil
 			}
 			if err != nil {
-				return 0, "", err
+				return centerprotocol.Result{}, err
 			}
 			outputKey, err := directory.Key(ctx, edgeauth.OutputSubject, edgeauth.Output)
 			if err != nil {
-				return 1, "", err
+				return centerprotocol.Result{}, err
 			}
 			control := jobControl{client: httpClient, origin: origin, offer: offer, key: outputKey}
 			started := time.Now()
@@ -226,7 +226,7 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 				return runShell(runCtx, shellDir, input, out)
 			})
 			if err != nil {
-				return 1, "", err
+				return centerprotocol.Result{}, err
 			}
 			slog.Info("job.executed", "job_id", offer.JobID, "dispatch_id", offer.DispatchID, "exit_code", result.code, "duration_ms", time.Since(started).Milliseconds())
 			if len(result.output) > centerprotocol.MaxJobOutput {
@@ -234,19 +234,19 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 			}
 			env, err := centersecret.SealEdge(centersecret.Scope{JobID: offer.JobID, Purpose: centersecret.FinalOutput}, []byte(result.output), outputKey)
 			if err != nil {
-				return 1, "", err
+				return centerprotocol.Result{}, err
 			}
-			if err := outbox.save(offer, result.code, env); err != nil {
-				return 1, "", err
+			if err := outbox.save(offer, result.code, result.cancelled, env); err != nil {
+				return centerprotocol.Result{}, err
 			}
 			if err := mirrorSealedLogs(opts, offer.JobID, env); err != nil {
 				fmt.Fprintln(log, "could not mirror sealed output:", err)
 			}
 			logsRef, err := uploadSealedLogs(ctx, httpClient, origin, offer.JobID, env)
 			if err != nil {
-				return 1, "", err
+				return centerprotocol.Result{}, err
 			}
-			return result.code, logsRef, nil
+			return centerprotocol.Result{ExitCode: result.code, LogsRef: logsRef, Cancelled: result.cancelled}, nil
 		},
 	}
 	if err := edgeauth.SignedCall(ctx, httpClient, origin, edgeauth.BindPath, edgeauth.Bind, cert, private.PublicKey().Bytes(), &struct{}{}); err != nil {

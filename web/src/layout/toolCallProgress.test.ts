@@ -16,12 +16,20 @@ describe('tool call job progress', () => {
     expect(toolCallProgress({ ...call, job_state })).toMatchObject({ state, active })
   })
 
-  it('keeps a finished job distinct from a failed tool', () => {
+  it('reports a nonzero exit code as failed', () => {
     expect(toolCallProgress({ ...call, job_state: 'finished', job_exit_code: 7 })).toEqual({
-      state: 'Completed', active: false, failed: true,
+      state: 'Failed', active: false, failed: true,
     })
     expect(toolCallProgress({ ...call, state: 'failed' })).toEqual({
       state: 'Failed', active: false, failed: true,
     })
   })
+})
+
+it('requires explicit confirmation and preserves uncertain results', () => {
+  const requested = { ...call, job_cancel_requested: true }
+  expect(toolCallProgress({ ...requested, job_state: 'accepted' }).state).toBe('Cancelling')
+  expect(toolCallProgress({ ...requested, job_state: 'result_unknown' }).state).toBe('Result unknown')
+  expect(toolCallProgress({ ...requested, job_state: 'finished', job_exit_code: 130 }).state).toBe('Failed')
+  expect(toolCallProgress({ ...requested, job_state: 'finished', job_cancelled: true }).state).toBe('Cancelled')
 })

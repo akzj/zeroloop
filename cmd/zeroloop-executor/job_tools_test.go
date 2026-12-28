@@ -78,7 +78,7 @@ func TestRunShellCancellationReturnsWithoutWaitingForChild(t *testing.T) {
 	cancel()
 	select {
 	case result := <-done:
-		if result.code != 124 || result.output != "started\n" {
+		if !result.cancelled || result.code != 130 || result.output != "started\n" {
 			t.Fatalf("result after cancellation: %+v", result)
 		}
 	case <-deadline.C:
@@ -106,9 +106,16 @@ func TestPushedJobNeverStartsAfterDeadlineOrCancellation(t *testing.T) {
 				t.Error("started a task after cancellation or expiration")
 				return executionResult{}
 			})
-			if err != nil || result.code != scenario.code {
+			if err != nil || result.cancelled != scenario.cancelled || result.code != scenario.code {
 				t.Fatalf("trackJob = %+v, %v", result, err)
 			}
 		})
+	}
+}
+
+func TestShellExit130IsNotCancellation(t *testing.T) {
+	result := runShell(t.Context(), t.TempDir(), "exit 130", new(jobOutput))
+	if result.code != 130 || result.cancelled {
+		t.Fatalf("unexpected result: %+v", result)
 	}
 }

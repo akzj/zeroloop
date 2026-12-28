@@ -9,7 +9,6 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
-	"github.com/akzj/zeroloop/internal/store/storetest"
 	"io"
 	"log"
 	"math/big"
@@ -21,6 +20,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/akzj/zeroloop/internal/store/storetest"
 
 	"github.com/akzj/zeroloop/internal/center/centerexecutor"
 	"github.com/akzj/zeroloop/internal/center/centerschedule"
@@ -169,15 +170,15 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 			Verify: func(p centertask.Payload, sig []byte) error {
 				return centertask.Verify(signPub, p, sig, time.Now(), nil)
 			},
-			Execute: func(ctx context.Context, offer executorclient.Offer, p centertask.Payload) (int, string, error) {
+			Execute: func(ctx context.Context, offer executorclient.Offer, p centertask.Payload) (centerprotocol.Result, error) {
 				task, err := openSealedCommand(offer, p, dataKey)
 				if err != nil {
-					return 0, "", err
+					return centerprotocol.Result{}, err
 				}
 				if task != "uptime" {
-					return 0, "", errors.New("unexpected task input")
+					return centerprotocol.Result{}, errors.New("unexpected task input")
 				}
-				return 0, "local-logs", nil
+				return centerprotocol.Result{ExitCode: 0, LogsRef: "local-logs"}, nil
 			},
 		}).Run(runCtx)
 	}()

@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/centerprotocol"
+
 	executorclient "github.com/akzj/zeroloop/internal/executor/centerexecutor"
 
 	"github.com/akzj/zeroloop/internal/center/centerschedule"
@@ -99,11 +101,11 @@ func TestCenterExecutorClientLaunchAndFinish(t *testing.T) {
 			Verify: func(p centertask.Payload, sig []byte) error {
 				return centertask.Verify(trusted[p.WorkerID], p, sig, time.Now(), nil)
 			},
-			Execute: func(_ context.Context, offer executorclient.Offer, p centertask.Payload) (int, string, error) {
+			Execute: func(_ context.Context, offer executorclient.Offer, p centertask.Payload) (centerprotocol.Result, error) {
 				if offer.JobID == "job-0" || p.WorkerID != workers[offer.JobID] {
 					t.Error("unexpected job execution")
 				}
-				return 0, "logs-ref", nil
+				return centerprotocol.Result{ExitCode: 0, LogsRef: "logs-ref"}, nil
 			},
 		}).Run(runCtx)
 	}()

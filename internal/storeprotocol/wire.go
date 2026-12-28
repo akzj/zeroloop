@@ -136,6 +136,7 @@ type SealedPutRequest struct {
 }
 
 type JobsForUserRequest struct {
+	Unresolved  bool
 	After       string
 	User        centerpolicy.Subject
 	WorkspaceID string

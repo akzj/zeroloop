@@ -159,12 +159,12 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				continue
 			}
-			stored, err := c.Finish(ctx, frame.JobID, frame.DispatchID, storeprotocol.Result{ExitCode: *frame.Result.ExitCode, LogsRef: frame.Result.LogsRef})
+			stored, err := c.Finish(ctx, frame.JobID, frame.DispatchID, storeprotocol.Result{Cancelled: frame.Result.Cancelled, ExitCode: *frame.Result.ExitCode, LogsRef: frame.Result.LogsRef})
 			if err != nil {
 				done <- err
 				return
 			}
-			slog.Info("job.result_saved", "job_id", frame.JobID, "dispatch_id", frame.DispatchID, "state", stored.State)
+			slog.Info("job.result_saved", "job_id", frame.JobID, "dispatch_id", frame.DispatchID, "state", stored.State, "cancelled", stored.Result.Cancelled)
 			if err := write(centerprotocol.ExecutorFrame{Type: "result_ack", JobID: frame.JobID, DispatchID: frame.DispatchID, State: stored.State}); err != nil {
 				done <- err
 				return
@@ -222,10 +222,10 @@ func waitForResult(ctx context.Context, c *centerschedule.Connection, result <-c
 			return err
 		}
 		if stop {
-			slog.Info("job.cancel_confirmed", "job_id", cancel.JobID, "dispatch_id", cancel.DispatchID)
 			if err := write(cancel); err != nil {
 				return err
 			}
+			slog.Info("job.cancel_sent", "job_id", cancel.JobID, "dispatch_id", cancel.DispatchID)
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -290,7 +290,10 @@ func recoverResults(ctx context.Context, ws *websocket.Conn, c *centerschedule.C
 		if err != nil || frame.Type != "result" {
 			return errors.New("invalid result recovery message")
 		}
-		stored, err := c.Finish(ctx, frame.JobID, frame.DispatchID, storeprotocol.Result{ExitCode: *frame.Result.ExitCode, LogsRef: frame.Result.LogsRef})
+		stored, err := c.Finish(ctx, frame.JobID, frame.DispatchID, storeprotocol.Result{Cancelled: frame.Result.Cancelled, ExitCode: *frame.Result.ExitCode, LogsRef: frame.Result.LogsRef})
+		if err == nil {
+			slog.Info("job.result_recovered", "job_id", frame.JobID, "dispatch_id", frame.DispatchID, "cancelled", stored.Result.Cancelled)
+		}
 		ack := centerprotocol.ExecutorFrame{Type: "result_ack", JobID: frame.JobID, DispatchID: frame.DispatchID, State: stored.State}
 		if errors.Is(err, storeprotocol.ErrConflict) || errors.Is(err, storeprotocol.ErrNotFound) {
 			ack.Type = "result_conflict"

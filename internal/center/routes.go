@@ -1,9 +1,10 @@
 package center
 
 import (
-	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"net/http"
 	"net/url"
+
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 
 	"github.com/akzj/zeroloop/internal/center/centeralert"
 	"github.com/akzj/zeroloop/internal/center/centerschedule"
@@ -58,6 +59,9 @@ func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, even
 	getHTTP(agents, "/:agent/tool-calls", chatListToolCalls(web, store))
 	getHTTP(agents, "/:agent/executor-access", agentExecutorAccessHandler(web, store))
 	agents.PATCH("/:agent/executor-access", serveHTTP(changeAgentExecutorAccessHandler(web, store, c.WebOrigin)))
+	getHTTP(agents, "/:agent/jobs", ownerJobs(web, store, c.WebOrigin))
+	agents.POST("/:agent/jobs/:id/cancel", serveHTTP(ownerJobs(web, store, c.WebOrigin)))
+	agents.POST("/:agent/stop-and-cancel", serveHTTP(agentControl(web, store, workers, c.WebOrigin, "stop-and-cancel", false)))
 	getHTTP(agents, "/:agent/jobs/:id", webJobDetailsHandler(web, store, c.ViewerOrigin))
 
 	admin := api.Group("/admin", requireAdmin(web, c.isAdmin))

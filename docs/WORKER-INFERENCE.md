@@ -42,11 +42,16 @@ Worker 的 `model.response` 日志按每次尝试记录本轮任务中的模型�
 | GET `/v1/workspaces/{ws}/agent-states` | 按 Workspace 查询，Center 每批最多向 Worker 请求 64 个 Agent |
 | POST `/v1/workspaces/{ws}/agents/{agent}/stop` | 持久化停止，再取消当前推理、退避和压缩 |
 | POST `/v1/workspaces/{ws}/agents/{agent}/resume` | 恢复工作或提前探测模型服务 |
+| GET `/v1/workspaces/{ws}/agents/{agent}/jobs?after=...` | 按 Job ID 分页列出活跃和结果未知任务，每页最多 50 条，下一页用返回的 `next` |
+| POST `/v1/workspaces/{ws}/agents/{agent}/jobs/{id}/cancel` | 所有者请求取消单个任务，重复操作返回当前状态 |
+| POST `/v1/workspaces/{ws}/agents/{agent}/stop-and-cancel` | 请求停止 Agent 并取消当前已知的全部活跃任务 |
 | POST `/v1/workspaces/{ws}/agents/{agent}/compact` | 请求现有手动压缩 |
 
-所有接口都要求登录并校验归属。POST 使用同源 Origin 和 JSON 空对象。无绑定或 Worker 离线时显示 `offline`，不可用的控制返回 503，不排队。超时后界面重新查询。Worker 返回状态、实例、观察序号、版本、待处理事件数、未确认投递数、用量、失败分类、重试时间和可用操作。快照不含请求正文或原始错误。
+所有接口都要求登录并校验归属。POST 使用同源 Origin 和 JSON 空对象。任务列表和单任务取消由 Center 直接访问 Store，无需 Worker 在线。普通 Agent 控制在无绑定或 Worker 离线时显示 `offline`，不可用的控制返回 503，不排队。超时后界面重新查询。Worker 返回状态、实例、观察序号、版本、待处理事件数、未确认投递数、用量、失败分类、重试时间和可用操作。快照不含请求正文或原始错误。
 
 - `running`、`waiting`、`stopped` 对应持久状态。`compacting`、`recovering`、`failed` 由运行现场和检查点派生。SSE 中断时标记为 `unknown`。恢复连接、Worker 重连、页面重新可见时补取快照，可见时每 30 秒校准。只有快照能切换 Worker 实例，同实例按观察序号合并。
+- Status 展开后每 5 秒刷新当前任务页。工具详情和任务列表均可使用 Cancel job。排队任务直接取消。已派发任务显示 Cancelling，直到 Executor 确认退出。已执行的命令保留 `finished` 及加密输出，`result.cancelled=true` 表示 Executor 确认取消。退出码 130 本身不能证明取消。结果未知保留最后快照，迟到回报更新原任务。
+- Stop & cancel all jobs 需要二次确认。Center 先请求 Worker 停止，再由 Store 跨页取消并复查一次。响应的 `stopped` 表示停止已确认，`confirmed` 表示 Store 两次处理成功，`jobs` 分别统计本次直接取消的排队任务、仍在取消及结果未知的任务。Worker 离线或超时时仍处理已知任务，后续新提交的任务可能继续运行。普通 Stop 和 `/stop` 仍只停止 Agent。
 - Stop 后新消息仍写入邮箱。已派发的命令可能继续执行。恢复时沿用原 Delivery ID 和 Job ID，检查原任务状态。结果未知时不要重复执行。授权到期需重新授权。普通空闲 Agent 停止再恢复不会额外推理。
 - 临时故障耗尽短期重试后，按 1、2、5、10、15 分钟等待，此后每次 15 分钟，加不足 10% 的随机延迟，且不早于 Retry-After。等待时释放活跃名额。每次恢复只探测一次，成功后恢复正常策略。进入持续故障和恢复成功时分别发送一次 System 通知。配置或认证被拒绝时先修正配置，再 Resume。
 - JSON 检查点可选字段 `model_recovery` 独立于投递的 `retry_after`，重启沿用原时间。新消息不会提前唤醒。Stop 清除恢复计划。旧记录缺少新增字段时按零值读取，无需迁移。压缩失败仍沿用原冷却逻辑。

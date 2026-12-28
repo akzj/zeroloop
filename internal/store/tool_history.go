@@ -101,6 +101,7 @@ func (j *JSON) toolCalls(ws workspaceChat, agent agentChat) []storeprotocol.Tool
 	for i, call := range agent.ToolCalls {
 		if job, ok := j.state.Jobs[call.JobID]; ok && scope.Owns(job) {
 			call.JobState, call.JobExitCode = job.State, jobExitCode(job)
+			call.JobCancelRequested, call.JobCancelled = job.CancelRequested, job.Result.Cancelled
 			call.JobOutputBytes = job.OutputBytes
 		} else {
 			call.JobID = ""

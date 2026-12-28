@@ -23,7 +23,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 from dev import AGENT, EXECUTOR, ROOT, WORKER, WORKSPACE, Stack, write_json
-from e2e import wait_for
+from e2e import send_text, wait_for
 from fixture_model import start_fixture
 
 REPLACEMENT_WORKER = "replacement-worker"
@@ -232,10 +232,28 @@ def run(state, dex):
         enrollment_args = [binary("enrollment"), "-config", enroll_cfg]
         enrollment_env = {**osenv, "TEST_ENROLL_OIDC": secrets_by_role["enrollment"]}
         enrollment = start("enrollment", enrollment_args, enrollment_env)
+        # The chat path requires a dedicated derived Transit key, even for text-only fixtures.
+        archive = state / "chat-images"
+        archive.mkdir(mode=0o700)
+        vault_addr = local_address("127.0.0.1")
+        vault_url = "http://" + vault_addr
+        token = secrets.token_hex(24)
+        vault = subprocess.Popen(["vault", "server", "-dev", "-dev-no-store-token", "-dev-listen-address=" + vault_addr],
+                                 env={"HOME": str(state), "PATH": os.environ["PATH"], "VAULT_DEV_ROOT_TOKEN_ID": token},
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        resources.callback(stop, vault)
+        wait_for(lambda: probe(vault_addr), "isolated development Vault")
+        def transit(path, data):
+            req = urllib.request.Request(vault_url + "/v1/" + path, json.dumps(data).encode(),
+                                         {"X-Vault-Token": token, "Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=5) as response:
+                response.read()
+        transit("sys/mounts/transit", {"type": "transit"})
+        transit("transit/keys/fixture-chat", {"type": "aes256-gcm96", "derived": True})
         key_cfg = configure("key-service", {"Socket": str(dirs["key-service"] / "api.sock"), "State": str(dirs["key-service"] / "state.json"),
             "NetworkConfig": server_config("key-service"), "StoreNetworkConfig": dial("key-service", "store"),
-            "EdgeKeyDir": str(hpke), "VaultAddress": "http://127.0.0.1:1", "VaultKey": "unused"})
-        start("key-service", [binary("key-service"), "-config", key_cfg], {**osenv, "ZEROLOOP_VAULT_TOKEN": "unused-fixture"})
+            "EdgeKeyDir": str(hpke), "VaultAddress": vault_url, "VaultKey": "unused", "ImageKey": "fixture-chat"})
+        start("key-service", [binary("key-service"), "-config", key_cfg], {**osenv, "ZEROLOOP_VAULT_TOKEN": token})
         center_cfg = configure("center", {"web": listener(public["center"]), "executor": listener(ports["executor"]),
             "worker": listener(ports["worker"]), "enrollment": listener(ports["redeem"]), "center_id": "center",
             "store_network_config": dial("center", "store"),
@@ -244,7 +262,7 @@ def run(state, dex):
             "enrollment_upstream": redemption, "executor_ca": str(enrollment_pki.cert), "executor_domain": "zeroloop.test",
             "oidc_issuer": stack.issuer, "oidc_client_id": "center", "oidc_client_secret_env": "TEST_CENTER_OIDC", "admins": [owner]})
         center_args = [binary("center"), "-config", center_cfg]
-        center_env = {**osenv, "TEST_CENTER_OIDC": secrets_by_role["center"]}
+        center_env = {**osenv, "ZEROLOOP_IMAGE_ARCHIVE": str(archive), "TEST_CENTER_OIDC": secrets_by_role["center"]}
         center = start("center", center_args, center_env)
         stream_ports = {name: local_address(public_hosts["center"]) for name in ("web", "worker", "executor", "enrollment")}
         stream_origin = "https://" + stream_ports["web"]
@@ -257,8 +275,9 @@ def run(state, dex):
         stream_center = start("stream-center", [binary("center"), "-config", configure("stream-center", stream_cfg)], center_env)
         start("viewer", [binary("viewer"), "-listen", public["viewer"], "-origin", stack.viewer, "-tls-cert", cert,
               "-tls-key", key, "-oidc-issuer", stack.issuer, "-oidc-client-id", "viewer",
-              "-key-service-network-config", dial("viewer", "key-service"), "-embed-origin", stack.center],
-              {**osenv, "ZEROLOOP_VIEWER_OIDC_SECRET": secrets_by_role["viewer"]})
+              "-key-service-network-config", dial("viewer", "key-service"), "-embed-origin", stack.center,
+              "-image-origin", stack.center, "-message-origin", stack.center],
+              {**osenv, "ZEROLOOP_IMAGE_ARCHIVE": str(archive), "ZEROLOOP_VIEWER_OIDC_SECRET": secrets_by_role["viewer"]})
         for address in (public["center"], stream_ports["web"], public["viewer"], public["admin"], endpoints["key-service"]):
             wait_for(lambda: probe(address), address)
 
@@ -275,7 +294,7 @@ def run(state, dex):
                     kind = "application/x-www-form-urlencoded"
                 else:
                     body = json.dumps(data).encode()
-            req = urllib.request.Request(origin + path, body, {"Origin": origin, "Content-Type": kind, "Accept": "application/json"}, method=method)
+            req = urllib.request.Request(origin + path, body, {"Origin": stack.center if path == "/v1/image-keys" else origin, "Content-Type": kind, "Accept": "application/json"}, method=method)
             with browser.open(req, timeout=12) as response:
                 return response.read()
 
@@ -399,6 +418,8 @@ def run(state, dex):
                  "Executor certificate renewal through Center TCP passthrough")
         print("Executor renewed its certificate through Center TCP passthrough", flush=True)
 
+        worker_env = {**osenv, "ZEROLOOP_IMAGE_MODEL": "fixture", "ZEROLOOP_IMAGE_MODEL_URL": f'https://{public["model"]}/v1'}
+
         def worker_args(name):
             return [binary("worker"), *node_args(name), "-config", model_cfg, "-sign-key", dirs[name] / "sign-key.pem",
                     "-renew-url", "https://" + ports["redeem"], "-renew-ca", public_pki.cert, "-node-ca", enrollment_pki.cert,
@@ -407,7 +428,7 @@ def run(state, dex):
                     "-state-dir", dirs[name] / "state", "-dev"]
 
         old_worker_certificate = age_node_certificate(dirs["worker"], enrollment_pki, "worker", WORKER)
-        worker = start("worker", worker_args("worker"), osenv)
+        worker = start("worker", worker_args("worker"), worker_env)
         wait_for(lambda: (dirs["worker"] / "certificate.pem").read_bytes() != old_worker_certificate,
                  "Worker certificate renewal through Center TCP passthrough")
         print("Worker renewed its certificate through Center TCP passthrough", flush=True)
@@ -416,7 +437,7 @@ def run(state, dex):
             nonlocal center, worker
             marker = secrets.token_hex(5)
             previous = {item["spec"]["id"] for item in json.loads(request(stack.center, "/v1/jobs"))["jobs"]}
-            message = json.loads(request(stack.center, agent + "/messages", {"text": "ZL_EDGE_RUN_" + marker}))
+            message = json.loads(send_text(stack, request, agent, marker, "ZL_EDGE_RUN_" + marker))
             discovery = {"workspace_id": WORKSPACE, "agent_id": AGENT, "EventID": message["id"], "WorkerID": WORKER}
             inactive = "worker" if active == "replacement" else "replacement"
             def worker_can_discover():
@@ -460,7 +481,7 @@ def run(state, dex):
 
             item = wait_for(finished, "finished job", timeout=45)
             if scenario == "cancel":
-                assert item["result"]["exit_code"] == 130, item
+                assert item["result"]["exit_code"] == 130 and item["result"]["cancelled"], item
                 return
             assert item["result"]["exit_code"] == 0, item
             job_id = item["spec"]["id"]
@@ -576,7 +597,7 @@ def run(state, dex):
             nonlocal executor
             marker = secrets.token_hex(5)
             previous = {item["spec"]["id"] for item in json.loads(request(stack.center, "/v1/jobs"))["jobs"]}
-            request(stack.center, agent + "/messages", {"text": "ZL_EDGE_PROGRESS_" + marker})
+            send_text(stack, request, agent, marker, "ZL_EDGE_PROGRESS_" + marker)
             def find_call():
                 return next((call for call in json.loads(request(stack.center, agent + "/tool-calls"))
                              if call.get("job_id") and call["job_id"] not in previous
@@ -674,7 +695,7 @@ def run(state, dex):
         start("enrollment-restart", enrollment_args, enrollment_env)
         wait_for(lambda: probe(public["admin"]), "restarted Enrollment")
         stack.login(browser, stack.enrollment, True)
-        worker = start("worker-restart", worker_args("worker"), osenv)
+        worker = start("worker-restart", worker_args("worker"), worker_env)
         wait_for(lambda: json.loads(request(stack.center, f"/v1/workspaces/{WORKSPACE}/context-usage")),
                  "Worker connected before revocation")
         qp = {"Job": {"ID": job_id, "Workspace": WORKSPACE, "Agent": AGENT, "Executor": EXECUTOR}}
@@ -699,7 +720,7 @@ def run(state, dex):
         assert handoff_route(), "Worker revocation must be visible as soon as the Store commits it"
         with peer_request("replacement", "key-service", "/v1/read", qp) as response:
             assert base64.b64decode(json.load(response)["Output"]) == output
-        worker = start("replacement", worker_args("replacement"), osenv)
+        worker = start("replacement", worker_args("replacement"), worker_env)
         job("replacement")
         reject(403, "worker", "key-service", "/v1/read", qp)
         persisted = json.loads((dirs["key-service"] / "state.json").read_text())

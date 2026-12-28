@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { MessageMarkdown } from './MessageMarkdown'
-import { agentControl, type AgentSnapshot, compactAgent, getImageKey, getImageViewer, postMessage, readViewerMessage, type MessageContent } from '../api'
+import { AgentJobs } from '../layout/JobControls'
+import { stopAndCancel, agentControl, type AgentSnapshot, compactAgent, getImageKey, getImageViewer, postMessage, readViewerMessage, type MessageContent } from '../api'
 import { prepareImages, type SealedImages } from '../imageBundle'
 import type { AgentEvents } from '../layout/useAgentEvents'
 import { useCatalog } from '../layout/catalog'
@@ -44,6 +45,7 @@ function Conversation({ workspace, agent, name, state, events, snapshot }: {
     const timeout = window.setTimeout(() => setCompactNotice(''), 6000)
     return () => window.clearTimeout(timeout)
   }, [compactNotice])
+  const [jobNotice, setJobNotice] = useState('')
   const [busy, setBusy] = useState(false)
   const [files, setFiles] = useState<File[]>([])
   const [viewer, setViewer] = useState('')
@@ -108,6 +110,7 @@ function Conversation({ workspace, agent, name, state, events, snapshot }: {
   }, [snapshot?.retry_at])
   async function control(action: 'status' | 'stop' | 'resume' | 'compact', signal: AbortSignal) {
     let confirmed: AgentSnapshot | undefined
+    if (action === 'status') setDetails(true)
     try {
       if (action === 'compact') {
         compactResultSeen.current = false
@@ -117,7 +120,6 @@ function Conversation({ workspace, agent, name, state, events, snapshot }: {
       } else {
         const result = await agentControl(workspace, agent, action, signal)
         confirmed = result
-        if (action === 'status') setDetails(true)
         if (result.state === 'offline' || result.state === 'unknown') throw new Error('Agent status unavailable.')
       }
     } finally {
@@ -125,14 +127,30 @@ function Conversation({ workspace, agent, name, state, events, snapshot }: {
     }
   }
 
-  async function button(action: 'status' | 'stop' | 'resume' | 'compact') {
+  async function button(action: 'stop-and-cancel' | 'status' | 'stop' | 'resume' | 'compact') {
     if (sendRequest.current) return
     if (action === 'status' && details) { setDetails(false); return }
     const controller = new AbortController()
     sendRequest.current = controller
     setBusy(true)
     setSendError(null)
-    try { await control(action, controller.signal) }
+    try {
+      setJobNotice('')
+      if (action === 'stop-and-cancel') {
+        setDetails(true)
+        try {
+          const { stopped, confirmed, jobs } = await stopAndCancel(workspace, agent, controller.signal)
+          setJobNotice([stopped ? 'Agent stopped.' : 'Agent stop unconfirmed. New jobs may still start.',
+            confirmed ? `Queued jobs cancelled: ${jobs.cancelled} · Cancelling: ${jobs.cancelling} · Unknown: ${jobs.unknown}` :
+              'Job cancellation unconfirmed. Check active jobs.'].join(' '))
+        } finally {
+          window.dispatchEvent(new Event('agent-refresh'))
+          window.dispatchEvent(new Event('jobs-refresh'))
+        }
+      } else {
+        await control(action, controller.signal)
+      }
+    }
     catch (err) {
       if (!controller.signal.aborted) setSendError(err instanceof Error ? err.message : 'Could not confirm Agent state.')
     } finally {
@@ -203,16 +221,21 @@ function Conversation({ workspace, agent, name, state, events, snapshot }: {
             {snapshot?.pending ? ' · ' + snapshot.pending + ' pending' : ''}
           </span>
           {snapshot?.can_stop && <button disabled={busy} onClick={() => void button('stop')}>Stop</button>}
+          <button disabled={busy} onClick={() => {
+            if (window.confirm('Stop this Agent and cancel all its active jobs? If the Worker is offline, only known jobs can be cancelled.')) void button('stop-and-cancel')
+          }}>Stop &amp; cancel all jobs</button>
           {snapshot?.can_resume && <button disabled={busy} onClick={() => void button('resume')}>{state === 'recovering' ? 'Retry now' : 'Resume'}</button>}
           {snapshot?.can_compact && <button disabled={busy} onClick={() => void button('compact')}>Compact</button>}
           <button aria-expanded={details} disabled={busy} onClick={() => void button('status')}>Status</button>
           {state === 'stopped' && <aside>Stopped. Dispatched commands may still be running. New messages queue until Resume.</aside>}
           {state === 'recovering' && snapshot?.retry_at && <aside>Model temporarily unavailable · Next retry in {Math.max(0, Math.ceil((Date.parse(snapshot.retry_at) - clock) / 1000))}s</aside>}
           {state === 'failed' && <aside>Run failed · {snapshot?.failure_code}. Check the cause before resuming.</aside>}
+          {jobNotice && <aside role="status">{jobNotice}</aside>}
           {details && <aside role="status">{state ?? 'unknown'} · Revision {snapshot?.revision ?? '—'} · {snapshot?.pending ?? '—'} pending events · {snapshot?.deliveries ?? '—'} unconfirmed deliveries
             {snapshot?.failure_code && ' · ' + snapshot.failure_code}
             {snapshot?.recovery_attempts ? ' · Recovery ' + snapshot.recovery_attempts : ''}
           </aside>}
+          {details && <AgentJobs workspace={workspace} agent={agent} calls={events.calls} />}
         </div>
       </header>
       {showExecutorAccess && <AgentExecutorDialog workspace={workspace} agent={agent} name={name}

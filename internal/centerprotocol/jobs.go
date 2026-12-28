@@ -38,8 +38,9 @@ type JobSpec struct {
 }
 
 type Result struct {
-	ExitCode int    `json:"exit_code"`
-	LogsRef  string `json:"logs_ref,omitempty"`
+	Cancelled bool   `json:"cancelled,omitempty"`
+	ExitCode  int    `json:"exit_code"`
+	LogsRef   string `json:"logs_ref,omitempty"`
 }
 
 type Job struct {

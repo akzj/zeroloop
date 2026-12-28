@@ -62,6 +62,9 @@ func TestAgentJobToolsKeepScopeAndPersistState(t *testing.T) {
 	if _, err := store.CancelAgentJob(ctx, other, "job"); !errors.Is(err, storeprotocol.ErrNotFound) {
 		t.Fatalf("cross-Agent cancel: %v", err)
 	}
+	if _, err := store.Finish(ctx, session, "job", "dispatch", storeprotocol.Result{ExitCode: 130, Cancelled: true}); !errors.Is(err, storeprotocol.ErrConflict) {
+		t.Fatalf("unexpected cancellation confirmation %v", err)
+	}
 	job, err := store.CancelAgentJob(ctx, scope, "job")
 	if err != nil || !job.CancelRequested || job.State != storeprotocol.Accepted {
 		t.Fatalf("active cancel: %+v %v", job, err)
@@ -204,5 +207,87 @@ func TestJobsPagesKeepUserAndAgentScope(t *testing.T) {
 	second, err := s.JobsForAgent(ctx, storeprotocol.AgentJobsRequest{Scope: agent, After: first.Next})
 	if err != nil || second.Next != "" || len(second.Jobs) != 1 || second.Jobs[0].Spec.ID != "job-51" {
 		t.Fatalf("second page: %+v, %v", second, err)
+	}
+}
+
+func TestCancelActiveJobsAcrossPages(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "store.json")
+	st, err := OpenJSON(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RegisterExecutor(ctx, "admin", "node", "node"); err != nil {
+		t.Fatal(err)
+	}
+	user := centerpolicy.Subject{Issuer: "https://fixture.test", ID: "owner"}
+	auth := centerpolicy.Request{User: user, WorkspaceID: "ws", AgentID: "agent", ExecutorID: "node", Operation: "shell"}
+	storetest.Authorize(t, st, auth)
+	scope := storeprotocol.JobScope{User: user, WorkspaceID: "ws", AgentID: "agent"}
+	content := centersecret.Envelope{Nonce: []byte("nonce"), Ciphertext: []byte("sealed"), WrappedKey: []byte("key")}
+	for n := range 53 {
+		id := fmt.Sprintf("job%02d", n)
+		q := storeprotocol.SealedJobSubmission{Spec: storeprotocol.JobSpec{ID: id, ExecutorID: "node", ContentRef: id + "-input", Authorization: auth}, Envelope: []byte(`{"fixture":true}`), Content: content}
+		if _, err := st.SubmitSealedJob(ctx, q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	session, err := st.Attach(ctx, "node", "center")
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, err := st.PrepareDispatch(ctx, storeprotocol.DispatchRequest{Session: session, DispatchID: "dispatch"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := storeprotocol.JobsForUserRequest{User: user, WorkspaceID: "ws", AgentID: "agent", Unresolved: true}
+	page, err := st.ListJobsForUser(ctx, query)
+	if err != nil || len(page.Jobs) != 50 || page.Next == "" {
+		t.Fatalf("first page %d %v", len(page.Jobs), err)
+	}
+	query.After = page.Next
+	page, err = st.ListJobsForUser(ctx, query)
+	if err != nil || len(page.Jobs) != 3 {
+		t.Fatalf("next page %d %v", len(page.Jobs), err)
+	}
+	for _, other := range []storeprotocol.JobScope{{User: user, WorkspaceID: "ws", AgentID: "other"}, {User: user, WorkspaceID: "other", AgentID: "agent"}, {User: centerpolicy.Subject{Issuer: user.Issuer, ID: "other"}, WorkspaceID: "ws", AgentID: "agent"}} {
+		if summary, err := st.CancelActiveJobs(ctx, other); err != nil || summary != (storeprotocol.CancelSummary{}) {
+			t.Fatalf("other scope %+v %v", summary, err)
+		}
+	}
+	for _, want := range []int{52, 0} {
+		if summary, err := st.CancelActiveJobs(ctx, scope); err != nil || summary.Cancelled != want || summary.Cancelling != 1 {
+			t.Fatalf("batch %+v %v", summary, err)
+		}
+	}
+	st, err = OpenJSON(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query.After = ""
+	page, err = st.ListJobsForUser(ctx, query)
+	if err != nil || len(page.Jobs) != 1 || !page.Jobs[0].CancelRequested {
+		t.Fatalf("after restart %+v %v", page, err)
+	}
+	// Lost contact while cancelling must retain the original Job without redispatch.
+	if err := st.Detach(ctx, session); err != nil {
+		t.Fatal(err)
+	}
+	session, err = st.Attach(ctx, "node", "center")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary, err := st.CancelActiveJobs(ctx, scope); err != nil || summary != (storeprotocol.CancelSummary{Unknown: 1}) {
+		t.Fatalf("unknown %+v %v", summary, err)
+	}
+	page, err = st.ListJobsForUser(ctx, query)
+	if err != nil || len(page.Jobs) != 1 || page.Jobs[0].State != storeprotocol.ResultUnknown {
+		t.Fatalf("lost contact %+v %v", page, err)
+	}
+	if _, err := st.Finish(ctx, session, job.Job.Spec.ID, "dispatch", storeprotocol.Result{ExitCode: 130, Cancelled: true}); err != nil {
+		t.Fatal(err)
+	}
+	if summary, err := st.CancelActiveJobs(ctx, scope); err != nil || summary != (storeprotocol.CancelSummary{}) {
+		t.Fatalf("terminal %+v %v", summary, err)
 	}
 }

@@ -100,3 +100,21 @@ func TestOwnerPreviewBeforeFinish(t *testing.T) {
 		t.Fatalf("unexpected preview: %+v", view)
 	}
 }
+
+func TestJobCommandRequiresSameOriginAndEmptyObject(t *testing.T) {
+	const origin = "https://center.test"
+	for _, tc := range []struct {
+		origin, body string
+		code         int
+	}{
+		{origin, "{}", 200}, {"https://other.test", "{}", 403}, {"", "{}", 403}, {origin, "null", 400}, {origin, "{}{}", 400}, {origin, `{"executor_id":"other"}`, 400},
+	} {
+		req := httptest.NewRequest("POST", origin+"/cancel", strings.NewReader(tc.body))
+		req.Header.Set("Origin", tc.origin)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		if validJobCommand(w, req, origin) != (tc.code == 200) || w.Code != tc.code {
+			t.Errorf("%+v: %d", tc, w.Code)
+		}
+	}
+}

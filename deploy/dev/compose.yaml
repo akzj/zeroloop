@@ -14,6 +14,7 @@ services:
       - internal:/runtime
       - store:/runtime/store
       - enrollment:/runtime/enrollment-gateway
+      - enrollment-admin:/runtime/enrollment-admin
       - chat-images:/runtime/chat-images:ro
     networks: [services]
   center:
@@ -24,6 +25,8 @@ services:
       ZEROLOOP_IMAGE_ARCHIVE: ${ZEROLOOP_DEV_IMAGE_ARCHIVE:-}
     ports:
       - "127.0.0.1:${ZEROLOOP_DEV_PORT_BASE}:28443"
+      - "127.0.0.1:${ZEROLOOP_DEV_EXECUTOR_PORT}:28444"
+      - "127.0.0.1:${ZEROLOOP_DEV_REDEEM_PORT}:28445"
     volumes:
       - ${ZEROLOOP_DEV_STATE}/center:/stack:ro
       - ${ZEROLOOP_DEV_STATE}/bin:/zeroloop-bin:ro
@@ -31,6 +34,7 @@ services:
       - center:/runtime
       - store:/runtime/store
       - enrollment:/runtime/enrollment-gateway:ro
+      - enrollment-admin:/runtime/enrollment-admin:ro
       - chat-images:/runtime/chat-images
     networks: [services, edge]
   executor:
@@ -75,6 +79,7 @@ volumes:
   internal:
   store:
   enrollment:
+  enrollment-admin:
   center:
   edge:
   vault:

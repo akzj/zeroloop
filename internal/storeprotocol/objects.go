@@ -155,7 +155,7 @@ type ExecutorDirectoryEntry struct {
 	Online bool   `json:"online"`
 }
 
-// AccessDirectoryPage lists workspace owners and Agent labels for admin filters.
+// AccessDirectoryPage lists workspace owners for user authorization.
 type AccessDirectoryPage struct {
 	Items []AccessWorkspace `json:"items"`
 	Next  string            `json:"next,omitempty"`
@@ -164,9 +164,4 @@ type AccessWorkspace struct {
 	OwnerEmail string               `json:"owner_email,omitempty"`
 	ID         string               `json:"id"`
 	Owner      centerpolicy.Subject `json:"owner"`
-	Agents     []AccessAgent        `json:"agents"`
-}
-type AccessAgent struct {
-	ID   string `json:"agent_id"`
-	Name string `json:"name"`
 }

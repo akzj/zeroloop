@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { saveExecutorProfile, changeExecutionPolicy, getExecutionPolicy, type Login, type ExecutionPolicy, type PolicyEntry } from '../api'
 import { useAccessDirectory } from './ExecutorDirectory'
@@ -25,7 +26,6 @@ export function Admin({ session }: { session: Login }) {
   }, [])
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(true)
-  const [agent, setAgent] = useState('')
   const [executor, setExecutor] = useState('')
   const [recipient, setRecipient] = useState('')
   const [duration, setDuration] = useState('permanent')
@@ -34,16 +34,15 @@ export function Admin({ session }: { session: Login }) {
   const [cursors, setCursors] = useState([0])
   const [refresh, setRefresh] = useState(0)
   const { nodes, rows, unavailable } = useAccessDirectory(refresh)
-  const { users, agents } = useMemo(() => accessOptions(rows ?? [], session, agent), [rows, session, agent])
+  const users = useMemo(() => accessOptions(rows ?? [], session), [rows, session])
   const user = users.find(u => u.key === recipient)?.user
   const machine = nodes?.find(node => node.id === executor)
-  const filterUser = user ?? (agent ? users[0]?.user : undefined)
   const filters = useMemo(() => {
     const query: Record<string, string> = {}
     if (executor) query.executor_id = executor
-    if (filterUser) { query.issuer = filterUser.Issuer; query.subject = filterUser.ID }
+    if (user) { query.issuer = user.Issuer; query.subject = user.ID }
     return query
-  }, [executor, filterUser])
+  }, [executor, user])
   const [policy, setPolicy] = useState<ExecutionPolicy | null>(null)
 
   useEffect(() => {
@@ -76,7 +75,7 @@ export function Admin({ session }: { session: Login }) {
     setError(null)
     try {
       await changeExecutionPolicy(action, entry, expected)
-      setNotice(action === 'create' ? 'Access granted. The user can now enable this Executor for their Agents.' : 'Access rule removed.')
+      setNotice(action === 'create' ? 'Executor access granted to the user.' : 'Access rule removed.')
       setCursors([0])
       reload()
     } catch (err) {
@@ -127,19 +126,16 @@ export function Admin({ session }: { session: Login }) {
   return (
     <section className={styles.page + " " + css.admin}>
       <header className={css.bar}>
-        <h1 className={styles.title}>Executor access</h1>
-        <a href="/v1/admin/enrollment" target="_blank" rel="noopener noreferrer">Add or verify Executor ↗</a>
+        <h1 className={styles.title}>Executor access for users</h1>
+        <Link to="/app/admin/enrollment">Add or verify Executor →</Link>
       </header>
       <form className={css.panel} onSubmit={save}>
         <div className={css.grid}>
           <AccessPicker label="Executor" placeholder="Select machine" options={machines} value={executor}
             disabled={disabled} onChange={key => { setExecutor(key); resetPage() }} />
-          <AccessPicker label="Filter by Agent" placeholder="All Agents" options={agents} value={agent}
-            disabled={disabled} onChange={key => { setAgent(key); setRecipient(''); resetPage() }} />
           <AccessPicker label="User" placeholder="Search by email" options={users} value={recipient}
             disabled={disabled} onChange={key => { setRecipient(key); resetPage() }} />
         </div>
-        <p className={css.hint}>Filter by Agent to find its owner. The user can enable Shell access for any Agent they own.</p>
         <div className={css.bar}>
           <div className={css.actions}>
             <select aria-label="Access duration" value={duration} disabled={saving} onChange={e => setDuration(e.target.value)}>
@@ -165,8 +161,8 @@ export function Admin({ session }: { session: Login }) {
       <div className={css.bar}>
         <h2>Access rules</h2>
         <div className={css.actions}>
-          {(agent || recipient || executor) && <button type="button" disabled={saving} onClick={() => {
-            setExecutor(''); setAgent(''); setRecipient(''); resetPage()
+          {(recipient || executor) && <button type="button" disabled={saving} onClick={() => {
+            setExecutor(''); setRecipient(''); resetPage()
           }}>Clear filters</button>}
           <button type="button" disabled={busy || saving} onClick={reload}>Refresh</button>
         </div>
@@ -182,11 +178,11 @@ export function Admin({ session }: { session: Login }) {
           return (
             <li key={JSON.stringify([entry.kind, s])}>
               <p><strong>{s.executor_id}</strong> · {userLabel(s.user)}<br />
-                {archived ? `Archived · inactive · ${s.workspace_id} ${s.agent_id}` : end
+                {archived ? `Archived · inactive · ${s.workspace_id} · Rule ${entry.value.revision}` : end
                   ? `${expired ? 'Expired' : 'Expires'} ${new Date(end).toLocaleString()}` : 'Permanent'}
               </p>
               <button className={form.button} type="button" disabled={busy || saving} onClick={() => {
-                if (!window.confirm(archived ? 'Delete this inactive rule?' : `Revoke ${s.executor_id} from ${userLabel(s.user)} across all Workspaces? All Agent grants and queued jobs for this machine will be cancelled.`)) return
+                if (!window.confirm(archived ? 'Delete this inactive rule?' : `Revoke ${s.executor_id} from ${userLabel(s.user)} across all Workspaces? This also revokes delegated access and cancels queued jobs for this user on this machine.`)) return
                 void change('delete', entry, entry.value.revision)
               }}>{archived || expired ? 'Remove rule' : 'Revoke user access'}</button>
             </li>
@@ -204,7 +200,7 @@ export function Admin({ session }: { session: Login }) {
       </div>}
       {policy?.profiles && Object.keys(policy.profiles).length > 0 && <details>
         <summary>Executor environments &amp; purposes · current policy page</summary>
-        <p>Shared across all Agents. Describe the environment and service, not credentials or instructions.</p>
+        <p>Describe the environment and service, not credentials or instructions.</p>
         {Object.entries(policy.profiles).map(([id, profile]) => (
           <form className={form.form} key={`${id}/${profile.revision}`} onSubmit={e => void saveProfile(e, id, profile.revision)}>
             <strong>{id}</strong>

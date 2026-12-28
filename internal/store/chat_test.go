@@ -106,11 +106,11 @@ func TestAccessDirectory(t *testing.T) {
 		}
 	}
 	p, err := s.AccessDirectory(ctx, storeprotocol.LookupRequest{})
-	if err != nil || len(p.Items) != policyPageSize || p.Next != p.Items[policyPageSize-1].ID || len(p.Items[1].Agents) != 0 {
+	if err != nil || len(p.Items) != policyPageSize || p.Next != p.Items[policyPageSize-1].ID || p.Items[1].Owner.ID != p.Items[1].ID {
 		t.Fatalf("page: %+v %v", p, err)
 	}
 	last, err := s.AccessDirectory(ctx, storeprotocol.LookupRequest{Key: p.Next})
-	if err != nil || len(last.Items) != 1 || last.Next != "" || last.Items[0].Owner.ID != last.Items[0].ID || last.Items[0].Agents[0].Name != "bot" || last.Items[0].Agents[0].ID != "agent" {
+	if err != nil || len(last.Items) != 1 || last.Next != "" || last.Items[0].Owner.ID != last.Items[0].ID {
 		t.Fatalf("last: %+v %v", last, err)
 	}
 	if _, err := s.AccessDirectory(ctx, storeprotocol.LookupRequest{Key: "../"}); !errors.Is(err, storeprotocol.ErrInvalid) {

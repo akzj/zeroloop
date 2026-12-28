@@ -1,0 +1,8 @@
+# Only Center is reachable from the native Executor, over loopback.
+services:
+  center:
+    ports:
+      - "127.0.0.1:${ZEROLOOP_DEV_EXECUTOR_PORT}:28444"
+      - "127.0.0.1:${ZEROLOOP_DEV_REDEEM_PORT}:28445"
+  executor:
+    profiles: ["isolated-test"]

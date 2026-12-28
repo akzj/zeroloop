@@ -327,9 +327,25 @@ export function listRegisteredExecutors(after: string, signal: AbortSignal): Pro
   return api('/v1/admin/executors?' + new URLSearchParams({ after }), { signal, cache: 'no-store' })
 }
 
-export type AccessWorkspace = { owner_email?: string; id: string; owner: Session; agents: Pick<Agent, 'agent_id' | 'name'>[] }
+export type AccessWorkspace = { owner_email?: string; id: string; owner: Session }
 export function listAccessWorkspaces(after: string, signal: AbortSignal) {
   return api<{ items: AccessWorkspace[]; next?: string }>('/v1/admin/access-directory?' + new URLSearchParams({ after }), { signal })
+}
+
+export type JoinRequest = {
+  ID: string; Name: string; Node: string; Command: string; Expires: string
+  Fingerprints: string[] | null; Issued: boolean; Selected: string
+}
+export type EnrollmentState = {
+  JoinEnabled: boolean; Joins: JoinRequest[] | null; Created?: string
+  Invite: { ID: string; Token: string }; Message: string
+}
+export type EnrollmentAction = '/join/create' | '/join/approve' | '/invite' | '/revoke' | '/output-key'
+export function enrollmentState(signal: AbortSignal) {
+  return api<EnrollmentState>('/v1/admin/enrollment', { signal, cache: 'no-store' })
+}
+export function changeEnrollment(action: EnrollmentAction, body: URLSearchParams) {
+  return api<EnrollmentState>('/v1/admin/enrollment' + action, { method: 'POST', body })
 }
 
 export type AgentSnapshot = {

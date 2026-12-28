@@ -33,7 +33,14 @@ func installedExecutor(ctx context.Context, args []string, log io.Writer) int {
 	}
 	dir := filepath.Join(home, ".zeroloop-executor")
 	if args[0] == "join" && len(args) == 2 {
-		client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: servicehttp.NoRedirect}
+		if ca := os.Getenv("CURL_CA_BUNDLE"); ca != "" {
+			client, err = servicehttp.Client(10*time.Second, ca)
+			if err != nil {
+				fmt.Fprintln(log, err)
+				return 1
+			}
+		}
 		if err := joinExecutor(ctx, client, args[1], dir, log); err != nil {
 			fmt.Fprintln(log, err)
 			return 1
@@ -81,7 +88,7 @@ func joinExecutor(ctx context.Context, client *http.Client, endpoint, dir string
 	if err != nil {
 		return err
 	}
-	fmt.Fprintln(log, "Confirm this fingerprint on the Enrollment admin page:", enrollmentprotocol.JoinFingerprint(spki))
+	fmt.Fprintln(log, "Confirm this fingerprint in Center Admin → Executor enrollment:", enrollmentprotocol.JoinFingerprint(spki))
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
 	var bundle enrollmentprotocol.JoinBundle

@@ -30,7 +30,6 @@ def verify(stack):
     browser = stack.browser()
     stack.login(browser, stack.center, True)
     stack.login(browser, stack.viewer, False)
-    stack.login(browser, stack.enrollment, True)
 
     def request(origin, path, value=None, forms=False):
         data = None
@@ -225,7 +224,7 @@ for path in ('/runtime/keys/service.sock', '/stack/enroll-key.pem', '/stack/secr
                                "outbox", second_id), "replayed persisted result")
     assert exec_edge("cat", f"/runtime/tasks/{outage}.count") == "run\n"
     wait_for(lambda: fixture("binding", "dev-executor") != before_rotation, "new signed input key")
-    request(stack.enrollment, "/revoke", {"role": "executor", "node": "dev-executor"}, forms=True)
+    request(stack.center, "/v1/admin/enrollment/revoke", {"role": "executor", "node": "dev-executor"}, forms=True)
     try:
         cli("collect", ticket)
     except subprocess.CalledProcessError:

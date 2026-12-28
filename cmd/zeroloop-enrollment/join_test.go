@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
@@ -72,10 +73,32 @@ func TestJoinRequiresIndependentApproval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := j.create("build-host")
-	if err != nil {
-		t.Fatal(err)
+	actor := centerpolicy.Subject{Issuer: "https://idp.fixture", ID: "operator"}
+	cfg.Admins = []centerpolicy.Subject{actor}
+	api := adminRoutes(cfg, nil, centerenroll.Service{}, nil, nil, j)
+	create := func(user centerpolicy.Subject, want int) []byte {
+		t.Helper()
+		req := httptest.NewRequest("POST", "http://enrollment/join/create", strings.NewReader("name=build-host"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		data, _ := json.Marshal(user)
+		req.Header.Set("X-ZeroLoop-Actor", base64.RawURLEncoding.EncodeToString(data))
+		w := httptest.NewRecorder()
+		api.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Fatalf("join status %d, expected %d", w.Code, want)
+		}
+		return w.Body.Bytes()
 	}
+	create(centerpolicy.Subject{Issuer: "https://other.fixture", ID: actor.ID}, 403)
+	var created struct {
+		Created     string
+		JoinEnabled bool
+		Joins       []joinView
+	}
+	if err := json.Unmarshal(create(actor, 200), &created); err != nil || !created.JoinEnabled || len(created.Joins) != 1 || created.Created == "" || created.Joins[0].Command != "curl -fsSL https://join.fixture/zeroloop/v1/"+created.Created+"/install.sh | sh" {
+		t.Fatal("missing installation command", err)
+	}
+	id := created.Created
 	h := j.routes(http.NotFoundHandler())
 	call := func(path string, body []byte, want int) []byte {
 		t.Helper()

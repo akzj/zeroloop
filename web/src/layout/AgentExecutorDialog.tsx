@@ -1,7 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { listAgentExecutorAccess, setAgentExecutorAccess, type AgentExecutorPermission } from '../api'
-import { active, groupExecutors } from './executorAccess'
-import form from '../pages/Chat.module.css'
+import { active, emptyFilters, filterExecutors, groupExecutors } from './executorAccess'
 import styles from './Workbench.module.css'
 
 export function AgentExecutorDialog({ workspace, agent, name, onDismiss }: {
@@ -11,8 +10,7 @@ export function AgentExecutorDialog({ workspace, agent, name, onDismiss }: {
   onDismiss: () => void
 }) {
   const [now, setNow] = useState(Date.now)
-  const [search, setSearch] = useState('')
-  const [showAll, setShowAll] = useState(false)
+  const [filters, setFilters] = useState(emptyFilters)
   const [durations, setDurations] = useState<Record<string, number>>({})
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 5000)
@@ -43,9 +41,11 @@ export function AgentExecutorDialog({ workspace, agent, name, onDismiss }: {
     return () => controller.abort()
   }, [workspace, agent, refresh])
 
-  const groups = groupExecutors(permissions, now, search)
-  const count = groupExecutors(permissions, now).filter(g => g.authorized).length
-  const visible = groups.filter(g => showAll || search.trim() || g.authorized || !count)
+  const groups = groupExecutors(permissions, now)
+  const count = groups.filter(g => g.authorized).length
+  const environments = [...new Set(groups.map(g => g.entries[0].environment || ''))].sort()
+  const visible = filterExecutors(groups, filters)
+  const filtering = Object.values(filters).some(Boolean)
 
   async function change(permission: AgentExecutorPermission, enabled: boolean) {
     if (pending) return
@@ -70,19 +70,30 @@ export function AgentExecutorDialog({ workspace, agent, name, onDismiss }: {
   return (
     <dialog ref={dialog} className={`${styles.createAgentDialog} ${styles.executorDialog}`} aria-labelledby={title}
       onCancel={event => { event.preventDefault(); if (!pending) onDismiss() }}>
-      <h2 id={title}>Executor access</h2>
-      <p>Granting access lets this Agent run Shell commands on the selected machine.</p>
-      <p>{workspace} / {name}</p>
-      {loading && <p role="status">Loading permissions…</p>}
-      {!loading && !error && permissions.length === 0 &&
-        <p>No Executor permissions available. A Center administrator can grant your account access to an Executor.</p>}
-      {error && <p role="alert">{error}</p>}
+      <header className={styles.accessHeader}>
+        <h2 id={title}>Executor access</h2>
+        <span>{count} authorized</span>
+      </header>
+      <p>{workspace} / <strong>{name}</strong> · Grants allow Shell commands.</p>
       <div className={styles.accessFilters}>
-        <input type="search" className={form.input} placeholder="Search name, ID, environment or purpose" aria-label="Search Executors"
-          value={search} onChange={e => setSearch(e.target.value)} />
-        <label><input type="checkbox" checked={showAll || !count || !!search.trim()} disabled={!count || !!search.trim()}
-          onChange={e => setShowAll(e.target.checked)} /> Show available · {count} authorized</label>
+        <input type="search" placeholder="Search name, ID, environment or purpose" aria-label="Search Executors"
+          value={filters.search} onChange={e => setFilters({ ...filters, search: e.target.value })} />
+        <select aria-label="Authorization status" value={filters.access} onChange={e => setFilters({ ...filters, access: e.target.value })}>
+          <option value="">All access</option><option value="authorized">Authorized</option><option value="ungranted">Not granted</option>
+        </select>
+        <select aria-label="Connection status" value={filters.connection} onChange={e => setFilters({ ...filters, connection: e.target.value })}>
+          <option value="">All states</option><option value="online">Online</option><option value="offline">Offline</option>
+        </select>
+        <select aria-label="Environment" value={filters.environment} onChange={e => setFilters({ ...filters, environment: e.target.value })}>
+          <option value="">All environments</option>
+          {environments.map(env => <option key={env} value={env ? `env:${env}` : 'unspecified'}>{env || 'Unspecified'}</option>)}
+          {filters.environment && !environments.some(env => (env ? `env:${env}` : 'unspecified') === filters.environment) &&
+            <option value={filters.environment}>{filters.environment === 'unspecified' ? 'Unspecified' : filters.environment.slice(4)} (unavailable)</option>}
+        </select>
       </div>
+      {loading && !groups.length && <p role="status">Loading permissions…</p>}
+      {!loading && !error && !visible.length && <p role="status">{groups.length ? 'No matching Executors.' : 'No Executors available. Ask an administrator to grant you access.'}</p>}
+      {error && <p role="alert">{error}</p>}
       <ul className={styles.executorPermissions}>
         {visible.map(({ entries }) => {
           const permission = entries[0]
@@ -94,39 +105,48 @@ export function AgentExecutorDialog({ workspace, agent, name, onDismiss }: {
           const disabled = loading || !!pending
           return (
             <li key={permission.executor_id}>
-              <strong>{permission.executor_name}</strong> · {permission.environment || 'Unspecified'} · {permission.online ? 'Online' : 'Offline'}
-              <small>{permission.executor_id}</small>
-              {limit && <small>Your access ends {new Date(limit).toLocaleString()}. Agent access is capped at this time.</small>}
-              {permission.purpose && <p>{permission.purpose}</p>}
+              <div className={styles.machine}>
+                <div className={styles.machineTitle}>
+                  <strong>{permission.executor_name || key}</strong>
+                  {permission.environment && <span>{permission.environment}</span>}
+                  <span data-online={permission.online}>{permission.online ? 'Online' : 'Offline'}</span>
+                </div>
+                <div className={styles.machineMeta}>
+                  <span data-authorized={enabled} title={end ? new Date(end).toLocaleString() : undefined}>
+                    {!enabled ? end ? 'Expired' : 'Not granted' : end ? `${Math.ceil((Date.parse(end) - now) / 60000)} min left` : 'Permanent'}
+                  </span>
+                  {permission.purpose && <> · {permission.purpose}</>}
+                  {permission.executor_name && permission.executor_name !== key && <> · {key}</>}
+                </div>
+                {limit && <small>Access limited to {new Date(limit).toLocaleString()}</small>}
+              </div>
               <div className={styles.accessRow}>
-                <span>Shell<small title={end ? new Date(end).toLocaleString() : undefined}>
-                  {!enabled ? end ? 'Expired' : 'Not granted' : end ? `${Math.ceil((Date.parse(end) - now) / 60000)} min left` : 'Permanent'}
-                </small></span>
                 {(!enabled || (end && end !== limit)) && <>
-                  <select className={form.input} disabled={disabled} value={minutes} aria-label={`${permission.executor_id} ${permission.operation} duration`}
+                  <select disabled={disabled} value={minutes} aria-label={`${permission.executor_id} ${permission.operation} duration`}
                     onChange={e => setDurations({ ...durations, [key]: Number(e.target.value) })}>
                     {[15, 30, 60].map(n => <option key={n} value={n}>{n} min</option>)}
-                    <option value={0}>{limit ? 'Until my access ends' : 'Permanent'}</option>
+                    <option value={0}>{limit ? 'Until limit' : 'Permanent'}</option>
                   </select>
-                  <button className={form.button} disabled={disabled} onClick={() => void change(permission, true)}>
+                  <button className={styles.primary} disabled={disabled} onClick={() => void change(permission, true)}>
                     {!enabled ? 'Grant' : minutes ? 'Extend' : limit ? 'Extend to limit' : 'Make permanent'}
                   </button>
                 </>}
-                {enabled && <button className={styles.addAgent} disabled={disabled} onClick={() => void change(permission, false)}>Revoke</button>}
+                {enabled && <button className={styles.revoke} disabled={disabled} onClick={() => void change(permission, false)}>Revoke</button>}
               </div>
             </li>
           )
         })}
       </ul>
-      {!visible.length && search && <p>No matching Executors.</p>}
-      <div className={styles.createAgentActions}>
-        <button type="button" className={styles.addAgent} disabled={loading || !!pending} onClick={() => {
+      <footer className={styles.accessFooter}>
+        <span aria-live="polite">{visible.length} / {groups.length} Executors</span>
+        {filtering && <button onClick={() => setFilters(emptyFilters)}>Clear filters</button>}
+        <button type="button" disabled={loading || !!pending} onClick={() => {
           setLoading(true)
           setError(null)
           setRefresh(value => value + 1)
-        }}>Refresh</button>
-        <button type="button" className={form.button} disabled={!!pending} onClick={onDismiss}>Done</button>
-      </div>
+        }}>{loading ? 'Loading…' : 'Refresh'}</button>
+        <button type="button" className={styles.primary} disabled={!!pending} onClick={onDismiss}>Done</button>
+      </footer>
     </dialog>
   )
 }

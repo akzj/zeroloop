@@ -448,7 +448,7 @@ func (j *JSON) ResolveWorkspaceContext(ctx context.Context, owner centerpolicy.S
 	return route, nil
 }
 
-// AccessDirectory reads only workspace and Agent metadata. Atomic workspace
+// AccessDirectory reads only workspace owner metadata. Atomic workspace
 // replacement allows each file to be read without locking out chat writers.
 func (j *JSON) AccessDirectory(ctx context.Context, q storeprotocol.LookupRequest) (storeprotocol.AccessDirectoryPage, error) {
 	page := storeprotocol.AccessDirectoryPage{Items: []storeprotocol.AccessWorkspace{}}
@@ -482,21 +482,15 @@ func (j *JSON) AccessDirectory(ctx context.Context, q storeprotocol.LookupReques
 		}
 		var ws struct {
 			storeprotocol.Workspace
-			Format int                                  `json:"format"`
-			Agents map[string]storeprotocol.AccessAgent `json:"agents"`
+			Format int `json:"format"`
 		}
 		if err := readChat(j.workspacePath(id), &ws); err != nil {
 			return page, err
 		}
-		if ws.Format != workspaceChatFormat || ws.ID != id || !validSubject(ws.Owner) || ws.Agents == nil {
+		if ws.Format != workspaceChatFormat || ws.ID != id || !validSubject(ws.Owner) {
 			return page, storeprotocol.ErrUnavailable
 		}
-		item := storeprotocol.AccessWorkspace{ID: id, Owner: ws.Owner, Agents: []storeprotocol.AccessAgent{}}
-		for _, agent := range ws.Agents {
-			item.Agents = append(item.Agents, agent)
-		}
-		slices.SortFunc(item.Agents, func(a, b storeprotocol.AccessAgent) int { return cmp.Compare(a.ID, b.ID) })
-		page.Items = append(page.Items, item)
+		page.Items = append(page.Items, storeprotocol.AccessWorkspace{ID: id, Owner: ws.Owner})
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()

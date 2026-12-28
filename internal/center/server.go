@@ -49,6 +49,7 @@ type config struct {
 	ExecutorDomain          string         `json:"executor_domain"`
 	EnrollmentSocket        string         `json:"enrollment_socket"`
 	EnrollmentUpstream      string         `json:"enrollment_upstream"`
+	EnrollmentAdminSocket   string         `json:"enrollment_admin_socket"`
 	EnrollmentAdmin         string         `json:"enrollment_admin_origin"`
 	ViewerOrigin            string         `json:"viewer_origin,omitempty"`
 	WebOrigin               string         `json:"web_origin"`
@@ -142,6 +143,9 @@ func validate(c config) error {
 	if (c.StateDirectory != "" && !filepath.IsAbs(c.StateDirectory)) ||
 		(c.StoreNetworkConfig != "" && c.StateDirectory == "") {
 		return errors.New("invalid Center state directory")
+	}
+	if c.EnrollmentAdminSocket != "" && (!filepath.IsAbs(c.EnrollmentAdminSocket) || filepath.Dir(c.EnrollmentAdminSocket) == filepath.Dir(c.EnrollmentSocket)) {
+		return errors.New("enrollment_admin_socket needs its own private directory")
 	}
 	admin, err := url.Parse(c.EnrollmentAdmin)
 	if err != nil || admin.Scheme != "https" || admin.Hostname() == "" || admin.User != nil || admin.Path != "" ||

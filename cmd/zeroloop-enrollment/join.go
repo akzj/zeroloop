@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -12,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -24,6 +26,8 @@ import (
 )
 
 type joinConfig struct {
+	ReleaseDirectory                                 string
+	WaitForWorkerKeys                                bool
 	Origin, Center, CenterCA, RenewalCA, ReleaseBase string
 	SHA256, Workers                                  map[string]string
 }
@@ -90,8 +94,28 @@ func newJoin(c config, issuer centerenroll.Issuer, root ed25519.PublicKey) (*joi
 		}
 	}
 	b := enrollmentprotocol.JoinBundle{Center: cfg.Center, BindingRoot: publicPEM(root), Workers: map[string][]byte{}}
+	if cfg.ReleaseDirectory != "" {
+		if !filepath.IsAbs(cfg.ReleaseDirectory) || cfg.ReleaseBase != cfg.Origin+"/releases" {
+			return nil, errors.New("invalid local release directory or base")
+		}
+		for p, h := range cfg.SHA256 {
+			f, err := os.Open(filepath.Join(cfg.ReleaseDirectory, "zeroloop-executor-"+p))
+			if err != nil {
+				return nil, err
+			}
+			sum := sha256.New()
+			_, err = io.Copy(sum, f)
+			f.Close()
+			if err != nil || fmt.Sprintf("%x", sum.Sum(nil)) != h {
+				return nil, errors.New("local Executor release checksum mismatch")
+			}
+		}
+	}
 	for id, path := range cfg.Workers {
 		key, err := edgeauth.LoadPublic(path)
+		if cfg.WaitForWorkerKeys && errors.Is(err, os.ErrNotExist) && centeridentity.ValidNodeID(id) {
+			continue
+		}
 		if err != nil || !centeridentity.ValidNodeID(id) {
 			return nil, errors.New("invalid Worker public key")
 		}
@@ -119,6 +143,18 @@ func (j *joinService) create(name string) (string, error) {
 	j.prune()
 	if !namePattern.MatchString(name) || len(j.requests) >= 128 {
 		return "", errors.New("invalid name or too many requests")
+	}
+	// The first dev Worker is enrolled after the API starts. Pin its public
+	// key before creating any install command, never after approval.
+	for worker, path := range j.cfg.Workers {
+		if j.bundle.Workers[worker] != nil {
+			continue
+		}
+		key, err := edgeauth.LoadPublic(path)
+		if err != nil {
+			return "", errors.New("Worker public key not ready")
+		}
+		j.bundle.Workers[worker] = publicPEM(key)
 	}
 	id := rand.Text()
 	j.requests[id] = &joinRequest{ID: id, Node: "exec-" + strings.ToLower(rand.Text()), Name: name, Expires: time.Now().Add(5 * time.Minute), Candidates: map[string][]byte{}}
@@ -189,6 +225,20 @@ func (j *joinService) routes(fallback http.Handler) http.Handler {
 	}
 	m := http.NewServeMux()
 	m.Handle("/", fallback)
+	if j.cfg.ReleaseDirectory != "" {
+		for platform := range j.cfg.SHA256 {
+			name := "zeroloop-executor-" + platform
+			m.HandleFunc("GET /releases/"+name, func(w http.ResponseWriter, r *http.Request) {
+				if r.TLS == nil {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/octet-stream")
+				http.ServeFile(w, r, filepath.Join(j.cfg.ReleaseDirectory, name))
+			})
+		}
+	}
 	m.HandleFunc("GET /zeroloop/v1/{id}/install.sh", j.handle)
 	m.HandleFunc("POST /zeroloop/v1/{id}/join", j.handle)
 	return m

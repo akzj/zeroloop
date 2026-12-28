@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import { fetchSession, type Login } from './api'
 import { AppShell } from './layout/AppShell'
 import { Workbench } from './layout/Workbench'
+import { Enrollment } from './pages/Enrollment'
 import { Admin } from './pages/Admin'
 import { Alerts } from './pages/Alerts'
 import { Chat } from './pages/Chat'
@@ -56,6 +57,7 @@ export default function App() {
         </Route>
         {session.admin && <>
           <Route path="alerts" element={<Alerts />} />
+          <Route path="admin/enrollment" element={<Enrollment />} />
           <Route path="admin" element={<Admin session={session} />} />
           <Route path="status" element={<Status />} />
         </>}

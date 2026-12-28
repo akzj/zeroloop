@@ -40,6 +40,7 @@ type listener struct {
 
 type config struct {
 	Join                                                                    *joinConfig
+	CenterAdminSocket                                                       string
 	Directory, Socket, KeyServiceSocket                                     string
 	NetworkConfig, KeyServiceNetworkConfig, StoreSocket, StoreNetworkConfig string
 	CA, CAKey, TrustDomain, BindingKey                                      string
@@ -215,7 +216,20 @@ func run(ctx context.Context, c config) error {
 	defer cancel()
 	defer adminServer.Close()
 	defer redemptionServer.Close()
-	done := make(chan error, 3)
+	done := make(chan error, 4)
+	if c.CenterAdminSocket != "" {
+		if !filepath.IsAbs(c.CenterAdminSocket) || filepath.Dir(c.CenterAdminSocket) == filepath.Dir(c.Socket) {
+			return errors.New("CenterAdminSocket needs its own private directory")
+		}
+		l, err := serviceunix.Listen(c.CenterAdminSocket)
+		if err != nil {
+			return err
+		}
+		defer l.Close()
+		server := httpServer(adminRoutes(c, nil, enrollment, nodeStore.RevokeNode, authority, joins))
+		defer server.Close()
+		go func() { done <- server.Serve(l) }()
+	}
 	go func() { done <- adminServer.ServeTLS(adminListener, c.Admin.Certificate, c.Admin.Key) }()
 	go func() {
 		done <- redemptionServer.ServeTLS(redemptionListener, c.Redemption.Certificate, c.Redemption.Key)

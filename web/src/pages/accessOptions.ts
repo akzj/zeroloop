@@ -22,27 +22,21 @@ export function userLabels(rows: AccessWorkspace[], session: Viewer, profiles: {
   }
 }
 
-export function accessOptions(rows: AccessWorkspace[], session: Viewer, agentKey: string) {
+export function accessOptions(rows: AccessWorkspace[], session: Viewer) {
   const label = userLabels(rows, session)
   const owners = new Map<string, { user: Session; workspaces: string[] }>()
-  const agents = rows.flatMap(({ id, owner, agents }) => {
+  for (const { id, owner } of rows) {
     const key = identity(owner)
     const record = owners.get(key) ?? { user: owner, workspaces: [] }
     record.workspaces.push(id)
     owners.set(key, record)
-    return agents.map(a => ({
-      key: JSON.stringify([id, a.agent_id]), label: a.name || a.agent_id,
-      detail: id + ' / ' + a.agent_id, owner: key,
-    }))
-  })
+  }
   const me = identity(session)
   if (!owners.has(me)) owners.set(me, { user: { ID: session.ID, Issuer: session.Issuer }, workspaces: [] })
-  const owner = agents.find(a => a.key === agentKey)?.owner
-  const users = [...owners].filter(([key]) => !agentKey || key === owner).map(([key, { user, workspaces }]) => ({
+  return [...owners].map(([key, { user, workspaces }]) => ({
     key, user, label: (key === me ? 'You · ' : '') + label(user),
     detail: [...workspaces, user.Issuer].join(' · '),
   }))
-  return { users, agents }
 }
 
 export function matching(options: Choice[], query: string) {

@@ -85,7 +85,10 @@ func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, even
 		w.Header().Set("Cache-Control", "no-store")
 		chatWriteJSON(w, page)
 	}))
-	getHTTP(admin, "/enrollment", http.RedirectHandler(c.EnrollmentAdmin, http.StatusSeeOther))
+	getHTTP(admin, "/enrollment", enrollmentAdmin(c, web, "/"))
+	for _, path := range []string{"/join/create", "/join/approve", "/invite", "/revoke", "/output-key"} {
+		admin.POST("/enrollment"+path, serveHTTP(enrollmentAdmin(c, web, path)))
+	}
 	getHTTP(admin, "/policy", adminExecutionPolicy(web, store))
 	admin.POST("/policy/grant", serveHTTP(adminPolicyChange(web, c.WebOrigin, store.ChangePolicyGrant)))
 	admin.POST("/policy/executor-profile", serveHTTP(adminPolicyChange(web, c.WebOrigin, store.ChangeExecutorProfile)))

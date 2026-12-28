@@ -315,9 +315,10 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	}
 	doJSON(client, http.MethodGet, cfg.WebOrigin+"/v1/admin/enrollment", "", http.StatusUnauthorized)
 	doJSON(otherClient, http.MethodGet, cfg.WebOrigin+"/v1/admin/enrollment", "", http.StatusForbidden)
-	redirectClient := *ownerClient
-	redirectClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	doJSON(&redirectClient, http.MethodGet, cfg.WebOrigin+"/v1/admin/enrollment", "", http.StatusSeeOther)
+	doJSON(ownerClient, http.MethodGet, cfg.WebOrigin+"/v1/admin/enrollment", "", http.StatusServiceUnavailable)
+	doJSON(otherClient, http.MethodPost, cfg.WebOrigin+"/v1/admin/enrollment/join/create", "", http.StatusForbidden)
+	// A logged-in administrator still needs the same-origin header to mutate enrollment.
+	doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/admin/enrollment/join/create", "", http.StatusForbidden)
 	doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/admin/workers", `{"id":"worker-b"}`, http.StatusNotFound)
 
 	doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces", `{"id":"ws1"}`, http.StatusOK)

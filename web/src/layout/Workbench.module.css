@@ -292,15 +292,46 @@
 .createAgentDialog > p { margin: 0 0 16px; color: var(--muted); overflow-wrap: anywhere; }
 .createAgentActions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 
-.executorDialog { width: min(600px, calc(100vw - 32px)); }
-.executorPermissions { list-style: none; padding: 0; margin: 0 0 16px; max-height: 50vh; overflow: auto; }
-.accessFilters { display: grid; gap: 8px; margin-bottom: 12px; }
-.executorPermissions li { border-top: 1px solid var(--line); padding: 14px 4px; overflow-wrap: anywhere; }
-.executorPermissions li p { margin: 6px 0; }
-.accessRow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 10px 0; }
-.accessRow span { flex: 1; min-width: 90px; }
-.accessRow select { width: auto; }
-.executorPermissions small { display: block; color: var(--muted); }
+.executorDialog { width: min(730px, calc(100vw - 24px)); max-height: 92dvh; padding: 16px; font-size: 13px; }
+.accessHeader, .accessFooter, .accessRow, .machineTitle { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.accessHeader { justify-content: space-between; }
+.accessHeader h2 { margin: 0; font-size: 16px; }
+.accessHeader span, .accessFooter span, .machineMeta, .machine small { color: var(--muted); font-size: 12px; }
+.executorDialog > p { font-size: 12px; margin: 4px 0 10px; }
+.executorDialog > p[role=alert], .executorDialog .revoke { color: #ffaaa5; }
+.executorDialog :is(input, select, button) {
+  min-width: 0; max-width: 100%; height: 31px; border-radius: 6px; border: 1px solid #404047;
+  padding: 4px 8px; background: #202024; font: inherit; color: inherit;
+}
+.executorDialog :is(button, select) { cursor: pointer; }
+.executorDialog :is(button, select):hover:enabled { border-color: var(--accent); }
+.executorDialog :disabled { opacity: .55; cursor: default; }
+.executorDialog .primary { background: #b1c4fa; color: #151a27; border-color: transparent; font-weight: 600; padding-inline: 12px; }
+.accessFilters { display: grid; grid-template-columns: minmax(0, 1fr) 116px 104px 150px; gap: 6px; margin-bottom: 10px; }
+.accessFilters input { background: #111114; }
+.executorPermissions { list-style: none; padding: 0; margin: 0; max-height: 52dvh; overflow: auto; }
+.executorPermissions li { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding: 10px 2px; }
+.machine { overflow-wrap: anywhere; min-width: 0; }
+.machineTitle strong { font-size: 14px; }
+.machineTitle span { font-size: 12px; color: var(--muted); }
+.machineTitle span:not([data-online]) { color: #bfcdf3; background: #282d3a; padding: 0 6px; border-radius: 4px; }
+.machineTitle [data-online=true], .machineMeta [data-authorized=true] { color: #83d9b6; }
+.machineMeta { margin-top: 2px; }
+.accessRow { justify-content: flex-end; }
+.accessFooter { padding-top: 10px; border-top: 1px solid var(--line); }
+.accessFooter span { margin-right: auto; }
+.accessFooter button:not(.primary) { color: #c1c5d6; background: transparent; border-color: transparent; }
+@media (max-width: 700px) {
+  .accessFilters { grid-template-columns: 1fr 1fr 1.25fr; }
+  .accessFilters input { grid-column: 1 / -1; }
+  .executorDialog { padding: 12px; }
+  .executorPermissions li { grid-template-columns: minmax(0, 1fr); }
+  .accessRow { justify-content: flex-start; }
+}
+@media (max-width: 420px) {
+  .accessFilters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .accessFilters select:last-child { grid-column: 1 / -1; }
+}
 
 .executorTree {
   margin: 1px 0 5px 14px;

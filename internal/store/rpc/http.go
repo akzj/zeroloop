@@ -19,6 +19,7 @@ import (
 // Only service composition needs the union. Consumers use narrower contracts.
 type Backend interface {
 	Usage(context.Context, storeprotocol.UsageQuery) (storeprotocol.UsageReport, error)
+	Budget(context.Context, storeprotocol.BudgetQuery) (storeprotocol.BudgetView, error)
 	storeprotocol.Readiness
 	nodeStore
 	policyStore
@@ -66,6 +67,7 @@ func Handler(s Backend) http.Handler {
 	m := dispatchRoutes(s)
 	bind(m, "ready", func(ctx context.Context, _ struct{}) (struct{}, error) { return struct{}{}, s.Ready(ctx) })
 	bind(m, "usage", s.Usage)
+	bind(m, "budget", s.Budget)
 	bindNodes(m, s)
 	bindPolicy(m, s)
 	bindChat(m, s)

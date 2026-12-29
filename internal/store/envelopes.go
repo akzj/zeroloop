@@ -21,12 +21,14 @@ func (j *JSON) SubmitSealedJob(ctx context.Context, q storeprotocol.SealedJobSub
 	if err := j.check(ctx); err != nil {
 		return storeprotocol.Job{}, err
 	}
+	var maxJobs int
 	if q.Spec.WorkerID != "" {
 		auth := q.Spec.Authorization
 		ws, err := j.readWorkspace(auth.WorkspaceID)
 		if err != nil {
 			return storeprotocol.Job{}, err
 		}
+		maxJobs = ws.Budget.MaxJobs
 		if ws.Owner != auth.User || !j.workerOwnsWorkspace(ws, q.Spec.WorkerID) {
 			return storeprotocol.Job{}, storeprotocol.ErrFenced
 		}
@@ -52,6 +54,9 @@ func (j *JSON) SubmitSealedJob(ctx context.Context, q storeprotocol.SealedJobSub
 		return storeprotocol.Job{}, storeprotocol.ErrConflict
 	}
 	if _, exists := j.state.Envelopes[q.Spec.ID]; exists {
+		return storeprotocol.Job{}, storeprotocol.ErrConflict
+	}
+	if maxJobs > 0 && j.activeJobs(auth.WorkspaceID) >= maxJobs {
 		return storeprotocol.Job{}, storeprotocol.ErrConflict
 	}
 	job := storeprotocol.Job{ExecutorEnvironment: j.state.ExecutorProfiles[q.Spec.ExecutorID].Environment, Spec: q.Spec, State: storeprotocol.Pending}

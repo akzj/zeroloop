@@ -25,6 +25,8 @@ const (
 )
 
 type workspaceChat struct {
+	Budget storeprotocol.Budget
+
 	storeprotocol.Workspace
 	Format           int                           `json:"format"`
 	WorkerID         string                        `json:"worker_id,omitempty"`
@@ -36,6 +38,8 @@ type workspaceChat struct {
 }
 
 type agentChat struct {
+	Budget storeprotocol.Budget
+
 	storeprotocol.Agent
 	InboxThrough uint64                      `json:"inbox_through,omitempty"`
 	Messages     []storeprotocol.ChatMessage `json:"messages,omitempty"`

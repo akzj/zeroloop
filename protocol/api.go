@@ -93,6 +93,7 @@ type AgentSnapshot struct {
 	Deliveries  int       `json:"deliveries"`
 	TotalTokens int64     `json:"total_tokens,omitempty"`
 	Limit       int64     `json:"auto_compact_limit,omitempty"`
+	StopReason  string    `json:"stop_reason,omitempty"`
 	Failure     string    `json:"failure_code,omitempty"`
 	RetryAt     time.Time `json:"retry_at,omitzero"`
 	Attempts    int       `json:"recovery_attempts,omitempty"`

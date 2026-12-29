@@ -25,6 +25,8 @@ type Recovery struct {
 	Next     time.Time `json:"next"`
 }
 type Status struct {
+	StopReason     string    `json:"stop_reason,omitempty"`
+	RetryAfter     time.Time `json:"retry_after,omitzero"`
 	Instance       string
 	Sequence       uint64
 	Compacting     bool
@@ -63,6 +65,8 @@ type SnapshotReader interface {
 }
 
 type Checkpoint struct {
+	StopReason        string            `json:"stop_reason,omitempty"`
+	RunStarted        time.Time         `json:"run_started,omitzero"`
 	WaitAfterDelivery bool              `json:"wait_after_delivery,omitempty"`
 	Recovery          *Recovery         `json:"model_recovery,omitempty"`
 	FailureCode       string            `json:"failure_code,omitempty"`

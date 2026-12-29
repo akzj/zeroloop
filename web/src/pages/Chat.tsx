@@ -228,7 +228,8 @@ function Conversation({ workspace, agent, name, state, events, snapshot }: {
           {snapshot?.can_resume && <button disabled={busy} onClick={() => void button('resume')}>{state === 'recovering' ? 'Retry now' : 'Resume'}</button>}
           {snapshot?.can_compact && <button disabled={busy} onClick={() => void button('compact')}>Compact</button>}
           <button aria-expanded={details} disabled={busy} onClick={() => void button('status')}>Status</button>
-          {state === 'stopped' && <aside>Stopped. Dispatched commands may still be running. New messages queue until Resume.</aside>}
+          {state === 'stopped' && snapshot?.stop_reason && <aside>Paused · {snapshot.stop_reason.replaceAll('_', ' ')}. {snapshot.retry_at ? 'Next check ' + new Date(snapshot.retry_at).toLocaleString() : 'Resume to start a new run allowance.'} Dispatched commands may still be running.</aside>}
+          {state === 'stopped' && !snapshot?.stop_reason && <aside>Stopped. Dispatched commands may still be running. New messages queue until Resume.</aside>}
           {state === 'recovering' && snapshot?.retry_at && <aside>Model temporarily unavailable · Next retry in {Math.max(0, Math.ceil((Date.parse(snapshot.retry_at) - clock) / 1000))}s</aside>}
           {state === 'failed' && <aside>Run failed · {snapshot?.failure_code}. Check the cause before resuming.</aside>}
           {jobNotice && <aside role="status">{jobNotice}</aside>}

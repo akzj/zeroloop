@@ -360,7 +360,7 @@ export function changeEnrollment(action: EnrollmentAction, body: URLSearchParams
 export type AgentSnapshot = {
   workspace_id: string; agent_id: string; state: import('./layout/useAgentStates').AgentState
   instance?: string; sequence?: number; revision: number; pending: number; deliveries: number
-  total_tokens?: number; auto_compact_limit?: number; failure_code?: string; retry_at?: string
+  total_tokens?: number; auto_compact_limit?: number; stop_reason?: string; failure_code?: string; retry_at?: string
   recovery_attempts?: number; can_resume: boolean; can_stop: boolean; can_compact: boolean
 }
 

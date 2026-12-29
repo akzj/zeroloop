@@ -26,6 +26,12 @@ type usageEntry struct {
 
 func (j *JSON) indexUsage(e usageEntry) {
 	r := e.Record
+	if !r.RunStarted.IsZero() {
+		key := runKey{r.ChatRef, r.RunStarted.UTC()}
+		totals := j.runs[key]
+		totals.Add(r.Totals())
+		j.runs[key] = totals
+	}
 	k := usageKey{e.Owner, r.ChatRef, sp.UsageDay(r.Created), r.Model, r.Purpose}
 	v := j.usage[k]
 	v.Add(r.Totals())
@@ -35,6 +41,7 @@ func (j *JSON) indexUsage(e usageEntry) {
 // One immutable file per attempt is both the deduplication receipt and the
 // authoritative ledger. Daily aggregates are rebuilt without touching dispatch.
 func (j *JSON) openUsage() error {
+	j.runs = make(map[runKey]sp.Totals)
 	j.usage = make(map[usageKey]sp.Totals)
 	dir := j.path + ".usage"
 	if err := jsonfile.MakeDir(dir); err != nil {

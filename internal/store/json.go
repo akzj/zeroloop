@@ -55,6 +55,7 @@ type snapshot struct {
 // file is not. Use a dedicated, private state directory on a local filesystem.
 // It is neither an HA store nor an independently retained audit log.
 type JSON struct {
+	runs       map[runKey]storeprotocol.Totals
 	usage      map[usageKey]storeprotocol.Totals
 	mu         sync.Mutex
 	path       string

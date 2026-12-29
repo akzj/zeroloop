@@ -5,10 +5,11 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"github.com/akzj/zeroloop/pkg/engine/checkpoint"
 	jitter "math/rand/v2"
 	"strconv"
 	"time"
+
+	"github.com/akzj/zeroloop/pkg/engine/checkpoint"
 
 	"github.com/akzj/zeroloop/pkg/engine/history"
 	"github.com/akzj/zeroloop/pkg/engine/modelcontext"
@@ -64,6 +65,7 @@ func (e *engine) runDispatched(ref AgentRef, a *agent) {
 	recheck := false
 	defer func() {
 		e.mu.Lock()
+		a.admitted = false
 		a.dispatched = false
 		e.active--
 		e.releaseLocked(ref, a)
@@ -72,6 +74,9 @@ func (e *engine) runDispatched(ref AgentRef, a *agent) {
 			e.notify()
 		}
 	}()
+	if !e.admit(ref, a) {
+		return
+	}
 	ctx, healthy := e.claim(ref, a)
 	if ctx == nil {
 		recheck = healthy
@@ -81,7 +86,17 @@ func (e *engine) runDispatched(ref AgentRef, a *agent) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err != nil && ctx.Err() == nil {
-		if errors.Is(err, ErrRetryDelivery) {
+		if budget := runBudget(ctx); budget != nil && budget.reason != "" {
+			record, err := e.running(ctx, ref)
+			if err == nil {
+				cp := record.Checkpoint
+				cp.State, cp.StopReason, cp.RetryAfter = Stopped, budget.reason, budget.retry
+				if _, err = e.options.Store.Commit(ctx, ref, record.Revision, cp, nil); err == nil {
+					e.reportState(ref, protocol.AgentStopped)
+					recheck = true
+				}
+			}
+		} else if errors.Is(err, ErrRetryDelivery) {
 			recheck = e.deferDelivery(ctx, ref) == nil
 			if recheck {
 				e.reportState(ref, protocol.AgentWaiting)
@@ -117,19 +132,27 @@ func (e *engine) claim(ref AgentRef, a *agent) (context.Context, bool) {
 		a.mu.Lock()
 		return nil, recheck
 	}
+	if cp.State == Stopped && cp.StopReason != "" && !cp.RetryAfter.IsZero() {
+		cp.State, cp.ResumeRequested, cp.StopReason, cp.RetryAfter = Waiting, !cp.CompactOnly, "", time.Time{}
+	}
 	if cp.State == Stopped || cp.Failure != "" || (cp.Recovery != nil && time.Now().Before(cp.Recovery.Next)) {
 		return nil, true
 	}
-	if cp.State != Running {
-		pending, err := e.options.Store.PendingCount(e.ctx, ref, cp.ConsumedThrough)
-		if err != nil {
-			return nil, false
+	if cp.State != Running || cp.RunStarted.IsZero() {
+		if cp.RunStarted.IsZero() {
+			cp.RunStarted = time.Now().UTC()
 		}
-		cp.CompactOnly = cp.CompactRequested && !cp.ResumeRequested && pending == 0
-		if !cp.CompactRequested && !cp.ResumeRequested && pending == 0 {
-			return nil, true
+		if cp.State != Running {
+			pending, err := e.options.Store.PendingCount(e.ctx, ref, cp.ConsumedThrough)
+			if err != nil {
+				return nil, false
+			}
+			cp.CompactOnly = cp.CompactRequested && !cp.ResumeRequested && pending == 0
+			if !cp.CompactRequested && !cp.ResumeRequested && pending == 0 {
+				return nil, true
+			}
+			cp.State, cp.ResumeRequested = Running, false
 		}
-		cp.State, cp.ResumeRequested = Running, false
 		if _, err := e.options.Store.Commit(e.ctx, ref, record.Revision, cp, nil); err != nil {
 			return nil, e.failLocked(ref, a, fmt.Errorf("claim agent: %w", err))
 		}
@@ -137,7 +160,7 @@ func (e *engine) claim(ref AgentRef, a *agent) (context.Context, bool) {
 	ctx, cancel := context.WithCancel(e.ctx)
 	a.cancel = cancel
 	e.reportState(ref, protocol.AgentRunning)
-	return ctx, true
+	return context.WithValue(ctx, budgetKey{}, &budgetState{started: cp.RunStarted}), true
 }
 
 func (e *engine) deferDelivery(ctx context.Context, ref AgentRef) error {
@@ -175,6 +198,9 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if BudgetPaused(ctx) {
+			return ErrInvalidState
+		}
 		if prepared.Checkpoint.CompactRequested {
 			if err := e.finishCompact(ctx, ref, a); err != nil {
 				return err
@@ -186,6 +212,9 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 		input.ManualCompact = false
 		input.Turn = turn
 		output, err := e.options.Model.Generate(ctx, input)
+		if BudgetPaused(ctx) {
+			return ErrInvalidState
+		}
 		if traceErr := e.recordExchange(ctx, ref, a, output.Exchange); traceErr != nil && err == nil {
 			return fmt.Errorf("record model exchange: %w", traceErr)
 		}
@@ -229,6 +258,7 @@ func (e *engine) finishCompact(ctx context.Context, ref AgentRef, a *agent) erro
 			return err
 		}
 		if pending == 0 {
+			cp.RunStarted = time.Time{}
 			cp.State = Waiting
 		}
 	}

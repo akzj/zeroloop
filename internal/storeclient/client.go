@@ -394,3 +394,6 @@ func (c *Client) AccessDirectory(ctx context.Context, q storeprotocol.LookupRequ
 func (c *Client) Usage(ctx context.Context, q storeprotocol.UsageQuery) (storeprotocol.UsageReport, error) {
 	return call[storeprotocol.UsageReport](ctx, c, "usage", q)
 }
+func (c *Client) Budget(ctx context.Context, q storeprotocol.BudgetQuery) (storeprotocol.BudgetView, error) {
+	return call[storeprotocol.BudgetView](ctx, c, "budget", q)
+}

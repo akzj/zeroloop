@@ -16,6 +16,9 @@ func (s *Store) SaveUsage(ctx context.Context, workspace, id string, v any) erro
 	}
 	return s.write(ctx, workspace, filepath.Join(s.root, "usage", fileKey(workspace)+"-"+id+".json"), v)
 }
+func UsageInWorkspace(path, ws string) bool {
+	return strings.HasPrefix(filepath.Base(path), fileKey(ws)+"-")
+}
 func (s *Store) UsageFiles() ([]string, error) {
 	return filepath.Glob(filepath.Join(s.root, "usage", "*.json"))
 }

@@ -69,8 +69,12 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 	if handler.control != nil {
 		reportFailure = handler.control.reportRunFailure
 	}
+	var limit func(context.Context, engine.AgentRef) (int, error)
+	if c.meter != nil {
+		limit = c.meter.limit
+	}
 	eng, err := engine.New(ctx, engine.Options{
-		Model: guard, Handler: handler, Store: st, MaxActive: c.MaxActive, UpdateContext: update,
+		WorkspaceLimit: limit, Model: guard, Handler: handler, Store: st, MaxActive: c.MaxActive, UpdateContext: update,
 		OnStateChange:    c.OnStateChange,
 		ReportRunFailure: reportFailure,
 	})
@@ -321,7 +325,11 @@ func (s *Session) Control(ctx context.Context, ref protocol.AgentRef, action str
 			out.TotalTokens = u.InputTokens + u.OutputTokens
 		}
 	}
-	out.CanStop = out.State != protocol.AgentStopped
+	if st.StopReason != "" {
+		out.StopReason = st.StopReason
+		out.RetryAt = st.RetryAfter
+	}
+	out.CanStop = out.State != protocol.AgentStopped || !out.RetryAt.IsZero()
 	out.CanResume = out.State == protocol.AgentStopped || out.State == protocol.AgentRecovering || out.State == protocol.AgentFailed
 	out.CanCompact = st.HistoryThrough > 0 && !out.CanResume && !st.Compacting && st.Recovery == nil
 	return out

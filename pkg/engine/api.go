@@ -104,11 +104,12 @@ func SetCompacting(ctx context.Context, active bool) {
 
 type Options struct {
 	// MaxActive bounds resident runs. Zero uses 32.
-	MaxActive     int
-	Model         Model
-	Handler       Handler
-	Store         Store
-	UpdateContext UpdateContext
+	MaxActive      int
+	WorkspaceLimit func(context.Context, AgentRef) (int, error)
+	Model          Model
+	Handler        Handler
+	Store          Store
+	UpdateContext  UpdateContext
 	// OnStateChange receives live transitions in order for each Agent.
 	// Implementations must be nonblocking and may drop observations.
 	OnStateChange func(protocol.AgentStateChange)

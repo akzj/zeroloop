@@ -42,6 +42,7 @@ type agent struct {
 	// record as the runner so same-Agent changes remain serialized.
 	users      int
 	dispatched bool
+	admitted   bool
 }
 
 // New starts one dispatcher. The store owns readiness across restarts.
@@ -249,7 +250,7 @@ func (e *engine) checkpointStatus(ctx context.Context, ref AgentRef) (Status, Ev
 	cp := record.Checkpoint
 	return Status{
 		Recovery: cp.Recovery, FailureCode: cp.FailureCode, HistoryThrough: cp.HistoryThrough, Deliveries: len(cp.Deliveries), State: cp.State, Revision: record.Revision,
-		ResumeRequested: cp.ResumeRequested, Failure: cp.Failure,
+		StopReason: cp.StopReason, RetryAfter: cp.RetryAfter, ResumeRequested: cp.ResumeRequested, Failure: cp.Failure,
 		ContextRemoved: cp.ContextRemoved, ContextUsage: cp.ContextUsage,
 	}, cp.ConsumedThrough, nil
 }
@@ -344,16 +345,21 @@ func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool) err
 		if next.State != Stopped && next.Failure == "" && a.failure == "" && !(next.State == Waiting && next.Recovery != nil) {
 			return ErrInvalidState
 		}
-		next.State, next.ResumeRequested, next.Failure = Waiting, !next.PausedIdle, ""
+		if next.StopReason == "run_tokens" || next.StopReason == "run_seconds" {
+			next.RunStarted = time.Time{}
+		}
+		next.StopReason, next.RetryAfter = "", time.Time{}
+		next.State, next.ResumeRequested, next.Failure = Waiting, !next.PausedIdle && !next.CompactOnly, ""
 		next.PausedIdle = false
 		next.FailureCode = ""
 		if next.Recovery != nil {
 			next.Recovery.Next = time.Time{}
 		}
 	} else {
-		if next.State == Stopped {
+		if next.State == Stopped && next.StopReason == "" {
 			return nil
 		}
+		next.StopReason, next.RetryAfter = "", time.Time{}
 		next.PausedIdle = (next.State == Waiting && !next.ResumeRequested && next.Failure == "" && next.Recovery == nil && len(next.Deliveries) == 0) || next.CompactOnly
 		if next.FailureNoticeCode == "model_recovering" {
 			next.FailureNoticeID, next.FailureNoticeCode = "", ""

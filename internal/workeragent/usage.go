@@ -9,12 +9,14 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
 	sp "github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/internal/workeragent/jsonstore"
+	"github.com/akzj/zeroloop/pkg/engine"
 	"github.com/akzj/zeroloop/protocol"
 )
 
@@ -25,6 +27,7 @@ type usageMeter struct {
 	wake          chan struct{}
 	done          chan struct{}
 	stop          context.CancelFunc
+	flushMu       sync.Mutex
 	mu            sync.Mutex
 	inflight      map[string]bool
 }
@@ -48,7 +51,7 @@ func (m *usageMeter) start(ctx context.Context) {
 		tick := time.NewTicker(5 * time.Second)
 		defer tick.Stop()
 		for {
-			m.flush(ctx)
+			m.flush(ctx, "")
 			select {
 			case <-ctx.Done():
 				return
@@ -58,32 +61,46 @@ func (m *usageMeter) start(ctx context.Context) {
 		}
 	}()
 }
-func (m *usageMeter) flush(ctx context.Context) {
+func (m *usageMeter) flush(ctx context.Context, ws string) bool {
+	ok := true
 	files, err := m.store.UsageFiles()
 	if err != nil {
 		slog.Warn("usage.list_failed")
-		return
+		return false
 	}
 	for _, path := range files {
+		if ws != "" && !jsonstore.UsageInWorkspace(path, ws) {
+			continue
+		}
 		if ctx.Err() != nil {
-			return
+			return false
 		}
-		var r sp.UsageRecord
-		m.mu.Lock()
-		err := m.store.PendingUsage(ctx, path, &r)
-		busy := m.inflight[r.ID]
-		m.mu.Unlock()
-		if err != nil || busy {
-			continue
-		}
-		if err = m.post(ctx, "/v1/usage", r, nil); err != nil {
-			slog.Warn("usage.report_pending", "request_id", r.ID)
-			continue
-		}
-		if err = m.store.AckUsage(path); err != nil {
-			slog.Warn("usage.ack_failed", "request_id", r.ID)
-		}
+		m.flushMu.Lock()
+		ok = m.report(ctx, path) && ok
+		m.flushMu.Unlock()
 	}
+	return ok
+}
+func (m *usageMeter) report(ctx context.Context, path string) bool {
+	var r sp.UsageRecord
+	m.mu.Lock()
+	err := m.store.PendingUsage(ctx, path, &r)
+	busy := m.inflight[r.ID]
+	m.mu.Unlock()
+	if err != nil {
+		return os.IsNotExist(err)
+	}
+	if busy {
+		return true
+	}
+	if err = m.post(ctx, "/v1/usage", r, nil); err != nil {
+		slog.Warn("usage.report_pending", "request_id", r.ID)
+		return false
+	}
+	if err = m.store.AckUsage(path); err != nil {
+		slog.Warn("usage.ack_failed", "request_id", r.ID)
+	}
+	return true
 }
 func (m *usageMeter) post(ctx context.Context, path string, in, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -114,12 +131,15 @@ func (m *usageMeter) post(ctx context.Context, path string, in, out any) error {
 // Write an unknown receipt before sending. A crash between the provider call
 // and the final atomic write can never turn an unobserved charge into a zero.
 func (m *usageMeter) begin(ctx context.Context, a attemptInfo) (func(int, []byte), error) {
+	if err := m.checkBudget(ctx, a.ref); err != nil {
+		return nil, err
+	}
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
 		return nil, err
 	}
 	start := time.Now()
-	r := sp.UsageRecord{ID: hex.EncodeToString(id[:]), ChatRef: sp.ChatRef{WorkspaceID: string(a.ref.WorkspaceID), AgentID: string(a.ref.AgentID)}, Model: m.model, Created: start.UTC(), Attempt: a.attempt, Purpose: a.purpose, Missing: true, Status: "unknown"}
+	r := sp.UsageRecord{RunStarted: engine.RunStarted(ctx), ID: hex.EncodeToString(id[:]), ChatRef: sp.ChatRef{WorkspaceID: string(a.ref.WorkspaceID), AgentID: string(a.ref.AgentID)}, Model: m.model, Created: start.UTC(), Attempt: a.attempt, Purpose: a.purpose, Missing: true, Status: "unknown"}
 	m.mu.Lock()
 	err := m.store.SaveUsage(ctx, r.WorkspaceID, r.ID, r)
 	if err == nil {
@@ -195,4 +215,45 @@ func parseUsage(r *sp.UsageRecord, code int, body []byte) {
 	if v := read("output_tokens_details.reasoning_tokens", "completion_tokens_details.reasoning_tokens"); v != nil && *v <= r.Output {
 		r.Reasoning = v
 	}
+}
+
+func (m *usageMeter) budget(ctx context.Context, ref protocol.AgentRef) (v sp.BudgetView, err error) {
+	req := sp.BudgetRequest{ChatRef: sp.ChatRef{WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID)}, RunStarted: engine.RunStarted(ctx)}
+	err = m.post(ctx, "/v1/budget", req, &v)
+	return
+}
+func (m *usageMeter) limit(ctx context.Context, ref protocol.AgentRef) (int, error) {
+	v, err := m.budget(ctx, ref)
+	return v.Workspace.MaxAgents, err
+}
+func budgetReason(v sp.BudgetView, started, now time.Time) (string, time.Time) {
+	var manual time.Time
+	switch {
+	case v.Workspace.DailyTokens > 0 && v.WorkspaceToday.Total >= v.Workspace.DailyTokens:
+		return "workspace_daily", v.ResetAt
+	case v.Agent.DailyTokens > 0 && v.AgentToday.Total >= v.Agent.DailyTokens:
+		return "agent_daily", v.ResetAt
+	case v.Agent.RunTokens > 0 && v.Run.Total >= v.Agent.RunTokens:
+		return "run_tokens", manual
+	case v.Agent.RunSeconds > 0 && !started.IsZero() && now.Sub(started) >= time.Duration(v.Agent.RunSeconds)*time.Second:
+		return "run_seconds", manual
+	}
+	return "", manual
+}
+func (m *usageMeter) checkBudget(ctx context.Context, ref protocol.AgentRef) error {
+	denied := errors.New("inference paused")
+	if engine.BudgetPaused(ctx) {
+		return denied
+	}
+	synced := m.flush(ctx, string(ref.WorkspaceID))
+	v, err := m.budget(ctx, ref)
+	if err != nil || (!synced && (v.Workspace.DailyTokens > 0 || v.Agent.DailyTokens > 0 || v.Agent.RunTokens > 0)) {
+		engine.PauseBudget(ctx, "accounting_unavailable", time.Now().UTC().Add(15*time.Second))
+		return denied
+	}
+	if reason, retry := budgetReason(v, engine.RunStarted(ctx), time.Now()); reason != "" {
+		engine.PauseBudget(ctx, reason, retry)
+		return denied
+	}
+	return nil
 }

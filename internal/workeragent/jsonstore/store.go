@@ -206,7 +206,7 @@ func (s *Store) ContextUsage(ctx context.Context, ref protocol.AgentRef) (*model
 
 func runnable(r *record) bool {
 	cp := r.Checkpoint
-	return cp.FailureNoticeID != "" || cp.State == checkpoint.Running || (cp.State == checkpoint.Waiting && cp.Failure == "" &&
+	return (cp.State == checkpoint.Stopped && cp.StopReason != "" && !cp.RetryAfter.IsZero()) || cp.FailureNoticeID != "" || cp.State == checkpoint.Running || (cp.State == checkpoint.Waiting && cp.Failure == "" &&
 		(cp.CompactRequested || cp.ResumeRequested || len(r.Pending) != 0))
 }
 
@@ -280,6 +280,7 @@ func (s *Store) Park(ctx context.Context, ref protocol.AgentRef, expected protoc
 	if len(r.Pending) != 0 || len(r.Checkpoint.Deliveries) != 0 {
 		return false, nil
 	}
+	r.Checkpoint.RunStarted = time.Time{}
 	r.Checkpoint.WaitAfterDelivery = false
 	r.Checkpoint.State = checkpoint.Waiting
 	r.Revision++

@@ -318,3 +318,82 @@ func TestWaitDeliveryLostAck(t *testing.T) {
 		}
 	})
 }
+
+func TestBudgetRestart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, dir := t.Context(), t.TempDir()
+		var starts []time.Time
+		opts := optionsFor(openStore(t, dir), func(ctx context.Context, in modelInput) (engine.ModelOutput, error) {
+			starts = append(starts, engine.RunStarted(ctx))
+			switch len(starts) {
+			case 1:
+				engine.PauseBudget(ctx, "agent_daily", time.Now().Add(3*time.Second))
+			case 2:
+				engine.PauseBudget(ctx, "run_tokens", time.Time{})
+			default:
+				return wait(), nil
+			}
+			return engine.ModelOutput{}, errors.New("provider wrapper")
+		})
+		e, err := engine.New(ctx, opts)
+		must(t, err)
+		createAgent(t, e, agent)
+		post(t, e, agent, engine.Event{ID: "goal", Kind: engine.UserMessage})
+		synctest.Wait()
+		must(t, e.Close(ctx))
+		opts.Store = openStore(t, dir)
+		e, err = engine.New(ctx, opts)
+		must(t, err)
+		defer e.Close(ctx)
+		check := func(reason string, n int) {
+			synctest.Wait()
+			s, err := e.Status(ctx, agent)
+			must(t, err)
+			if s.StopReason != reason || len(starts) != n || s.Failure != "" {
+				t.Fatalf("starts=%v status=%+v", starts, s)
+			}
+		}
+		check("agent_daily", 1)
+		time.Sleep(4 * time.Second)
+		check("run_tokens", 2)
+		time.Sleep(2 * time.Second)
+		check("run_tokens", 2)
+		must(t, e.Resume(ctx, agent))
+		check("", 3)
+		if starts[0].IsZero() || !starts[0].Equal(starts[1]) || !starts[2].After(starts[1]) {
+			t.Fatal(starts)
+		}
+	})
+}
+
+func TestBudgetWorkspaceConcurrency(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var active, completed atomic.Int32
+		opts := optionsFor(openStore(t, t.TempDir()), func(ctx context.Context, in modelInput) (engine.ModelOutput, error) {
+			if active.Add(1) > 1 {
+				t.Error("workspace cap exceeded")
+			}
+			defer active.Add(-1)
+			time.Sleep(time.Second)
+			completed.Add(1)
+			return wait(), nil
+		})
+		opts.MaxActive = 3
+		opts.WorkspaceLimit = func(context.Context, engine.AgentRef) (int, error) { return 1, nil }
+		e, err := engine.New(t.Context(), opts)
+		must(t, err)
+		defer e.Close(t.Context())
+		for _, id := range []engine.AgentID{"a", "b"} {
+			ref := agent
+			ref.AgentID = id
+			createAgent(t, e, ref)
+			post(t, e, ref, engine.Event{ID: "goal", Kind: engine.UserMessage})
+		}
+		synctest.Wait()
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		if completed.Load() != 2 {
+			t.Fatal(completed.Load())
+		}
+	})
+}

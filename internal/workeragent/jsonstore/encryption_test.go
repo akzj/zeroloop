@@ -169,3 +169,35 @@ func TestPlaintextMigrationResumesAfterKeyServiceFailure(t *testing.T) {
 		t.Fatalf("completed migration still needs flag: %v", err)
 	}
 }
+
+func TestUsageEncryptedRestart(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	keys := &testWorkspaceKeys{keys: map[string][]byte{}}
+	s, err := OpenEncrypted(ctx, dir, keys, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	createPendingAgent(t, s, "ws")
+	if err = s.SaveUsage(ctx, "ws", "abc", "private-model"); err != nil {
+		t.Fatal(err)
+	}
+	s, err = OpenEncrypted(ctx, dir, keys, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := s.UsageFiles()
+	if err != nil || len(files) != 1 {
+		t.Fatal(files, err)
+	}
+	raw, err := os.ReadFile(files[0])
+	if err != nil || bytes.Contains(raw, []byte("private-model")) {
+		t.Fatal("plaintext", err)
+	}
+	var v string
+	if err = s.PendingUsage(ctx, files[0], &v); err != nil || v != "private-model" {
+		t.Fatal(v, err)
+	}
+	if err = s.AckUsage(files[0]); err != nil {
+		t.Fatal(err)
+	}
+}

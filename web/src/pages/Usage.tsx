@@ -2,46 +2,33 @@ import { useEffect, useState } from 'react'
 import { api } from '../api'
 import styles from './Usage.module.css'
 
-type Totals = {
-  calls: number; input_tokens: number; output_tokens: number; total_tokens: number
-  cached_tokens: number; reasoning_tokens: number; retries: number; missing: number
-  missing_cache: number; missing_reasoning: number; compaction_calls: number; failed: number
-}
+import { usagePath, day, cacheRate, type Totals } from './usageReport'
 type Report = Totals & { today: Totals; lifetime: Totals } &
   Partial<Record<'days' | 'models' | 'agents' | 'purposes', Record<string, Totals>>>
-export function usagePath(workspace?: string, agent?: string) {
-  return '/v1' + (workspace ? '/workspaces/' + encodeURIComponent(workspace) : '') +
-    (agent ? '/agents/' + encodeURIComponent(agent) : '')
-}
-export function day(offset = 0, now = Date.now()) {
-  return new Date(now + 8 * 3600000 - offset * 86400000).toISOString().slice(0, 10)
-}
-export function cacheRate(t: Pick<Totals, 'input_tokens' | 'cached_tokens' | 'missing_cache'>) {
-  return t.input_tokens && !t.missing_cache ? (100 * t.cached_tokens / t.input_tokens).toFixed(1) + '%' : '—'
-}
 export function Usage({ workspace, agent }: {workspace?: string; agent?: string}) {
   const [range, setRange] = useState(1)
   const [from, setFrom] = useState(day())
   const [to, setTo] = useState(day())
-  const [data, setData] = useState<Report>()
+  const [report, setData] = useState<{key:string;value:Report}>()
   const [error, setError] = useState(false)
   const path = usagePath(workspace, agent)
+  const key = JSON.stringify([path, range, from, to])
+  const data = report?.key === key ? report.value : undefined
   useEffect(() => {
     const c = new AbortController()
-    setData(undefined)
     async function reload() {
       if (document.hidden) return
       const query = new URLSearchParams({from: range ? day(range - 1) : from, to: range ? day() : to})
       try {
         const result = await api<Report>(path + '/usage?' + query, {signal: c.signal})
-        if (!c.signal.aborted) { setData(result); setError(false) }
+        if (!c.signal.aborted) { setData({key,value:result}); setError(false) }
       } catch { if (!c.signal.aborted) setError(true) }
     }
     void reload()
     const timer = setInterval(reload, 30000)
     document.addEventListener('visibilitychange', reload)
     return () => { c.abort(); clearInterval(timer); document.removeEventListener('visibilitychange', reload) }
-  }, [path, range, from, to])
+  }, [key, path, range, from, to])
   return <section className={styles.panel} aria-label="Token usage">
     {workspace && <Budget key={path} path={path} agent={!!agent}/>}
     <strong>Token usage · UTC+8</strong>{' '}

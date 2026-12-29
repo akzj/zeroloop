@@ -60,3 +60,41 @@ func TestUsageReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBudgetScopeAndMidnight(t *testing.T) {
+	s, q := usageFixture(t)
+	ctx := t.Context()
+	now := time.Date(2026, 1, 2, 15, 59, 59, 0, time.UTC)
+	b := sp.BudgetQuery{BudgetRequest: sp.BudgetRequest{ChatRef: q.ChatRef, RunStarted: now}, Owner: q.Owner, Set: &sp.Budget{DailyTokens: 11, RunTokens: 20}}
+	if _, err := s.Budget(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	b.Worker = "node"
+	if _, err := s.Budget(ctx, b); !errors.Is(err, sp.ErrFenced) {
+		t.Fatal(err)
+	}
+	b.Set = nil
+	b.Worker = "other"
+	if _, err := s.Budget(ctx, b); !errors.Is(err, sp.ErrFenced) {
+		t.Fatal(err)
+	}
+	r := sp.UsageRecord{ChatRef: q.ChatRef, ID: "r", Created: now, RunStarted: now, Attempt: 1, Model: "mock", Purpose: "intent", Status: "completed", Total: 11}
+	if _, err := s.Usage(ctx, sp.UsageQuery{Worker: "node", Record: &r}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenJSON(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Worker = "node"
+	s.now = func() time.Time { return now }
+	v, err := s.Budget(ctx, b)
+	if err != nil || v.AgentToday.Total != 11 || v.WorkspaceToday.Total != 11 || v.Agent.RunTokens != 20 || v.ResetAt.Sub(now) != time.Second {
+		t.Fatal(v, err)
+	}
+	now = now.Add(time.Second)
+	v, err = s.Budget(ctx, b)
+	if err != nil || v.AgentToday.Total != 0 || v.Run.Total != 11 {
+		t.Fatal(v, err)
+	}
+}

@@ -50,3 +50,13 @@ Center、Store、Worker 和 Executor 使用标准库 slog 向标准错误输出 
 `go test ./internal/store -run '^$' -bench BenchmarkIdleHistory -benchmem` 分别生成 1 万、10 万和 100 万条已完成任务。每次计时执行一次过期扫描和一次待派发列表查询。该测试只衡量无活跃任务的内存查询，排除建表、索引重建、RPC 和磁盘写入。全量 JSON 提交的成本仍随历史增长。
 
 `TestSweepRecovery` 使用 Go 虚拟时钟模拟 5、30、120 秒不可用。`TestMonitorScaleLatency` 模拟 20、100、200 毫秒单批延迟。私网端到端测试另行停止真实 Store 至少 5 秒，检查两个 Center 的探针、Worker 重连与恢复后的新任务。
+
+## 执行超时、租约与升级
+
+先升级 Store、Center，再升级 Executor，最后升级 Worker。旧 Center 可能拒绝新增帧，旧 Executor 无法验证带超时字段的签名。备份 Store 时保留状态文件、Workspace 聊天目录和对应的 `.usage` 目录。用量明细按请求追加，目前没有自动清理，需关注磁盘空间和文件数。
+
+`exec_command.timeout_sec` 默认 600 秒，范围 1–7200 秒。该值由 Worker 签名。Executor 的 `-max-job-timeout` 默认 2 小时，超出本地限制的命令拒绝执行。旧版未指定超时的签名保留原先的 120 秒执行限制和 5 分钟回报期限。
+
+新任务派发后租约为 60 秒。执行期间每 15 秒发送心跳，只有当前连接和当前派发可续租，最晚到允许启动的最后时间加执行超时再加 60 秒。进程超时和正常退出码 124 分开记录。无法确认的任务显示结果未知，保留最后有效快照，不自动重跑。安装用户服务见 [Executor 接入](EXECUTOR-JOIN.md#可选的用户服务)。
+
+本地短回归使用 `scripts/reliability.sh`，覆盖模拟计费、虚拟时钟恢复、任务租约和结果补交。长回归要求显式传入 long 且设置 ZEROLOOP_LONG_EVAL=1，默认不执行。

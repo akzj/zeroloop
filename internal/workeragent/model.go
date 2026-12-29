@@ -44,6 +44,8 @@ Use ` + centerprotocol.ToolSendTo + ` with id="user" for every message the user 
 )
 
 type Config struct {
+	MeterUsage                                  bool
+	meter                                       *usageMeter
 	CompactTimeout                              time.Duration
 	DevCompactDumps                             bool `json:"-"`
 	ReplyKeys                                   replyKeyIssuer
@@ -87,7 +89,7 @@ func directModel(c Config) (engine.Model, engine.UpdateContext, func(), error) {
 		return nil, nil, nil, errors.New("could not configure model TLS trust")
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	client.Transport = boundedTransport{client.Transport}
+	client.Transport = boundedTransport{client.Transport, c.meter}
 	// Construct individual services: the top-level SDK client would load
 	// ambient OPENAI_* endpoint, credential and header configuration.
 	opts := []option.RequestOption{option.WithBaseURL(u.String()), option.WithHTTPClient(client), option.WithMaxRetries(0)}
@@ -145,7 +147,10 @@ func directModel(c Config) (engine.Model, engine.UpdateContext, func(), error) {
 	return model, update, client.CloseIdleConnections, nil
 }
 
-type boundedTransport struct{ http.RoundTripper }
+type boundedTransport struct {
+	http.RoundTripper
+	meter *usageMeter
+}
 
 func (t boundedTransport) CloseIdleConnections() {
 	if closer, ok := t.RoundTripper.(interface{ CloseIdleConnections() }); ok {
@@ -154,12 +159,26 @@ func (t boundedTransport) CloseIdleConnections() {
 }
 
 func (t boundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	var code int
+	var body []byte
+	if t.meter != nil {
+		a, ok := req.Context().Value(attemptKey{}).(attemptInfo)
+		if !ok {
+			return nil, errors.New("missing usage attribution")
+		}
+		finish, err := t.meter.begin(req.Context(), a)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { finish(code, body) }()
+	}
 	res, err := t.RoundTripper.RoundTrip(req)
 	if err != nil {
 		return nil, err
 	}
 	defer res.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(res.Body, maxProviderBody+1))
+	code = res.StatusCode
+	body, err = io.ReadAll(io.LimitReader(res.Body, maxProviderBody+1))
 	if err != nil {
 		return nil, err
 	}

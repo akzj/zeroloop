@@ -47,6 +47,9 @@ func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, even
 	getHTTP(agents, "", chatListAgents(web, store))
 	agents.POST("", serveHTTP(chatCreateAgent(web, store)))
 	getHTTP(workspaces, "/:ws/agent-states", agentControl(web, store, workers, c.WebOrigin, "status", true))
+	for _, path := range []string{"/usage", "/workspaces/:ws/usage", "/workspaces/:ws/agents/:agent/usage"} {
+		getHTTP(api, path, usageHandler(web, store))
+	}
 	getHTTP(agents, "/:agent/status", agentControl(web, store, workers, c.WebOrigin, "status", false))
 	for _, action := range []string{"stop", "resume"} {
 		agents.POST("/:agent/"+action, serveHTTP(agentControl(web, store, workers, c.WebOrigin, action, false)))
@@ -107,6 +110,7 @@ func newWorkerRouter(identity *centeridentity.Authenticator, issuer *edgeauth.In
 	router := newRouter()
 	router.GET(centerprotocol.WorkerPath, serveHTTP(workers))
 	api := router.Group("/v1")
+	api.POST("/usage", serveHTTP(workerUsage(identity, store)))
 	api.POST("/image-read", serveHTTP(imageRead(identity, store)))
 	api.POST("/agent-state", serveHTTP(receiveAgentState(identity, store, broker)))
 	api.POST("/agent-failure", serveHTTP(receiveAgentFailure(identity, store)))

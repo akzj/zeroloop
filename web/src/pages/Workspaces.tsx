@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { Usage } from './Usage'
 import { createAgent, createWorkspace } from '../api'
 import { useCatalog } from '../layout/catalog'
 import styles from './Page.module.css'
@@ -7,6 +8,7 @@ import chatStyles from './Chat.module.css'
 export function Workspaces() {
   const { rows, reload, error: catalogError } = useCatalog()
   const [error, setError] = useState<string | null>(null)
+  const [usageWs, setUsageWs] = useState('')
   const [wsId, setWsId] = useState('')
   const [agentWs, setAgentWs] = useState('')
   const [agentId, setAgentId] = useState('')
@@ -42,6 +44,11 @@ export function Workspaces() {
       <h1 className={styles.title}>Workspaces</h1>
       {(error || catalogError) && <p className={chatStyles.error} role="alert">{error || catalogError}</p>}
 
+      <label>Usage scope <select value={usageWs} onChange={e => setUsageWs(e.target.value)}>
+        <option value="">All workspaces</option>
+        {rows.map(({ workspace }) => <option key={workspace.id}>{workspace.id}</option>)}
+      </select></label>
+      <Usage key={usageWs} workspace={usageWs} />
       <form className={chatStyles.form} onSubmit={(e) => void onCreateWorkspace(e)}>
         <label className={chatStyles.label}>
           Workspace id

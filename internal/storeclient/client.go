@@ -387,3 +387,7 @@ func (c *Client) ExecutorDirectory(ctx context.Context, q storeprotocol.LookupRe
 func (c *Client) AccessDirectory(ctx context.Context, q storeprotocol.LookupRequest) (storeprotocol.AccessDirectoryPage, error) {
 	return call[storeprotocol.AccessDirectoryPage](ctx, c, "access-directory", q)
 }
+
+func (c *Client) Usage(ctx context.Context, q storeprotocol.UsageQuery) (storeprotocol.UsageReport, error) {
+	return call[storeprotocol.UsageReport](ctx, c, "usage", q)
+}

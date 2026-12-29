@@ -68,7 +68,7 @@ func open(ctx context.Context, root string, keys WorkspaceKeys, migrate bool) (*
 	if err := os.MkdirAll(path, 0700); err != nil {
 		return nil, err
 	}
-	for _, name := range []string{"workspaces", "ready", "inbox"} {
+	for _, name := range []string{"workspaces", "ready", "inbox", "usage"} {
 		if err := jsonfile.MakeDir(filepath.Join(path, name)); err != nil {
 			return nil, err
 		}

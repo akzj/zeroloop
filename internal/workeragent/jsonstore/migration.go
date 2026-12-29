@@ -66,7 +66,7 @@ func (s *Store) openState(ctx context.Context, keys WorkspaceKeys, migrate bool)
 }
 
 func (s *Store) hasLegacyState() (bool, error) {
-	for _, name := range []string{"workspaces", "ready", "inbox"} {
+	for _, name := range []string{"workspaces", "ready", "inbox", "usage"} {
 		entries, err := os.ReadDir(filepath.Join(s.root, name))
 		if err != nil {
 			return false, err
@@ -79,7 +79,7 @@ func (s *Store) hasLegacyState() (bool, error) {
 }
 
 func (s *Store) migrateState(ctx context.Context) error {
-	for _, name := range []string{"workspaces", "ready", "inbox"} {
+	for _, name := range []string{"workspaces", "ready", "inbox", "usage"} {
 		root := filepath.Join(s.root, name)
 		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil || entry.IsDir() {
@@ -156,6 +156,11 @@ func (s *Store) migrateFile(ctx context.Context, kind, path string) error {
 		if header.Ref.AgentID == "" || s.agentPath(header.Ref) != path {
 			return protocol.ErrInvalid
 		}
+	case "usage":
+		workspace = string(header.WorkspaceID)
+		if !strings.HasPrefix(filepath.Base(path), fileKey(workspace)+"-") {
+			return protocol.ErrInvalid
+		}
 	case "ready":
 		workspace = string(header.WorkspaceID)
 		if header.AgentID == "" || s.readyPath(header.AgentRef) != path {
@@ -189,6 +194,10 @@ func migrationLocation(path, kind string) (hash, workspace string, err error) {
 	switch kind {
 	case "workspaces":
 		return filepath.Base(filepath.Dir(path)), "", nil
+	case "usage":
+		if len(name) > 65 {
+			return name[:64], "", nil
+		}
 	case "ready":
 		if len(name) == 133 {
 			return name[:64], "", nil

@@ -55,6 +55,7 @@ type snapshot struct {
 // file is not. Use a dedicated, private state directory on a local filesystem.
 // It is neither an HA store nor an independently retained audit log.
 type JSON struct {
+	usage      map[usageKey]storeprotocol.Totals
 	mu         sync.Mutex
 	path       string
 	state      snapshot
@@ -79,6 +80,9 @@ func OpenJSONWithEvents(path string, events event.Publisher) (*JSON, error) {
 	}
 	j := &JSON{events: events, path: abs, now: time.Now, state: snapshot{Version: snapshotVersion, Executors: map[string]storeprotocol.Executor{}}}
 	if err := j.prepareChat(); err != nil {
+		return nil, err
+	}
+	if err := j.openUsage(); err != nil {
 		return nil, err
 	}
 	data, err := os.ReadFile(abs)

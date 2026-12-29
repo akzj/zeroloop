@@ -45,7 +45,7 @@ func autoCompact(cfg Config, client openairesponses.Client, agent *openairespons
 		ctx, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()
 		log := slog.With("workspace_id", in.Agent.WorkspaceID, "agent_id", in.Agent.AgentID, "manual", in.ManualCompact)
-		run := &responsesCompleter{
+		run := &responsesCompleter{ref: in.Agent,
 			client: client, model: cfg.Model, effort: responses.ReasoningEffort(cfg.ReasoningEffort),
 			log: log, phase: "history", phaseTimeout: timeout / 2,
 		}
@@ -145,6 +145,7 @@ func (run *responsesCompleter) report(cfg Config, in engine.ModelInput, started 
 }
 
 type responsesCompleter struct {
+	ref          protocol.AgentRef
 	client       openairesponses.Client
 	model        string
 	effort       responses.ReasoningEffort
@@ -172,7 +173,7 @@ func (c *responsesCompleter) complete(ctx context.Context, system string, input 
 			return "", err
 		}
 		start := time.Now()
-		r, err := c.client.New(ctx, params)
+		r, err := c.client.New(withAttempt(ctx, c.ref, c.phase, attempt), params)
 		log := c.log.With("phase", c.phase, "attempt", attempt, "duration_ms", time.Since(start).Milliseconds())
 		if ctx.Err() != nil {
 			return "", ctx.Err()

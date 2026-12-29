@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { MessageMarkdown } from './MessageMarkdown'
+import { Usage } from './Usage'
 import { AgentJobs } from '../layout/JobControls'
 import { stopAndCancel, agentControl, type AgentSnapshot, compactAgent, getImageKey, getImageViewer, postMessage, readViewerMessage, type MessageContent } from '../api'
 import { prepareImages, type SealedImages } from '../imageBundle'
@@ -235,6 +236,7 @@ function Conversation({ workspace, agent, name, state, events, snapshot }: {
             {snapshot?.failure_code && ' · ' + snapshot.failure_code}
             {snapshot?.recovery_attempts ? ' · Recovery ' + snapshot.recovery_attempts : ''}
           </aside>}
+          {details && <Usage workspace={workspace} agent={agent} />}
           {details && <AgentJobs workspace={workspace} agent={agent} calls={events.calls} />}
         </div>
       </header>

@@ -49,7 +49,7 @@ async function request(path: string, init?: RequestInit): Promise<Response> {
   return res
 }
 
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
+export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await request(path, init)
   if (res.status === 204) {
     return undefined as T

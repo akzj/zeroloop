@@ -20,6 +20,7 @@ import (
 var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$`)
 
 type Session struct {
+	meter            *usageMeter
 	sealedInbox      bool
 	closeModel       func()
 	tempDir          string
@@ -31,6 +32,9 @@ type Session struct {
 }
 
 func Open(ctx context.Context, c Config) (*Session, error) {
+	if c.MeterUsage {
+		c.meter = &usageMeter{origin: c.ToolBaseURL, client: c.ToolHTTP, model: c.Model}
+	}
 	model, update, closeModel, err := directModel(c)
 	if err != nil {
 		return nil, err
@@ -40,7 +44,11 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 		closeModel()
 		return nil, err
 	}
-	s := &Session{sealedInbox: c.Images != nil, closeModel: closeModel, tempDir: tempDir, st: st, contextWindow: c.ContextWindow, autoCompactLimit: c.AutoCompactLimit}
+	if c.meter != nil {
+		c.meter.store = st
+		c.meter.start(ctx)
+	}
+	s := &Session{meter: c.meter, sealedInbox: c.Images != nil, closeModel: closeModel, tempDir: tempDir, st: st, contextWindow: c.ContextWindow, autoCompactLimit: c.AutoCompactLimit}
 	guard := &guardedModel{Model: model, images: c.Images, allowed: make(map[string]bool)}
 	for _, tool := range agentToolDefinitions(c) {
 		guard.allowed[tool.name] = true
@@ -67,6 +75,10 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 		ReportRunFailure: reportFailure,
 	})
 	if err != nil {
+		if c.meter != nil {
+			c.meter.stop()
+			<-c.meter.done
+		}
 		closeModel()
 		if tempDir != "" {
 			_ = os.RemoveAll(tempDir)
@@ -230,6 +242,10 @@ func (s *Session) Close(ctx context.Context) error {
 	}
 	if err := s.eng.Close(ctx); err != nil {
 		return err
+	}
+	if s.meter != nil {
+		s.meter.stop()
+		<-s.meter.done
 	}
 	s.closeModel()
 	if s.tempDir != "" {

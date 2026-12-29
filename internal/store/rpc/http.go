@@ -18,6 +18,7 @@ import (
 // Backend is the complete set of capabilities required to mount Store RPC.
 // Only service composition needs the union. Consumers use narrower contracts.
 type Backend interface {
+	Usage(context.Context, storeprotocol.UsageQuery) (storeprotocol.UsageReport, error)
 	storeprotocol.Readiness
 	nodeStore
 	policyStore
@@ -64,6 +65,7 @@ type jobStore interface {
 func Handler(s Backend) http.Handler {
 	m := dispatchRoutes(s)
 	bind(m, "ready", func(ctx context.Context, _ struct{}) (struct{}, error) { return struct{}{}, s.Ready(ctx) })
+	bind(m, "usage", s.Usage)
 	bindNodes(m, s)
 	bindPolicy(m, s)
 	bindChat(m, s)

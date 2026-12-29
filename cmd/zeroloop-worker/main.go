@@ -122,6 +122,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	if strings.HasPrefix(centerBase, "wss://") {
 		httpOrigin = "https://" + strings.TrimPrefix(centerBase, "wss://")
 	}
+	cfg.MeterUsage = true
 	cfg.ToolHTTP, cfg.ToolBaseURL = httpClient, httpOrigin
 	if *storeNetwork != "" {
 		directory, err := storeclient.Connect("", *storeNetwork)

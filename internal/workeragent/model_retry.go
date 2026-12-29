@@ -104,7 +104,7 @@ func (m *guardedModel) request(ctx context.Context, in engine.ModelInput) (engin
 			return engine.ModelOutput{}, err
 		}
 		start := time.Now()
-		out, err := m.Model.Generate(ctx, in)
+		out, err := m.Model.Generate(withAttempt(ctx, in.Agent, "inference", attempt), in)
 		sent := len(out.Exchange.Request) > 0
 		out.Exchange = modelcontext.Exchange{}
 		attrs := []any{"workspace_id", in.Agent.WorkspaceID, "agent_id", in.Agent.AgentID, "turn", in.Turn, "attempt", attempt, "duration_ms", time.Since(start).Milliseconds()}

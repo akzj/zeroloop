@@ -114,6 +114,10 @@ func jobsGetHandler(web *centeroidc.Web, st *storeclient.Client) http.HandlerFun
 // ownerJobDetails is the metadata slice of owner access. Content grants will
 // be issued separately; this response never carries sealed envelopes or keys.
 type ownerJobDetails struct {
+	TimedOut            bool                   `json:"timed_out,omitempty"`
+	TimeoutSec          int                    `json:"timeout_sec,omitempty"`
+	Dispatched          time.Time              `json:"dispatched_at,omitzero"`
+	Deadline            time.Time              `json:"lease_until,omitzero"`
 	CancelRequested     bool                   `json:"cancel_requested,omitempty"`
 	Cancelled           bool                   `json:"cancelled,omitempty"`
 	ExecutorEnvironment string                 `json:"executor_environment,omitempty"`
@@ -158,6 +162,12 @@ func serveOwnerJobDetails(out http.ResponseWriter, r *http.Request, owner center
 		return
 	}
 	details := ownerJobDetails{CancelRequested: job.CancelRequested, Cancelled: job.Result.Cancelled, ExecutorEnvironment: job.ExecutorEnvironment, State: job.State, ContentRef: job.Spec.ContentRef, SnapshotBytes: job.OutputBytes}
+	details.TimeoutSec = job.Spec.TimeoutSec
+	details.TimedOut = job.Result.TimedOut
+	if !job.StartBy.IsZero() {
+		details.Dispatched = job.StartBy.Add(-centerprotocol.ExecutorStartWindow)
+		details.Deadline = job.Deadline
+	}
 	if job.State == storeprotocol.Finished {
 		details.LogsRef = job.Result.LogsRef
 		details.ExitCode = &job.Result.ExitCode

@@ -48,6 +48,9 @@ type JobClient struct {
 var errSubmissionUnknown = errors.New("job submission outcome unknown")
 
 func (c *JobClient) SubmitShell(ctx context.Context, ref engine.AgentRef, executorID, input, sourceID, jobID string) (string, error) {
+	return c.submitShell(ctx, ref, executorID, input, sourceID, jobID, 600)
+}
+func (c *JobClient) submitShell(ctx context.Context, ref engine.AgentRef, executorID, input, sourceID, jobID string, timeout int) (string, error) {
 	if c == nil || c.HTTP == nil || c.KeyService == nil || c.BaseURL == "" || len(c.SignKey) != ed25519.PrivateKeySize || !centeridentity.ValidNodeID(c.WorkerID) {
 		return "", errors.New("job client unavailable")
 	}
@@ -66,7 +69,7 @@ func (c *JobClient) SubmitShell(ctx context.Context, ref engine.AgentRef, execut
 	if err != nil {
 		return "", err
 	}
-	payload := centertask.Payload{
+	payload := centertask.Payload{TimeoutSec: timeout,
 		WorkerID: c.WorkerID, Purpose: contentRef, Version: centertask.VersionShellV1,
 		ContentHash: centertask.HashContent(sealed.SignedBytes()),
 		Permission:  contentRef, TargetID: executorID, JobID: jobID,

@@ -48,7 +48,7 @@ func TestOutboxRetriesSameCiphertextAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := resultOutbox{client: server.Client(), origin: server.URL, dir: dir}
-	if err := first.save(offer, 130, true, env); err != nil {
+	if err := first.save(offer, 130, true, false, env); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := uploadSealedLogs(t.Context(), first.client, first.origin, offer.JobID, env); err == nil {

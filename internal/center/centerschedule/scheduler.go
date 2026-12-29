@@ -36,6 +36,10 @@ func (c *Connection) uncertain(ctx context.Context, jobID, dispatchID string, ca
 	return errors.Join(cause, err)
 }
 
+func (c *Connection) Heartbeat(ctx context.Context, job, id string) error {
+	_, err := c.store.Heartbeat(ctx, storeprotocol.DispatchRequest{Session: c.session, JobID: job, DispatchID: id})
+	return err
+}
 func (c *Connection) Acknowledge(ctx context.Context, jobID, dispatchID string) (storeprotocol.Job, error) {
 	return c.store.Acknowledge(ctx, c.session, jobID, dispatchID)
 }

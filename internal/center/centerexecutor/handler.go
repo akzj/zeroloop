@@ -152,6 +152,13 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				stopDispatch.Do(func() { close(drain) })
 				continue
 			}
+			if frame.Type == "heartbeat" {
+				if err := c.Heartbeat(ctx, frame.JobID, frame.DispatchID); err != nil {
+					done <- err
+					return
+				}
+				continue
+			}
 			if frame.Type == "received" {
 				if _, err := c.Acknowledge(ctx, frame.JobID, frame.DispatchID); err != nil {
 					done <- err
@@ -159,7 +166,7 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 				continue
 			}
-			stored, err := c.Finish(ctx, frame.JobID, frame.DispatchID, storeprotocol.Result{Cancelled: frame.Result.Cancelled, ExitCode: *frame.Result.ExitCode, LogsRef: frame.Result.LogsRef})
+			stored, err := c.Finish(ctx, frame.JobID, frame.DispatchID, storeprotocol.Result{TimedOut: frame.Result.TimedOut, Cancelled: frame.Result.Cancelled, ExitCode: *frame.Result.ExitCode, LogsRef: frame.Result.LogsRef})
 			if err != nil {
 				done <- err
 				return
@@ -261,7 +268,7 @@ func decodeReply(kind websocket.MessageType, data []byte) (centerprotocol.Execut
 	if f.JobID == "" || f.DispatchID == "" {
 		return f, bad
 	}
-	if f.Type == "received" && f.Result == nil {
+	if (f.Type == "received" || f.Type == "heartbeat") && f.Result == nil {
 		return f, nil
 	}
 	if f.Type == "result" && f.Result != nil && f.Result.ExitCode != nil {
@@ -290,7 +297,7 @@ func recoverResults(ctx context.Context, ws *websocket.Conn, c *centerschedule.C
 		if err != nil || frame.Type != "result" {
 			return errors.New("invalid result recovery message")
 		}
-		stored, err := c.Finish(ctx, frame.JobID, frame.DispatchID, storeprotocol.Result{Cancelled: frame.Result.Cancelled, ExitCode: *frame.Result.ExitCode, LogsRef: frame.Result.LogsRef})
+		stored, err := c.Finish(ctx, frame.JobID, frame.DispatchID, storeprotocol.Result{TimedOut: frame.Result.TimedOut, Cancelled: frame.Result.Cancelled, ExitCode: *frame.Result.ExitCode, LogsRef: frame.Result.LogsRef})
 		if err == nil {
 			slog.Info("job.result_recovered", "job_id", frame.JobID, "dispatch_id", frame.DispatchID, "cancelled", stored.Result.Cancelled)
 		}

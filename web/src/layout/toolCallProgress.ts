@@ -16,6 +16,7 @@ export function jobProgress(state?: string, requested?: boolean, cancelled?: boo
 }
 
 export function toolCallProgress(call: ToolCall) {
+  if (call.job_timed_out) return { state: 'Timed out', active: false, failed: true }
   const job = jobProgress(call.job_state, call.job_cancel_requested, call.job_cancelled, call.job_exit_code)
   if (job) return job
   if (call.state === 'running') return { state: 'Calling tool', active: true, failed: false }

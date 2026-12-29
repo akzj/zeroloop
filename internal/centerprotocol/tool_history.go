@@ -24,6 +24,7 @@ type ToolCall struct {
 	Recipient          string        `json:"recipient,omitempty"`
 	JobState           JobState      `json:"job_state,omitempty"`
 	JobCancelRequested bool          `json:"job_cancel_requested,omitempty"`
+	JobTimedOut        bool          `json:"job_timed_out,omitempty"`
 	JobCancelled       bool          `json:"job_cancelled,omitempty"`
 	JobOutputBytes     int           `json:"job_output_bytes,omitempty"`
 	JobExitCode        *int          `json:"job_exit_code,omitempty"`

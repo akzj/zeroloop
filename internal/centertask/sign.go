@@ -21,6 +21,7 @@ var (
 // Payload is the exact byte layout that Workers sign. Center must not rebuild
 // it from mutable JSON wrappers.
 type Payload struct {
+	TimeoutSec  int
 	WorkerID    string
 	Purpose     string
 	Version     string
@@ -34,6 +35,9 @@ type Payload struct {
 
 func (p Payload) Canonical() ([]byte, error) {
 	if !centeridentity.ValidNodeID(p.WorkerID) || p.Purpose == "" || p.Version == "" || p.Permission == "" || p.TargetID == "" || p.JobID == "" || p.ExpiresAt.IsZero() {
+		return nil, ErrInvalid
+	}
+	if p.TimeoutSec < 0 || p.TimeoutSec > 7200 {
 		return nil, ErrInvalid
 	}
 	var b []byte
@@ -54,6 +58,9 @@ func (p Payload) Canonical() ([]byte, error) {
 	var exp [8]byte
 	binary.BigEndian.PutUint64(exp[:], uint64(p.ExpiresAt.UTC().Unix()))
 	b = append(b, exp[:]...)
+	if p.TimeoutSec != 0 {
+		b = binary.BigEndian.AppendUint32(b, uint32(p.TimeoutSec))
+	}
 	return b, nil
 }
 

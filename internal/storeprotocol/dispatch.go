@@ -20,6 +20,7 @@ type Dispatch interface {
 	Expire(ctx context.Context) (int, error)
 	Job(ctx context.Context, id string) (Job, error)
 	PrepareDispatch(context.Context, DispatchRequest) (PreparedDispatch, error)
+	Heartbeat(context.Context, DispatchRequest) (struct{}, error)
 	Acknowledge(ctx context.Context, session Session, jobID, dispatchID string) (Job, error)
 	MarkUnknown(ctx context.Context, session Session, jobID, dispatchID string) (Job, error)
 	Finish(ctx context.Context, session Session, jobID, dispatchID string, result Result) (Job, error)

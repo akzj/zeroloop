@@ -12,6 +12,7 @@ const (
 // Envelope is the opaque Worker-signed unit Center forwards without rebuilding
 // Canonical bytes from mutable wrappers.
 type Envelope struct {
+	TimeoutSec  int       `json:"timeout_sec,omitempty"`
 	WorkerID    string    `json:"worker_id"`
 	Purpose     string    `json:"purpose"`
 	Version     string    `json:"version"`
@@ -26,7 +27,7 @@ type Envelope struct {
 
 func (e Envelope) Payload() Payload {
 	return Payload{
-		WorkerID: e.WorkerID, Purpose: e.Purpose, Version: e.Version,
+		TimeoutSec: e.TimeoutSec, WorkerID: e.WorkerID, Purpose: e.Purpose, Version: e.Version,
 		ContentHash: e.ContentHash, ParamsHash: e.ParamsHash,
 		Permission: e.Permission, TargetID: e.TargetID, JobID: e.JobID,
 		ExpiresAt: e.ExpiresAt,
@@ -35,7 +36,7 @@ func (e Envelope) Payload() Payload {
 
 func NewEnvelope(p Payload, sig []byte) Envelope {
 	return Envelope{
-		WorkerID: p.WorkerID, Purpose: p.Purpose, Version: p.Version,
+		TimeoutSec: p.TimeoutSec, WorkerID: p.WorkerID, Purpose: p.Purpose, Version: p.Version,
 		ContentHash: p.ContentHash, ParamsHash: p.ParamsHash,
 		Permission: p.Permission, TargetID: p.TargetID, JobID: p.JobID,
 		ExpiresAt: p.ExpiresAt, Signature: append([]byte(nil), sig...),

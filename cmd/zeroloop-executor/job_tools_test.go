@@ -119,3 +119,14 @@ func TestShellExit130IsNotCancellation(t *testing.T) {
 		t.Fatalf("unexpected result: %+v", result)
 	}
 }
+
+func TestTimeoutNotExitCode(t *testing.T) {
+	r := runShellTimeout(t.Context(), t.TempDir(), "exit 124", new(jobOutput), time.Second)
+	if r.timedOut || r.code != 124 {
+		t.Fatal(r)
+	}
+	r = runShellTimeout(t.Context(), t.TempDir(), "exit 0", new(jobOutput), 0)
+	if !r.timedOut || r.code != 124 || r.cancelled {
+		t.Fatal(r)
+	}
+}

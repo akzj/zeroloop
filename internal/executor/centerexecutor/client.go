@@ -157,7 +157,29 @@ func (c *Client) RunWithDrain(ctx context.Context, changed <-chan struct{}) erro
 		if err := c.write(ctx, conn, map[string]string{"type": "received", "job_id": offer.JobID, "dispatch_id": offer.DispatchID}); err != nil {
 			return err
 		}
+		// Stop and join the heartbeat writer before sending a final result.
+		stopBeat := make(chan struct{})
+		beatDone := make(chan struct{})
+		go func() {
+			defer close(beatDone)
+			ticker := time.NewTicker(15 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-stopBeat:
+					return
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					if err := c.write(ctx, conn, map[string]string{"type": "heartbeat", "job_id": offer.JobID, "dispatch_id": offer.DispatchID}); err != nil {
+						return
+					}
+				}
+			}
+		}()
 		result, err := c.Execute(ctx, offer, payload)
+		close(stopBeat)
+		<-beatDone
 		if err != nil {
 			return err
 		}

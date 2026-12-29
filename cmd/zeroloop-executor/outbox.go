@@ -32,14 +32,15 @@ type pendingResult struct {
 	Offer     centerexecutor.Offer
 	Code      int
 	Cancelled bool
+	TimedOut  bool
 	Envelope  centersecret.Envelope
 }
 
-func (o resultOutbox) save(offer centerexecutor.Offer, code int, cancelled bool, env centersecret.Envelope) error {
+func (o resultOutbox) save(offer centerexecutor.Offer, code int, cancelled, timedOut bool, env centersecret.Envelope) error {
 	if !validJobID.MatchString(offer.JobID) {
 		return errors.New("invalid Job identifier")
 	}
-	return jsonfile.Write(filepath.Join(o.dir, offer.JobID+".json"), pendingResult{offer, code, cancelled, env})
+	return jsonfile.Write(filepath.Join(o.dir, offer.JobID+".json"), pendingResult{offer, code, cancelled, timedOut, env})
 }
 
 func (o resultOutbox) recover(ctx context.Context, report func(centerexecutor.Offer, centerprotocol.Result) error) error {
@@ -61,7 +62,7 @@ func (o resultOutbox) recover(ctx context.Context, report func(centerexecutor.Of
 		}
 		ref, err := uploadSealedLogs(ctx, o.client, o.origin, result.Offer.JobID, result.Envelope)
 		if err == nil {
-			err = report(result.Offer, centerprotocol.Result{ExitCode: result.Code, LogsRef: ref, Cancelled: result.Cancelled})
+			err = report(result.Offer, centerprotocol.Result{ExitCode: result.Code, LogsRef: ref, TimedOut: result.TimedOut, Cancelled: result.Cancelled})
 		}
 		var upload uploadError
 		if errors.Is(err, centerexecutor.ErrResultConflict) || errors.As(err, &upload) && upload.status == http.StatusConflict {

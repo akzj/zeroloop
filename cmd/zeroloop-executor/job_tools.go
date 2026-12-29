@@ -76,6 +76,7 @@ func (o *jobOutput) snapshot() string {
 }
 
 type executionResult struct {
+	timedOut  bool
 	cancelled bool
 	code      int
 	output    string
@@ -136,7 +137,10 @@ func trackJob(ctx context.Context, control jobControl, run func(context.Context,
 
 // runShell executes Bash in the Executor's host working directory.
 func runShell(ctx context.Context, dir, script string, out *jobOutput) executionResult {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	return runShellTimeout(ctx, dir, script, out, 10*time.Minute)
+}
+func runShellTimeout(ctx context.Context, dir, script string, out *jobOutput, timeout time.Duration) executionResult {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	run := exec.CommandContext(ctx, "/bin/bash", "--noprofile", "--norc", "-s")
 	run.Dir = dir
@@ -155,7 +159,7 @@ func runShell(ctx context.Context, dir, script string, out *jobOutput) execution
 	case errors.Is(ctx.Err(), context.Canceled):
 		return executionResult{code: 130, cancelled: true, output: out.snapshot()}
 	case ctx.Err() != nil:
-		code = 124
+		return executionResult{code: 124, timedOut: true, output: out.snapshot()}
 	case err != nil:
 		code = 125
 		fmt.Fprintln(out, err)

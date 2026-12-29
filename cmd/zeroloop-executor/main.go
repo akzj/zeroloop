@@ -79,6 +79,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	bindingRoot := flags.String("binding-root", "", "trusted HPKE binding signer public key PEM")
 	hpkeKey := flags.String("hpke-key", "", "Executor HPKE private key file")
 	outbox := flags.String("outbox", "", "directory for pending encrypted results")
+	maxTimeout := flags.Duration("max-job-timeout", 2*time.Hour, "maximum allowed shell timeout (1s-2h)")
 	shellDir := flags.String("shell-dir", ".", "host working directory for shell jobs")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -86,7 +87,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		}
 		return 2
 	}
-	if *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || *workerTrust == "" || *bindingRoot == "" || *hpkeKey == "" || *outbox == "" || flags.NArg() != 0 {
+	if *maxTimeout < time.Second || *maxTimeout > 2*time.Hour || *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || *workerTrust == "" || *bindingRoot == "" || *hpkeKey == "" || *outbox == "" || flags.NArg() != 0 {
 		flags.Usage()
 		return 2
 	}
@@ -94,7 +95,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		fmt.Fprintln(log, "-renew-url, -renew-ca and -node-ca must be configured together")
 		return 2
 	}
-	opts := connectOpts{
+	opts := connectOpts{maxTimeout: *maxTimeout,
 		renewal: renewal,
 		base:    *base, certFile: *certFile, keyFile: *keyFile, caFile: *caFile,
 		workerTrustPath: *workerTrust, replayFile: *replayFile,
@@ -110,6 +111,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 }
 
 type connectOpts struct {
+	maxTimeout                                                   time.Duration
 	renewal                                                      noderenewal.Options
 	bindingRoot, hpkeKey, outbox                                 string
 	base, certFile, keyFile, caFile, workerTrustPath, replayFile string
@@ -195,6 +197,13 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 			return nil
 		},
 		Execute: func(ctx context.Context, offer centerexecutor.Offer, p centertask.Payload) (centerprotocol.Result, error) {
+			timeout := time.Duration(p.TimeoutSec) * time.Second
+			if timeout == 0 {
+				timeout = 2 * time.Minute
+			} // legacy signed task
+			if opts.maxTimeout > 0 && timeout > opts.maxTimeout {
+				return centerprotocol.Result{ExitCode: 125}, nil
+			}
 			if p.TargetID == "" || p.Permission == "" {
 				return centerprotocol.Result{}, centertask.ErrInvalid
 			}
@@ -223,7 +232,7 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 				if err := centerprotocol.ValidateShell(input); err != nil {
 					return executionResult{code: 125, output: err.Error()}
 				}
-				return runShell(runCtx, shellDir, input, out)
+				return runShellTimeout(runCtx, shellDir, input, out, timeout)
 			})
 			if err != nil {
 				return centerprotocol.Result{}, err
@@ -236,7 +245,7 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 			if err != nil {
 				return centerprotocol.Result{}, err
 			}
-			if err := outbox.save(offer, result.code, result.cancelled, env); err != nil {
+			if err := outbox.save(offer, result.code, result.cancelled, result.timedOut, env); err != nil {
 				return centerprotocol.Result{}, err
 			}
 			if err := mirrorSealedLogs(opts, offer.JobID, env); err != nil {
@@ -246,7 +255,7 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 			if err != nil {
 				return centerprotocol.Result{}, err
 			}
-			return centerprotocol.Result{ExitCode: result.code, LogsRef: logsRef, Cancelled: result.cancelled}, nil
+			return centerprotocol.Result{ExitCode: result.code, LogsRef: logsRef, TimedOut: result.timedOut, Cancelled: result.cancelled}, nil
 		},
 	}
 	if err := edgeauth.SignedCall(ctx, httpClient, origin, edgeauth.BindPath, edgeauth.Bind, cert, private.PublicKey().Bytes(), &struct{}{}); err != nil {

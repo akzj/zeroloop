@@ -184,6 +184,7 @@ export type ToolCall = {
   recipient?: string
   job_state?: string
   job_cancel_requested?: boolean
+  job_timed_out?: boolean
   job_cancelled?: boolean
   job_exit_code?: number
   job_output_bytes?: number
@@ -230,6 +231,10 @@ export function postMessage(workspaceId: string, agentId: string, id: string, im
 }
 
 export type OwnerJobDetails = {
+  timeout_sec?: number
+  timed_out?: boolean
+  dispatched_at?: string
+  lease_until?: string
   cancel_requested?: boolean
   cancelled?: boolean
   executor_environment?: string

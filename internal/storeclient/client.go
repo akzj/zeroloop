@@ -175,6 +175,9 @@ func (c *Client) PrepareDispatch(ctx context.Context, q storeprotocol.DispatchRe
 	return call[storeprotocol.PreparedDispatch](ctx, c, "prepare-dispatch", q)
 }
 
+func (c *Client) Heartbeat(ctx context.Context, q storeprotocol.DispatchRequest) (struct{}, error) {
+	return call[struct{}](ctx, c, "heartbeat", q)
+}
 func (c *Client) Acknowledge(ctx context.Context, s storeprotocol.Session, job, id string) (storeprotocol.Job, error) {
 	return call[storeprotocol.Job](ctx, c, "acknowledge", storeprotocol.DispatchRequest{Session: s, JobID: job, DispatchID: id})
 }

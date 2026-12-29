@@ -73,6 +73,12 @@ export function ToolPreviewCard({ id, anchor, cardRef, call, workspace, agent, s
     }
   }, [anchor, cardRef])
 
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (call.job_state !== 'accepted') return
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [call.job_state])
   const exitCode = job?.exit_code ?? call.job_exit_code
   return createPortal(
     <div ref={cardRef} className={styles.toolPreview} id={id} role="region" aria-label={`${call.name} details`}
@@ -91,6 +97,8 @@ export function ToolPreviewCard({ id, anchor, cardRef, call, workspace, agent, s
         {call.finished_at && <span>Tool returned <time dateTime={call.finished_at}>{new Date(call.finished_at).toLocaleString()}</time></span>}
         {call.executor_id && <span>Executor <code>{call.executor_id}</code>{job?.executor_environment && ` · ${job.executor_environment}`}</span>}
         {call.recipient && <span>Recipient <code>{call.recipient}</code></span>}
+        {job?.timeout_sec && <span>Execution limit {job.timeout_sec}s
+          {job.dispatched_at && call.job_state === 'accepted' && ` · ${Math.max(0, Math.floor((now - Date.parse(job.dispatched_at)) / 1000))}s since dispatch`}</span>}
         {jobId && <span>Job <code>{jobId}</code></span>}
       </div>
       {call.job_state === 'result_unknown' && (

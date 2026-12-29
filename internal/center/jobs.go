@@ -58,6 +58,7 @@ func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedu
 			Authorization: body.Authorization,
 		}
 		env := body.Envelope
+		spec.TimeoutSec = env.TimeoutSec
 		sealedEnv := body.Sealed
 		operation := spec.Authorization.Operation
 		scope, err := resolve(r.Context(), storeprotocol.ChatOrigin{

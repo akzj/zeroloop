@@ -33,8 +33,9 @@ type toolClient struct {
 }
 
 type toolRequest struct {
-	Ref    *centerprotocol.ImageRef `json:"ref,omitempty"`
-	Sealed []byte                   `json:"sealed,omitempty"`
+	shellTimeout int
+	Ref          *centerprotocol.ImageRef `json:"ref,omitempty"`
+	Sealed       []byte                   `json:"sealed,omitempty"`
 	centerprotocol.JobWait
 	Cursor string `json:"cursor,omitempty"`
 	centerprotocol.ChatRef
@@ -45,6 +46,7 @@ type toolRequest struct {
 	DeliveryID string `json:"delivery_id"`
 }
 type jobStatus struct {
+	TimedOut        bool                    `json:"timed_out,omitempty"`
 	ID              string                  `json:"job_id"`
 	ExecutorID      string                  `json:"executor_id"`
 	State           centerprotocol.JobState `json:"state"`
@@ -55,6 +57,7 @@ type jobStatus struct {
 func status(job centerprotocol.Job) jobStatus {
 	result := jobStatus{ID: job.Spec.ID, ExecutorID: job.Spec.ExecutorID, State: job.State, CancelRequested: job.CancelRequested}
 	if job.State == centerprotocol.Finished {
+		result.TimedOut = job.Result.TimedOut
 		result.ExitCode = &job.Result.ExitCode
 		if job.Result.Cancelled {
 			result.State = centerprotocol.Cancelled
@@ -288,6 +291,12 @@ func (t agentTools) runTool(ctx context.Context, ref engine.AgentRef, d engine.D
 		if err := centerprotocol.ValidateShell(args.Shell); err != nil {
 			return nil, fmt.Errorf("%w: %s", errToolInput, err)
 		}
+		if args.Timeout != nil {
+			if *args.Timeout < 1 || *args.Timeout > 7200 {
+				return nil, errToolInput
+			}
+			q.shellTimeout = *args.Timeout
+		}
 		job, err := t.submitJob(ctx, d, q, args.Shell)
 		if err != nil {
 			return nil, err
@@ -347,7 +356,10 @@ func (t agentTools) submitJob(ctx context.Context, d engine.Delivery, q toolRequ
 		}
 	}
 	ref := engine.AgentRef{WorkspaceID: engine.WorkspaceID(q.WorkspaceID), AgentID: engine.AgentID(q.AgentID)}
-	if _, err := t.jobs.SubmitShell(ctx, ref, q.ExecutorID, input, d.SourceEventID, q.JobID); err != nil {
+	if q.shellTimeout == 0 {
+		q.shellTimeout = 600
+	}
+	if _, err := t.jobs.submitShell(ctx, ref, q.ExecutorID, input, d.SourceEventID, q.JobID, q.shellTimeout); err != nil {
 		if t.control == nil || check() != nil {
 			// A new tool call would allocate a different execution ID. Preserve this one.
 			if errors.Is(err, errSubmissionUnknown) {
@@ -467,7 +479,7 @@ func agentToolDefinitions(c Config) []toolDefinition {
 	if c.ToolHTTP != nil && c.Jobs != nil {
 		tools = append(tools,
 			toolDefinition{centerprotocol.ToolExecCommand, fmt.Sprintf("Run Bash in the authorized Executor's host working directory. Multiline scripts and here-documents are accepted, up to %d KiB of script text. After submission, waits up to %s for completion. Returns up to 8 KiB; longer terminal output includes separate head and tail. Use query_job_output for diagnostics.", centerprotocol.MaxShellBytes>>10, execCommandWait), schema(map[string]any{
-				"executor_id": text, "shell": text,
+				"executor_id": text, "shell": text, "timeout_sec": map[string]any{"type": []string{"integer", "null"}, "description": "Execution timeout 1–7200 seconds. null uses 600 seconds."},
 				"intent": map[string]string{"type": "string", "description": fmt.Sprintf("One plain-language sentence, up to %d characters, explaining what this command will do. Use the user's language and omit credentials.", centerprotocol.MaxExecIntentChars)},
 			})},
 			toolDefinition{centerprotocol.ToolListExecutors, "List authorized Executors, environments, purposes, allowed operations and temporary expiry times. Refresh before selecting a machine for a new request and after access changes.", schema(map[string]any{})},

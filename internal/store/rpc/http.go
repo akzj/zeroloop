@@ -240,6 +240,7 @@ func dispatchRoutes(s storeprotocol.Dispatch) *http.ServeMux {
 	bind(m, "job", func(ctx context.Context, q storeprotocol.LookupRequest) (storeprotocol.Job, error) {
 		return s.Job(ctx, q.Key)
 	})
+	bind(m, "heartbeat", s.Heartbeat)
 	bind(m, "prepare-dispatch", s.PrepareDispatch)
 	bind(m, "acknowledge", func(ctx context.Context, q storeprotocol.DispatchRequest) (storeprotocol.Job, error) {
 		return s.Acknowledge(ctx, q.Session, q.JobID, q.DispatchID)

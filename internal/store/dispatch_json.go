@@ -52,12 +52,12 @@ func (s snapshot) validDispatch() bool {
 }
 
 func validJobSpec(s storeprotocol.JobSpec) bool {
-	return validID.MatchString(s.ID) && validID.MatchString(s.ExecutorID) && validID.MatchString(s.ContentRef) && (s.SourceEventID == "" || (validID.MatchString(s.SourceEventID) && s.Authorization.Valid())) &&
+	return s.TimeoutSec >= 0 && s.TimeoutSec <= 7200 && validID.MatchString(s.ID) && validID.MatchString(s.ExecutorID) && validID.MatchString(s.ContentRef) && (s.SourceEventID == "" || (validID.MatchString(s.SourceEventID) && s.Authorization.Valid())) &&
 		(s.Authorization == (centerpolicy.Request{}) || (s.Authorization.Valid() && s.Authorization.ExecutorID == s.ExecutorID))
 }
 
 func validJobResult(r storeprotocol.Result) bool {
-	return r.ExitCode >= 0 && r.ExitCode <= 255 && (r.LogsRef == "" || validID.MatchString(r.LogsRef))
+	return !(r.Cancelled && r.TimedOut) && r.ExitCode >= 0 && r.ExitCode <= 255 && (r.LogsRef == "" || validID.MatchString(r.LogsRef))
 }
 
 func (j *JSON) Attach(ctx context.Context, executorID, centerID string) (storeprotocol.Session, error) {

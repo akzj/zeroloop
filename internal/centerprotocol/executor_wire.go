@@ -29,6 +29,7 @@ type ExecutorReply struct {
 	JobID      string `json:"job_id"`
 	DispatchID string `json:"dispatch_id"`
 	Result     *struct {
+		TimedOut  bool   `json:"timed_out,omitempty"`
 		Cancelled bool   `json:"cancelled,omitempty"`
 		ExitCode  *int   `json:"exit_code"`
 		LogsRef   string `json:"logs_ref"`

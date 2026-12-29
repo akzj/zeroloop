@@ -41,3 +41,22 @@
 3. Center 注册页每 4 秒刷新待核验记录，逐字比对终端显示的 32 位十六进制指纹，只核验对应机器。若出现多条申请，不要按先后顺序选择。确认后安装链接关闭，仅选定的 CSR 可在 5 分钟领取窗口内取回证书。安装器自动开启前台连接，运行时启用证书续期。
 4. Center Admin 每 5 秒刷新机器连接状态。在线不等于授权。管理员先给用户授权，再由用户在各 Agent 的 Executor access 中启用。
 5. 退出后使用 `~/.zeroloop-executor/zeroloop-executor start` 重启。默认工作目录为 `~/.zeroloop-executor/work`，不是沙箱；Shell 权限来自本地运行账户。此版本不自动安装系统服务，不覆盖已有节点身份。
+
+## 可选的用户服务
+
+使用完成 join 的同一普通账户，先停止前台进程。安装后立即启动。Linux 需要运行中的 systemd 用户管理器，macOS 需要图形登录会话。服务不会自动开启 Linux linger。
+
+```sh
+cd ~/.zeroloop-executor
+./zeroloop-executor service install
+./zeroloop-executor service status
+./zeroloop-executor service stop
+./zeroloop-executor service start
+./zeroloop-executor service restart
+./zeroloop-executor service uninstall
+```
+
+- Linux 生成用户配置目录下的 `systemd/user/zeroloop-executor.service`，通过 `journalctl --user -u zeroloop-executor` 看日志。
+- macOS 生成 `~/Library/LaunchAgents/com.zeroloop.executor.plist`。运行日志保留在安装目录的 `executor.log` 和 `executor.log.1`，各最多 4 MiB。
+- 同一 outbox 只能有一个运行实例。退出信号触发停止接收新任务，最多给当前连接 30 秒回传结果。若超出宽限期，尚未完成的任务可能显示结果未知。重启会补交已持久化的结果，不重跑命令。
+- 卸载保留安装目录、身份、工作目录和待提交结果。手改过的服务文件需自行核对，命令会拒绝覆盖和删除。

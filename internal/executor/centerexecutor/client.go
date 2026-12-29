@@ -18,10 +18,12 @@ var ErrResultConflict = errors.New("Executor result conflicts with committed dis
 
 // Client receives complete jobs over the Center Executor WebSocket.
 type Client struct {
-	HTTP    *http.Client
-	BaseURL string // https://loopback-or-private/host:port
-	Verify  func(centertask.Payload, []byte) error
-	Execute func(context.Context, Offer, centertask.Payload) (centerprotocol.Result, error)
+	// Stopping prevents accepting new work while an active result drains.
+	Stopping <-chan struct{}
+	HTTP     *http.Client
+	BaseURL  string // https://loopback-or-private/host:port
+	Verify   func(centertask.Payload, []byte) error
+	Execute  func(context.Context, Offer, centertask.Payload) (centerprotocol.Result, error)
 	// Replay rejects relaunch of the same job ID. Nil defaults to an in-memory guard.
 	Replay      centertask.ReplayGuard
 	Recover     func(context.Context, func(Offer, centerprotocol.Result) error) error
@@ -72,6 +74,11 @@ func (c *Client) RunWithDrain(ctx context.Context, changed <-chan struct{}) erro
 		}); err != nil {
 			return err
 		}
+	}
+	select {
+	case <-c.Stopping:
+		return nil
+	default:
 	}
 	if err := c.write(ctx, conn, map[string]string{"type": "ready"}); err != nil {
 		return err
@@ -124,6 +131,11 @@ func (c *Client) RunWithDrain(ctx context.Context, changed <-chan struct{}) erro
 		offer := Offer{
 			JobID: frame.JobID, DispatchID: frame.DispatchID, ContentRef: frame.ContentRef,
 			Sealed: frame.Sealed, StartBy: *frame.StartBy, Cancelled: received.cancellation(frame.JobID, frame.DispatchID),
+		}
+		select {
+		case <-c.Stopping:
+			return c.finish(ctx, conn, read, offer, centerprotocol.Result{ExitCode: 125})
+		default:
 		}
 		if !time.Now().Before(offer.StartBy) {
 			if err := c.finish(ctx, conn, read, offer, centerprotocol.Result{ExitCode: 125}); err != nil {

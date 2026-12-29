@@ -10,8 +10,8 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"github.com/akzj/zeroloop/internal/centersecret"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,6 +19,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/akzj/zeroloop/internal/centersecret"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/enrollmentprotocol"
@@ -32,6 +34,10 @@ func installedExecutor(ctx context.Context, args []string, log io.Writer) int {
 		return 1
 	}
 	dir := filepath.Join(home, ".zeroloop-executor")
+	if args[0] == "start" && os.Getenv("ZEROLOOP_SERVICE_LOG") == "1" {
+		log = &rollingLog{path: filepath.Join(dir, "executor.log")}
+		slog.SetDefault(slog.New(slog.NewJSONHandler(log, nil)).With("service", "executor"))
+	}
 	if args[0] == "join" && len(args) == 2 {
 		client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: servicehttp.NoRedirect}
 		if ca := os.Getenv("CURL_CA_BUNDLE"); ca != "" {

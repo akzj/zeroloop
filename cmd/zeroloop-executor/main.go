@@ -44,6 +44,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, log io.Writer) int {
+	if len(args) > 0 && args[0] == "service" {
+		return serviceCommand(ctx, args[1:], log)
+	}
 	if len(args) > 0 && (args[0] == "join" || args[0] == "start") {
 		return installedExecutor(ctx, args, log)
 	}
@@ -176,6 +179,11 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 	if err := os.MkdirAll(opts.outbox, 0700); err != nil {
 		return err
 	}
+	lock, err := lockExecutor(opts.outbox)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	if replayFile == "" {
 		replay, err = centertask.OpenFileReplay(filepath.Join(opts.outbox, "replay"))
 		if err != nil {
@@ -184,6 +192,7 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 	}
 	outbox := resultOutbox{client: httpClient, origin: origin, dir: opts.outbox}
 	client := &centerexecutor.Client{
+		Stopping:    ctx.Done(),
 		HTTP:        httpClient,
 		BaseURL:     origin,
 		Replay:      replay,
@@ -288,7 +297,7 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 			httpClient.CloseIdleConnections()
 		}
 		started := time.Now()
-		if err := client.RunWithDrain(ctx, changed); err != nil && ctx.Err() == nil {
+		if err := runConnection(ctx, changed, client.RunWithDrain); err != nil && ctx.Err() == nil {
 			fmt.Fprintln(log, "Executor connection:", err)
 		}
 		if time.Since(started) >= 10*time.Second {
@@ -393,4 +402,39 @@ func openSealedCommand(offer centerexecutor.Offer, p centertask.Payload, keys ma
 		return "", err
 	}
 	return string(plain), nil
+}
+
+// A signal requests the same dispatch boundary as certificate renewal. Only
+// shutdown has a hard grace deadline. The outer reconnect loop sees cancellation
+// immediately, while the existing connection can still confirm its last result.
+func runConnection(parent context.Context, changed <-chan struct{}, run func(context.Context, <-chan struct{}) error) error {
+	if err := parent.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
+	defer cancel()
+	drain := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-changed:
+			close(drain)
+			select {
+			case <-ctx.Done():
+				return
+			case <-parent.Done():
+			}
+		case <-parent.Done():
+			close(drain)
+		}
+		timer := time.NewTimer(30 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+		case <-timer.C:
+			cancel()
+		}
+	}()
+	return run(ctx, drain)
 }

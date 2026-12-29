@@ -166,6 +166,9 @@ func (t agentTools) handleTool(ctx context.Context, ref engine.AgentRef, deliver
 		message := "tool request failed"
 		if errors.As(err, &code) {
 			message = code.Error()
+			if code == http.StatusTooManyRequests && call.Name == centerprotocol.ToolExecCommand {
+				message = "Workspace job limit reached. Wait for existing jobs to finish before submitting new work."
+			}
 		}
 		if errors.Is(err, errToolInput) {
 			message = err.Error()

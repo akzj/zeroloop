@@ -106,6 +106,8 @@ func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedu
 		job, err := store.SubmitSealedJob(r.Context(), storeprotocol.SealedJobSubmission{Spec: spec, Envelope: raw, Content: sealedEnv})
 		if err != nil {
 			switch {
+			case errors.Is(err, storeprotocol.ErrJobBudget):
+				http.Error(out, "workspace job limit reached", http.StatusTooManyRequests)
 			case errors.Is(err, centerpolicy.ErrDenied), errors.Is(err, storeprotocol.ErrInvalid),
 				errors.Is(err, storeprotocol.ErrConflict), errors.Is(err, storeprotocol.ErrFenced):
 				http.Error(out, "job denied", http.StatusConflict)

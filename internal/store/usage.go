@@ -13,6 +13,11 @@ import (
 	sp "github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
+type dayKey struct {
+	sp.ChatRef
+	Day string
+}
+
 type usageKey struct {
 	Owner centerpolicy.Subject
 	sp.ChatRef
@@ -33,6 +38,12 @@ func (j *JSON) indexUsage(e usageEntry) {
 		j.runs[key] = totals
 	}
 	k := usageKey{e.Owner, r.ChatRef, sp.UsageDay(r.Created), r.Model, r.Purpose}
+	for _, ref := range []sp.ChatRef{r.ChatRef, {WorkspaceID: r.WorkspaceID}} {
+		d := dayKey{ref, k.Day}
+		t := j.daily[d]
+		t.Add(r.Totals())
+		j.daily[d] = t
+	}
 	v := j.usage[k]
 	v.Add(r.Totals())
 	j.usage[k] = v
@@ -41,6 +52,7 @@ func (j *JSON) indexUsage(e usageEntry) {
 // One immutable file per attempt is both the deduplication receipt and the
 // authoritative ledger. Daily aggregates are rebuilt without touching dispatch.
 func (j *JSON) openUsage() error {
+	j.daily = make(map[dayKey]sp.Totals)
 	j.runs = make(map[runKey]sp.Totals)
 	j.usage = make(map[usageKey]sp.Totals)
 	dir := j.path + ".usage"

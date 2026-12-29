@@ -57,7 +57,7 @@ func (j *JSON) SubmitSealedJob(ctx context.Context, q storeprotocol.SealedJobSub
 		return storeprotocol.Job{}, storeprotocol.ErrConflict
 	}
 	if maxJobs > 0 && j.activeJobs(auth.WorkspaceID) >= maxJobs {
-		return storeprotocol.Job{}, storeprotocol.ErrConflict
+		return storeprotocol.Job{}, storeprotocol.ErrJobBudget
 	}
 	job := storeprotocol.Job{ExecutorEnvironment: j.state.ExecutorProfiles[q.Spec.ExecutorID].Environment, Spec: q.Spec, State: storeprotocol.Pending}
 	next := j.state

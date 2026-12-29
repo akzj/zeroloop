@@ -17,7 +17,7 @@ func workerUsage(id *centeridentity.Authenticator, st *storeclient.Client) http.
 			return
 		}
 		p, err := id.Verify(r.Context(), *r.TLS)
-		if err != nil {
+		if err != nil || p.Node().Role != centeridentity.Worker {
 			http.Error(w, "not admitted", 403)
 			return
 		}
@@ -57,7 +57,7 @@ func workerBudget(id *centeridentity.Authenticator, st *storeclient.Client) http
 			return
 		}
 		p, err := id.Verify(r.Context(), *r.TLS)
-		if err != nil {
+		if err != nil || p.Node().Role != centeridentity.Worker {
 			http.Error(w, "not admitted", 403)
 			return
 		}

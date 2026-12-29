@@ -29,6 +29,11 @@ func TestWorkerSignatureRejectsCenterTamperAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	tampered := p
+	tampered.TimeoutSec = 7200
+	if err := Verify(pub, tampered, sig, time.Now(), NewMemoryReplay()); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("deadline change accepted: %v", err)
+	}
+	tampered = p
 	tampered.ContentHash = HashContent([]byte("evil"))
 	if err := Verify(pub, tampered, sig, time.Now(), NewMemoryReplay()); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("tamper accepted: %v", err)

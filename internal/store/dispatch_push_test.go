@@ -66,3 +66,36 @@ func TestLeaseBoundedAndFenced(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestBudgetJobAdmission(t *testing.T) {
+	s, q := usageFixture(t)
+	ctx := t.Context()
+	if _, err := s.RegisterExecutor(ctx, "admin", "executor", "executor"); err != nil {
+		t.Fatal(err)
+	}
+	auth := centerpolicy.Request{User: q.Owner, WorkspaceID: "ws", AgentID: "a", ExecutorID: "executor", Operation: "shell"}
+	storetest.Authorize(t, s, auth)
+	b := storeprotocol.BudgetQuery{Owner: q.Owner, BudgetRequest: storeprotocol.BudgetRequest{ChatRef: storeprotocol.ChatRef{WorkspaceID: "ws"}}, Set: &storeprotocol.Budget{MaxJobs: 1}}
+	if _, err := s.Budget(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	submit := func(id string) error {
+		spec := storeprotocol.JobSpec{ID: id, ContentRef: "input" + id, ExecutorID: "executor", WorkerID: "node", Authorization: auth}
+		_, err := s.SubmitSealedJob(ctx, storeprotocol.SealedJobSubmission{Spec: spec, Envelope: []byte("{}"), Content: centersecret.Envelope{Nonce: []byte("n"), Ciphertext: []byte("s"), WrappedKey: []byte("k")}})
+		return err
+	}
+	for range 2 {
+		if err := submit("first"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := submit("second"); err != storeprotocol.ErrJobBudget {
+		t.Fatal(err)
+	}
+	if _, err := s.CancelAgentJob(ctx, storeprotocol.JobScope{User: q.Owner, WorkspaceID: "ws", AgentID: "a", ExecutorID: "executor"}, "first"); err != nil {
+		t.Fatal(err)
+	}
+	if err := submit("second"); err != nil {
+		t.Fatal(err)
+	}
+}

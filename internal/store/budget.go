@@ -70,13 +70,9 @@ func (j *JSON) Budget(ctx context.Context, q sp.BudgetQuery) (out sp.BudgetView,
 	now := j.now().In(sp.UsageZone)
 	today := sp.UsageDay(now)
 	out.ResetAt = time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, sp.UsageZone)
-	for k, v := range j.usage {
-		if k.Owner == ws.Owner && k.WorkspaceID == ws.ID && k.Day == today {
-			out.WorkspaceToday.Add(v)
-			if k.AgentID == q.AgentID {
-				out.AgentToday.Add(v)
-			}
-		}
+	out.WorkspaceToday = j.daily[dayKey{sp.ChatRef{WorkspaceID: ws.ID}, today}]
+	if q.AgentID != "" {
+		out.AgentToday = j.daily[dayKey{q.ChatRef, today}]
 	}
 	out.Run = j.runs[runKey{q.ChatRef, q.RunStarted.UTC()}]
 	return out, nil

@@ -7,6 +7,8 @@ import (
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 )
 
+var ErrJobBudget = errors.New("workspace job limit reached")
+
 var codes = []struct {
 	Err    error
 	Code   string
@@ -15,6 +17,7 @@ var codes = []struct {
 	{ErrInvalid, "invalid", http.StatusBadRequest},
 	{ErrFenced, "fenced", http.StatusForbidden},
 	{ErrNotFound, "not_found", http.StatusNotFound},
+	{ErrJobBudget, "job_budget", http.StatusTooManyRequests},
 	{ErrConflict, "conflict", http.StatusConflict},
 	{ErrUnavailable, "unavailable", http.StatusServiceUnavailable},
 }

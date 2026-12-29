@@ -31,6 +31,8 @@ const (
 )
 
 type Config struct {
+	IntentEnabled                               bool
+	PromptCacheBreakpoints                      bool
 	MeterUsage                                  bool
 	meter                                       *usageMeter
 	CompactTimeout                              time.Duration
@@ -57,6 +59,9 @@ func directModel(c Config) (engine.Model, engine.UpdateContext, func(), error) {
 	u, err := servicehttp.HTTPS(c.BaseURL)
 	if err != nil || u.RawPath != "" || strings.TrimSpace(c.Model) == "" || len(c.Model) > 256 || c.Timeout <= 0 || c.Timeout > 4*time.Minute {
 		return nil, nil, nil, errors.New("an explicit HTTPS model base URL, model name and timeout up to 4m are required")
+	}
+	if c.PromptCacheBreakpoints && c.Provider != "responses" {
+		return nil, nil, nil, errors.New("prompt cache breakpoints require Responses")
 	}
 	if c.Provider != "chat" && c.Provider != "responses" {
 		return nil, nil, nil, errors.New("provider must be chat or responses")
@@ -108,7 +113,11 @@ func directModel(c Config) (engine.Model, engine.UpdateContext, func(), error) {
 		svc := responses.NewResponseService(opts...)
 		effort := responses.ReasoningEffort(c.ReasoningEffort)
 		var agent *openairesponses.Model
-		agent, err = openairesponses.New(&svc, openairesponses.Options{Model: c.Model, ReasoningEffort: effort, Instructions: instructions, ContinuationInstruction: prompts.Continuation, WaitToolName: centerprotocol.ToolWait, Tools: respTools})
+		agent, err = openairesponses.New(&svc, openairesponses.Options{
+			Model: c.Model, ReasoningEffort: effort, CacheBreakpoints: c.PromptCacheBreakpoints,
+			Instructions: instructions, ContinuationInstruction: prompts.Continuation,
+			WaitToolName: centerprotocol.ToolWait, Tools: respTools,
+		})
 		model = agent
 		// Share TLS and connection pooling, but let compaction phase contexts
 		// bound HTTP calls independently of the ordinary inference timeout.
@@ -167,14 +176,15 @@ func (t boundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // guardedModel validates provider output without sharing state between Agent runs.
 type guardedModel struct {
-	images *ImageReader
+	images        *ImageReader
+	intentEnabled bool
 	engine.Model
 	allowed map[string]bool
 }
 
 func (m *guardedModel) Generate(ctx context.Context, in engine.ModelInput) (engine.ModelOutput, error) {
 	if in.History != nil {
-		in.History = imageHistory{in.History, m.images, in.Agent, in.LastModelInputThrough}
+		in.History = imageHistory{intentHistoryView(in.History, m.intentEnabled), m.images, in.Agent, in.LastModelInputThrough}
 	}
 	return m.request(ctx, in)
 }

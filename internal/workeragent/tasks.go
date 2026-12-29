@@ -14,16 +14,16 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/akzj/zeroloop/internal/centerprotocol"
-	"github.com/akzj/zeroloop/internal/storeprotocol"
-
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centertask"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/jsonfile"
 	"github.com/akzj/zeroloop/internal/keyservice"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
+	"github.com/akzj/zeroloop/internal/workeragent/intent"
 	"github.com/akzj/zeroloop/pkg/engine"
 )
 
@@ -132,6 +132,7 @@ func newJobID() (string, error) {
 }
 
 type agentTools struct {
+	applyIntent   func(context.Context, engine.AgentRef, engine.Delivery) error
 	replyKeys     replyKeyIssuer
 	jobs          *JobClient
 	post          func(context.Context, engine.AgentRef, engine.Event) (engine.EventSeq, error)
@@ -144,6 +145,10 @@ func (t agentTools) Handle(ctx context.Context, ref engine.AgentRef, d engine.De
 	case engine.AssistantMessage:
 		return nil // user-visible messages are explicit send_to effects
 	case engine.ToolCall:
+		// Only previously committed calls can reach here after disabling the tools.
+		if intent.IsTool(d.Message.ToolName) && t.applyIntent != nil {
+			return t.applyIntent(ctx, ref, d)
+		}
 		return t.handleTool(ctx, ref, d)
 	default:
 		return errors.New("unsupported Agent delivery")

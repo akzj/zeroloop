@@ -12,6 +12,31 @@ Chat Completions 和 Responses 共用 [prompts](../internal/workeragent/prompts/
 
 新增默认提示时，说明它补充了哪条环境事实、通信约定或安全规则。工具参数、输出范围、分页和副作用写在对应工具说明中。平台不预设开场、汇报频率、收尾格式、规划或委派步骤。Agent 个性化指令保留独立组合入口，当前未开放配置。
 
+## Agent 意图与缓存
+
+在 Worker 的 TOML 顶层或 JSON 配置中设置以下两个独立的布尔字段，重启 Worker 生效。TOML 字段要写在表头之前。
+
+```toml
+intent_enabled = true
+prompt_cache_breakpoints = true
+```
+
+`intent_enabled` 默认开启。每个 Agent 可以自行选择是否使用以下本地工具。它们不改变任务状态、权限或调度，也不额外请求模型提取意图。
+
+| 工具 | 语义 |
+|---|---|
+| `intent_set(id, parent_id, purpose, reason)` | `id=null` 新建，已有 ID 则替换整条记录并切换焦点。根节点的 `parent_id` 为 null。说明目的的 `purpose` 必填，简短关联原因 `reason` 可为 null。返回从根到焦点的路径。 |
+| `intent_get(id)` | 查看指定节点路径。传 null 返回全部活跃意图与焦点路径。查询不改变焦点。 |
+| `intent_clear(id)` | 移除叶节点。移除焦点时回到父节点。其他分支继续保留。 |
+
+每个 Agent 最多保留 16 个节点，目的和关联原因分别最多 240 个字符。允许多棵树，拒绝不存在的父节点和循环引用。工具结果与状态在同一份 Agent 记录中原子保存，沿用 Workspace 加密及 `-dev` 明文规则。意图内容进入模型上下文，不发布到 Center 工具历史或普通聊天。清除活跃意图不会抹除已经记录的历史。
+
+普通推理通过追加的工具结果看到意图路径。成功压缩时，在摘要旁保存一份固定快照。后续修改通过工具调用追加，不重写缓存前缀。已有的压缩阶段意图提取和 `exec_command.intent` 各自独立，开关不影响它们。
+
+**对照观察**时，将 `intent_enabled` 设为 `false`。Worker 隐藏三项工具、已有意图调用与对应结果、独立快照。已提交的本地调用仍会完成。重新开启后可通过 `intent_get` 访问原数据。普通对话或旧摘要中已提及的目的仍会保留。严谨对比建议从相同初始输入分别创建新 Agent，并保持模型、缓存设置和其他工具一致。
+
+`prompt_cache_breakpoints` 在 Responses 下默认开启。如果网关不支持显式缓存打点，请设为 `false`。普通推理会将稳定指令放在 input 开头的 developer 消息，在该消息及存在的工作记忆块末尾设置显式断点，同时保留隐式缓存。断点覆盖完整前缀，实际命中取决于模型、长度及上游缓存状态。Chat Completions 默认关闭，显式设为 `true` 时启动报错。
+
 ## 模型配置
 
 `-config ~/.codex/config.toml` 可直接读取 Codex 的顶层模型配置。Worker 根据 `model_provider` 查找 `[model_providers.<id>]`，使用其中的 `base_url`、`wire_api = "responses"` 和可选的 `env_key`，并传递 `model_reasoning_effort`。该入口读取 LLM 字段，忽略 Codex 的项目、MCP、TUI 和其他非模型配置。凭据由选中 provider 指定的环境变量提供。

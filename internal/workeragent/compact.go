@@ -53,6 +53,7 @@ func autoCompact(cfg Config, client openairesponses.Client, agent *openairespons
 			PreviousSummary: in.ContextSummary, LastModelInputThrough: in.LastModelInputThrough,
 			Completer: run, TotalTokens: usage.TotalTokens,
 		}
+		in.History = intentHistoryView(in.History, cfg.IntentEnabled)
 		input.RequestIntent = func(ctx context.Context, instruction string, limit int) (string, error) {
 			run.phase = "intent"
 			ctx, stop := context.WithTimeout(ctx, run.phaseTimeout)

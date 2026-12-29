@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/jsonfile"
+	"github.com/akzj/zeroloop/internal/workeragent/intent"
 	"github.com/akzj/zeroloop/pkg/engine/checkpoint"
 	"github.com/akzj/zeroloop/pkg/engine/history"
 	"github.com/akzj/zeroloop/pkg/engine/modelcontext"
@@ -30,7 +31,8 @@ type Store struct {
 }
 
 type record struct {
-	Ref protocol.AgentRef `json:"ref"`
+	Intents intent.State      `json:"intents,omitzero"`
+	Ref     protocol.AgentRef `json:"ref"`
 	checkpoint.AgentRecord
 	History      []history.Entry        `json:"history,omitempty"`
 	LastSequence protocol.EventSeq      `json:"last_sequence"`
@@ -334,6 +336,11 @@ func (s *Store) Append(ctx context.Context, ref protocol.AgentRef, event protoco
 	if err != nil {
 		return 0, err
 	}
+	return s.appendLocked(ctx, r, event, fingerprint)
+}
+
+func (s *Store) appendLocked(ctx context.Context, r *record, event protocol.Event, fingerprint string) (protocol.EventSeq, error) {
+	ref := r.Ref
 	if prior, ok := r.Seen[event.ID]; ok {
 		if prior.Fingerprint != fingerprint {
 			return 0, protocol.ErrConflict

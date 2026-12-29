@@ -385,7 +385,12 @@ func (e *engine) prepare(ctx context.Context, ref AgentRef, a *agent) (AgentReco
 }
 
 func (e *engine) modelInput(ref AgentRef, cp Checkpoint) ModelInput {
+	var notes string
+	if e.options.ContextNotes != nil {
+		notes = cp.ContextNotes
+	}
 	return ModelInput{
+		ContextNotes:          notes,
 		Agent:                 ref,
 		History:               modelcontext.Snapshot(e.options.Store, ref, cp.HistoryThrough, cp.ContextRemoved),
 		ModelState:            cp.ModelState,

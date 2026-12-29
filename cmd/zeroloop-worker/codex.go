@@ -11,13 +11,15 @@ import (
 )
 
 type codexConfig struct {
-	CompactSeconds   int64  `toml:"model_compact_timeout_seconds"`
-	Model            string `toml:"model"`
-	Provider         string `toml:"model_provider"`
-	ReasoningEffort  string `toml:"model_reasoning_effort"`
-	ContextWindow    int64  `toml:"model_context_window"`
-	AutoCompactLimit int64  `toml:"model_auto_compact_token_limit"`
-	Providers        map[string]struct {
+	IntentEnabled          *bool  `toml:"intent_enabled"`
+	PromptCacheBreakpoints *bool  `toml:"prompt_cache_breakpoints"`
+	CompactSeconds         int64  `toml:"model_compact_timeout_seconds"`
+	Model                  string `toml:"model"`
+	Provider               string `toml:"model_provider"`
+	ReasoningEffort        string `toml:"model_reasoning_effort"`
+	ContextWindow          int64  `toml:"model_context_window"`
+	AutoCompactLimit       int64  `toml:"model_auto_compact_token_limit"`
+	Providers              map[string]struct {
 		BaseURL string `toml:"base_url"`
 		EnvKey  string `toml:"env_key"`
 		WireAPI string `toml:"wire_api"`
@@ -56,8 +58,10 @@ func readCodexConfig(path string) (workeragent.Config, error) {
 		limit = c.ContextWindow - c.ContextWindow/10
 	}
 	return workeragent.Config{
-		CompactTimeout: time.Duration(c.CompactSeconds) * time.Second,
-		Provider:       p.WireAPI, BaseURL: p.BaseURL, Model: c.Model, APIKeyEnv: p.EnvKey,
+		IntentEnabled:          c.IntentEnabled == nil || *c.IntentEnabled,
+		PromptCacheBreakpoints: cacheBreakpointsEnabled(p.WireAPI, c.PromptCacheBreakpoints),
+		CompactTimeout:         time.Duration(c.CompactSeconds) * time.Second,
+		Provider:               p.WireAPI, BaseURL: p.BaseURL, Model: c.Model, APIKeyEnv: p.EnvKey,
 		ReasoningEffort: c.ReasoningEffort, ContextWindow: c.ContextWindow, AutoCompactLimit: limit, Timeout: time.Minute,
 	}, nil
 }

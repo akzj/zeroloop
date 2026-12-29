@@ -43,6 +43,9 @@ func New(client Client, options Options) (*Model, error) {
 	if client == nil || options.Model == "" || options.WaitToolName == "" || options.ContinuationInstruction == "" {
 		return nil, fmt.Errorf("Responses client, model, wait tool and continuation instruction are required")
 	}
+	if options.CacheBreakpoints && options.RemoteStoreResponses {
+		return nil, fmt.Errorf("cache breakpoints require local replay")
+	}
 	model := &Model{client: client, options: options, async: make(map[string]bool)}
 	seen := make(map[string]bool)
 	for _, tool := range options.Tools {
@@ -107,7 +110,7 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 		}
 		items, err = m.inputs(messages, &state)
 	} else {
-		items, err = m.replay(ctx, input.History, state.Reasoning, input.ContextSummary, m.options.ContinuationInstruction)
+		items, err = m.replay(ctx, input.History, state.Reasoning, input.WorkingMemory(), m.options.ContinuationInstruction)
 	}
 	if err != nil {
 		return modelcontext.Output{}, err
@@ -118,12 +121,19 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 	}
 	params := responses.ResponseNewParams{
 		Model:             m.options.Model,
-		Instructions:      openai.String(instructions),
 		ParallelToolCalls: openai.Bool(false),
 		Store:             openai.Bool(remote),
 		Input:             responses.ResponseNewParamsInputUnion{OfInputItemList: items},
 		Tools:             m.tools,
 		Reasoning:         responses.ReasoningParam{Effort: m.options.ReasoningEffort},
+	}
+	if m.options.CacheBreakpoints {
+		params.PromptCacheOptions = responses.ResponseNewParamsPromptCacheOptions{Mode: "implicit"}
+		if instructions != "" {
+			params.Input.OfInputItemList = append(responses.ResponseInputParam{cacheMessage(instructions, responses.EasyInputMessageRoleDeveloper)}, items...)
+		}
+	} else {
+		params.Instructions = openai.String(instructions)
 	}
 	if !remote {
 		params.Include = []responses.ResponseIncludable{responses.ResponseIncludableReasoningEncryptedContent}

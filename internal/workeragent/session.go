@@ -49,12 +49,12 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 		c.meter.start(ctx)
 	}
 	s := &Session{meter: c.meter, sealedInbox: c.Images != nil, closeModel: closeModel, tempDir: tempDir, st: st, contextWindow: c.ContextWindow, autoCompactLimit: c.AutoCompactLimit}
-	guard := &guardedModel{Model: model, images: c.Images, allowed: make(map[string]bool)}
+	guard := &guardedModel{intentEnabled: c.IntentEnabled, Model: model, images: c.Images, allowed: make(map[string]bool)}
 	for _, tool := range agentToolDefinitions(c) {
 		guard.allowed[tool.name] = true
 	}
 	ready := make(chan struct{})
-	handler := agentTools{replyKeys: c.ReplyKeys, jobs: c.Jobs, listExecutors: c.ListExecutors, post: func(ctx context.Context, ref engine.AgentRef, event engine.Event) (engine.EventSeq, error) {
+	handler := agentTools{applyIntent: st.ApplyIntent, replyKeys: c.ReplyKeys, jobs: c.Jobs, listExecutors: c.ListExecutors, post: func(ctx context.Context, ref engine.AgentRef, event engine.Event) (engine.EventSeq, error) {
 		select {
 		case <-ready:
 		case <-ctx.Done():
@@ -73,7 +73,12 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 	if c.meter != nil {
 		limit = c.meter.limit
 	}
+	var notes func(context.Context, engine.AgentRef) (string, error)
+	if c.IntentEnabled {
+		notes = st.IntentSnapshot
+	}
 	eng, err := engine.New(ctx, engine.Options{
+		ContextNotes:   notes,
 		WorkspaceLimit: limit, Model: guard, Handler: handler, Store: st, MaxActive: c.MaxActive, UpdateContext: update,
 		OnStateChange:    c.OnStateChange,
 		ReportRunFailure: reportFailure,

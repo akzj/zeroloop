@@ -110,6 +110,8 @@ type Options struct {
 	Handler        Handler
 	Store          Store
 	UpdateContext  UpdateContext
+	// ContextNotes captures host-owned historical notes only when replacing the active context.
+	ContextNotes func(context.Context, AgentRef) (string, error)
 	// OnStateChange receives live transitions in order for each Agent.
 	// Implementations must be nonblocking and may drop observations.
 	OnStateChange func(protocol.AgentStateChange)

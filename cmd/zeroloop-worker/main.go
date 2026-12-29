@@ -239,12 +239,21 @@ func loadSignKey(path string) (ed25519.PrivateKey, error) {
 const maxConfigBytes = 16 << 10
 
 type configFile struct {
-	BaseURL        string `json:"base_url"`
-	Model          string `json:"model"`
-	Provider       string `json:"provider"`
-	APIKeyEnv      string `json:"api_key_env"`
-	CAFile         string `json:"ca_file"`
-	TimeoutSeconds int    `json:"timeout_seconds"`
+	IntentEnabled          *bool  `json:"intent_enabled"`
+	PromptCacheBreakpoints *bool  `json:"prompt_cache_breakpoints"`
+	BaseURL                string `json:"base_url"`
+	Model                  string `json:"model"`
+	Provider               string `json:"provider"`
+	APIKeyEnv              string `json:"api_key_env"`
+	CAFile                 string `json:"ca_file"`
+	TimeoutSeconds         int    `json:"timeout_seconds"`
+}
+
+func cacheBreakpointsEnabled(provider string, configured *bool) bool {
+	if configured != nil {
+		return *configured
+	}
+	return provider == "responses"
 }
 
 func readConfig(path string) (workeragent.Config, error) {
@@ -272,7 +281,9 @@ func readConfig(path string) (workeragent.Config, error) {
 		c.CAFile = filepath.Join(filepath.Dir(path), c.CAFile)
 	}
 	return workeragent.Config{
-		BaseURL: c.BaseURL, Model: c.Model, Provider: c.Provider, APIKeyEnv: c.APIKeyEnv, CAFile: c.CAFile,
+		IntentEnabled:          c.IntentEnabled == nil || *c.IntentEnabled,
+		PromptCacheBreakpoints: cacheBreakpointsEnabled(c.Provider, c.PromptCacheBreakpoints),
+		BaseURL:                c.BaseURL, Model: c.Model, Provider: c.Provider, APIKeyEnv: c.APIKeyEnv, CAFile: c.CAFile,
 		Timeout: time.Duration(c.TimeoutSeconds) * time.Second,
 	}, nil
 }

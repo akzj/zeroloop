@@ -20,7 +20,7 @@ func (m *Model) IntentInput(ctx context.Context, in modelcontext.Input) (respons
 			return nil, err
 		}
 	}
-	return m.replay(ctx, in.History, state.Reasoning, in.ContextSummary, "")
+	return m.replay(ctx, in.History, state.Reasoning, in.WorkingMemory(), "")
 }
 
 // replay rebuilds locally retained conversation items and encrypted reasoning.
@@ -34,8 +34,13 @@ func (m *Model) replay(ctx context.Context, hist modelcontext.History, reasoning
 	state := continuation{ReceiptSent: make(map[string]bool)}
 	var items responses.ResponseInputParam
 	if summary != "" {
-		items = append(items, responses.ResponseInputItemParamOfMessage(
-			"Working memory from prior context:\n"+summary, responses.EasyInputMessageRoleUser))
+		text := "Working memory from prior context:\n" + summary
+		// The compaction fork has its own instructions and no continuation.
+		if m.options.CacheBreakpoints && resume != "" {
+			items = append(items, cacheMessage(text, responses.EasyInputMessageRoleUser))
+		} else {
+			items = append(items, responses.ResponseInputItemParamOfMessage(text, responses.EasyInputMessageRoleUser))
+		}
 	}
 	waitEvents := 0
 	latestOutput := false
@@ -119,4 +124,12 @@ func reasoningInput(raw json.RawMessage) (responses.ResponseInputItemUnionParam,
 		return responses.ResponseInputItemUnionParam{}, fmt.Errorf("decode reasoning item: %w", err)
 	}
 	return responses.ResponseInputItemUnionParam{OfReasoning: &reasoning}, nil
+}
+
+// Only stable prefix blocks get explicit markers. Implicit caching remains
+// available for the growing conversation after the last frozen snapshot.
+func cacheMessage(text string, role responses.EasyInputMessageRole) responses.ResponseInputItemUnionParam {
+	return responses.ResponseInputItemParamOfMessage(responses.ResponseInputMessageContentListParam{
+		{OfInputText: &responses.ResponseInputTextParam{Text: text, PromptCacheBreakpoint: responses.ResponseInputTextPromptCacheBreakpointParam{Mode: "explicit"}}},
+	}, role)
 }

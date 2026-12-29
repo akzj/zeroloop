@@ -86,6 +86,7 @@ type Checkpoint struct {
 	// history tail of its request before appending its output.
 	LastModelInputThrough history.Seq `json:"last_model_input_through,omitempty"`
 	// ContextSummary is optional working memory for omitted entries.
+	ContextNotes   string              `json:"context_notes,omitempty"`
 	ContextSummary string              `json:"context_summary,omitempty"`
 	ContextRemoved []history.Seq       `json:"context_removed,omitempty"`
 	ModelState     json.RawMessage     `json:"model_state,omitempty"`

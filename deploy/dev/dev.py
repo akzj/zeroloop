@@ -158,7 +158,7 @@ class Stack:
             credentials[key_env] = os.environ[key_env]
 
         # Keep only the fields consumed by Worker, even when reading a full Codex config.
-        fields = ("model", "model_reasoning_effort", "model_context_window", "model_auto_compact_token_limit", "model_compact_timeout_seconds")
+        fields = ("model", "model_reasoning_effort", "model_context_window", "model_auto_compact_token_limit", "model_compact_timeout_seconds", "intent_enabled", "prompt_cache_breakpoints")
         lines = [f"{name} = {json.dumps(model[name])}" for name in fields if name in model]
         if "model_context_window" not in model and "model_auto_compact_token_limit" not in model:
             lines.append("model_auto_compact_token_limit = 200000")

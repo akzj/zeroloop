@@ -201,3 +201,51 @@ func TestUsageEncryptedRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestIntentEncryptedReplay(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	keys := &testWorkspaceKeys{keys: map[string][]byte{}}
+	s, err := OpenEncrypted(ctx, dir, keys, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := protocol.AgentRef{WorkspaceID: "ws", AgentID: "a"}
+	peer := protocol.AgentRef{WorkspaceID: "ws", AgentID: "b"}
+	if err := s.CreateWorkspace(ctx, ref.WorkspaceID); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []protocol.AgentRef{ref, peer} {
+		if err := s.CreateAgent(ctx, id, checkpoint.Checkpoint{State: checkpoint.Waiting}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	call := protocol.Message{Kind: protocol.ToolCall, ToolName: "intent_set", CallID: "call", Payload: json.RawMessage(`{"purpose":"private-purpose"}`)}
+	d := checkpoint.Delivery{ID: "1", Message: call}
+	cp := checkpoint.Checkpoint{State: checkpoint.Running, HistoryThrough: 1, ToolCalls: map[string]string{"call": ""}, Deliveries: []checkpoint.Delivery{d}}
+	if _, err := s.Commit(ctx, ref, 1, cp, []protocol.Message{call}); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := s.ApplyIntent(ctx, ref, d); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := os.ReadFile(s.agentPath(ref))
+		if err != nil || bytes.Contains(raw, []byte("private-purpose")) {
+			t.Fatal("plaintext intent", err)
+		}
+		s, err = OpenEncrypted(ctx, dir, keys, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := s.load(ctx, ref)
+	if err != nil || len(r.Pending) != 1 || len(r.Intents.Nodes) != 1 || r.Intents.Focus != "i1" || !bytes.Contains(r.Pending[0].Payload, []byte("private-purpose")) {
+		t.Fatal("lost or replayed intent", err)
+	}
+	if err := s.ApplyIntent(ctx, peer, d); !errors.Is(err, protocol.ErrConflict) {
+		t.Fatal(err)
+	}
+	if notes, err := s.IntentSnapshot(ctx, peer); err != nil || notes != "" {
+		t.Fatal(notes, err)
+	}
+}

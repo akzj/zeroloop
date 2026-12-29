@@ -63,7 +63,19 @@ type Input struct {
 	ModelState json.RawMessage
 	// ContextSummary is working memory prepended to the filtered History.
 	ContextSummary        string
+	ContextNotes          string // Frozen host notes, kept separate from model-generated summaries.
 	LastModelInputThrough history.Seq
+}
+
+// WorkingMemory is the stable prefix of the local conversation view.
+func (in Input) WorkingMemory() string {
+	if in.ContextNotes == "" {
+		return in.ContextSummary
+	}
+	if in.ContextSummary == "" {
+		return in.ContextNotes
+	}
+	return in.ContextSummary + "\n\n" + in.ContextNotes
 }
 
 // Exchange is the provider request/response pair for debugging. Adapters should

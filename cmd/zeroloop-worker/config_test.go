@@ -38,7 +38,7 @@ func TestWorkerConfigDefaultsAndStrictFields(t *testing.T) {
 	}
 	write(`{"base_url":"https://model.example.test/v1","model":"fixture","ca_file":"model.pem"}`)
 	c, err := readConfig(path)
-	if err != nil || c.Provider != "chat" || c.Timeout != time.Minute || c.CAFile != filepath.Join(filepath.Dir(path), "model.pem") {
+	if err != nil || c.Provider != "chat" || c.PromptCacheBreakpoints || c.Timeout != time.Minute || c.CAFile != filepath.Join(filepath.Dir(path), "model.pem") {
 		t.Fatalf("bad defaults: %+v %v", c, err)
 	}
 	for _, raw := range []string{
@@ -91,6 +91,33 @@ command = "unused"
 			c.BaseURL != "https://model.example.test/v1" || c.APIKeyEnv != "FIXTURE_API_KEY" ||
 			c.ReasoningEffort != "medium" || c.AutoCompactLimit != tc.limit || c.ContextWindow != 272000 || c.CompactTimeout != 7*time.Minute || c.Timeout != time.Minute {
 			t.Fatalf("unexpected Codex config: %+v %v", c, err)
+		}
+	}
+}
+
+func TestIntentConfig(t *testing.T) {
+	for _, format := range []string{"json", "toml"} {
+		path := filepath.Join(t.TempDir(), "worker."+format)
+		for _, custom := range []bool{false, true} {
+			raw := `{"base_url":"https://example.test","model":"fixture","provider":"responses"`
+			if custom {
+				raw += `,"intent_enabled":false,"prompt_cache_breakpoints":false`
+			}
+			raw += "}"
+			if format == "toml" {
+				raw = "model='fixture'\nmodel_provider='m'\n"
+				if custom {
+					raw += "intent_enabled=false\nprompt_cache_breakpoints=false\n"
+				}
+				raw += "[model_providers.m]\nbase_url='https://example.test'\nwire_api='responses'\n"
+			}
+			if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := readConfig(path)
+			if err != nil || cfg.IntentEnabled == custom || cfg.PromptCacheBreakpoints == custom {
+				t.Fatal(format, custom, cfg, err)
+			}
 		}
 	}
 }

@@ -22,6 +22,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centertask"
 	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
+	"github.com/akzj/zeroloop/internal/workeragent/intent"
 	"github.com/akzj/zeroloop/pkg/engine"
 )
 
@@ -476,6 +477,13 @@ func agentToolDefinitions(c Config) []toolDefinition {
 	text := map[string]string{"type": "string"}
 	number := map[string]string{"type": "integer"}
 	tools := []toolDefinition{}
+	if c.IntentEnabled {
+		nullable := map[string]any{"type": []string{"string", "null"}}
+		tools = append(tools,
+			toolDefinition{intent.Set, fmt.Sprintf("Record a private purpose and focus it. Null id creates a node (up to %d), existing id replaces it. Null parent_id means root. Purpose and optional reason (why it matters) are each at most %d characters. Returns the path from root to focus.", intent.MaxNodes, intent.MaxText), schema(map[string]any{"id": nullable, "parent_id": nullable, "purpose": text, "reason": nullable})},
+			toolDefinition{intent.Get, "Read a private intent path by id. Null lists all active intentions and the focused path. Leaves focus unchanged.", schema(map[string]any{"id": nullable})},
+			toolDefinition{intent.Clear, "Remove a leaf from active intentions by id. History is retained. Clearing the focus returns focus to its parent. Returns the remaining focused path.", schema(map[string]any{"id": text})})
+	}
 	if c.ToolHTTP != nil {
 		tools = append(tools, toolDefinition{centerprotocol.ToolSendTo, "Send a message to the user (id=user) or another agent in this workspace.", schema(map[string]any{"id": text, "message": text})})
 	}

@@ -318,6 +318,14 @@ func (e *engine) applyActiveContext(ctx context.Context, ref AgentRef, record Ag
 		slices.Sort(removed)
 		next.ContextRemoved = slices.Compact(removed)
 	}
+	next.ContextNotes = ""
+	if capture := e.options.ContextNotes; capture != nil && (summary != "" || len(remove) != 0) {
+		notes, err := capture(ctx, ref)
+		if err != nil {
+			return Checkpoint{}, err
+		}
+		next.ContextNotes = notes
+	}
 	next.ContextSummary = summary
 	next.ModelState = nil
 	next.ContextUsage = nil // The last measurement belonged to the old context.

@@ -55,7 +55,7 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 	if input.History == nil {
 		return modelcontext.Output{}, fmt.Errorf("missing model history")
 	}
-	messages, err := m.replay(ctx, input.History, input.ContextSummary)
+	messages, err := m.replay(ctx, input.History, input.WorkingMemory())
 	if err != nil {
 		return modelcontext.Output{}, err
 	}

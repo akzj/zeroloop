@@ -477,19 +477,19 @@ func agentToolDefinitions(c Config) []toolDefinition {
 	number := map[string]string{"type": "integer"}
 	tools := []toolDefinition{}
 	if c.ToolHTTP != nil {
-		tools = append(tools, toolDefinition{centerprotocol.ToolSendTo, "Deliver a message to id=user or another Agent ID in this workspace.", schema(map[string]any{"id": text, "message": text})})
+		tools = append(tools, toolDefinition{centerprotocol.ToolSendTo, "Send a message to the user (id=user) or another agent in this workspace.", schema(map[string]any{"id": text, "message": text})})
 	}
 	if c.ToolHTTP != nil && c.Jobs != nil {
 		tools = append(tools,
-			toolDefinition{centerprotocol.ToolExecCommand, fmt.Sprintf("Run Bash in the authorized Executor's host working directory. Multiline scripts and here-documents are accepted, up to %d KiB of script text. After submission, waits up to %s for completion. Returns up to 8 KiB; longer terminal output includes separate head and tail. Use query_job_output for diagnostics.", centerprotocol.MaxShellBytes>>10, execCommandWait), schema(map[string]any{
+			toolDefinition{centerprotocol.ToolExecCommand, fmt.Sprintf("Run Bash in the authorized Executor's working directory with its OS account permissions. Scripts may span multiple lines, up to %d KiB. Waits up to %s after submission. Returns job_id, status and up to 8 KiB of output. Head and tail previews may omit intervening bytes. Capture limits can omit the true end.", centerprotocol.MaxShellBytes>>10, execCommandWait), schema(map[string]any{
 				"executor_id": text, "shell": text, "timeout_sec": map[string]any{"type": []string{"integer", "null"}, "description": "Execution timeout 1–7200 seconds. null uses 600 seconds."},
 				"intent": map[string]string{"type": "string", "description": fmt.Sprintf("One plain-language sentence, up to %d characters, explaining what this command will do. Use the user's language and omit credentials.", centerprotocol.MaxExecIntentChars)},
 			})},
-			toolDefinition{centerprotocol.ToolListExecutors, "List authorized Executors, environments, purposes, allowed operations and temporary expiry times. Refresh before selecting a machine for a new request and after access changes.", schema(map[string]any{})},
+			toolDefinition{centerprotocol.ToolListExecutors, "List authorized Executors, their environments, purposes, online status, permitted operations and access expiry.", schema(map[string]any{})},
 			toolDefinition{centerprotocol.ToolJobs, "List this Agent's jobs on the given Executor. Use cursor=null for the first page and next_cursor for more. An empty next_cursor ends the list.", schema(map[string]any{"executor_id": text, "cursor": map[string]any{"type": []string{"string", "null"}}})},
 			toolDefinition{centerprotocol.ToolCancelJob, "Request cancellation of this Agent's job on the specified Executor.", schema(map[string]any{"executor_id": text, "job_id": text})},
 			queryToolDefinition(schema),
-			toolDefinition{centerprotocol.ToolReadJob, "Read unfiltered output by byte offset or wait for active job changes. For live filtering use query_job_output mode=follow. Stop waiting at terminal state. For unread output only, use next_offset and timeout_sec=0 until eof or no progress. Size is a byte target; the first UTF-8 character may exceed it. timeout_sec=null defaults to 5; range 0–5 seconds, size 1–8192.", schema(map[string]any{"executor_id": text, "job_id": text, "offset": number, "size": number, "timeout_sec": map[string]any{"type": []string{"integer", "null"}}})},
+			toolDefinition{centerprotocol.ToolReadJob, "Read captured output by byte offset (initially 0) or wait for active job changes. Completion may leave unread output. For terminal jobs use timeout_sec=0 and next_offset until eof or no progress. Size targets 1–8192 bytes and may expand for the first UTF-8 character. timeout_sec accepts 0–5 seconds, default 5.", schema(map[string]any{"executor_id": text, "job_id": text, "offset": number, "size": number, "timeout_sec": map[string]any{"type": []string{"integer", "null"}}})},
 		)
 	}
 	return tools

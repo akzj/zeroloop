@@ -24,13 +24,22 @@ import (
 	"github.com/akzj/zeroloop/internal/chatimages"
 	"github.com/akzj/zeroloop/internal/keyservice"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
+	"github.com/akzj/zeroloop/internal/workeragent/prompts"
 	"github.com/akzj/zeroloop/pkg/engine"
 )
 
 func TestConversationInstructionsAndLongRunsReachBothProviders(t *testing.T) {
 	// A single activation must continue past both former limits (4 and 12)
 	// until the model explicitly calls wait.
-	const waitAt = 20
+	testConversationInstructions(t, 20)
+}
+
+func TestConversationPromptDelivery(t *testing.T) {
+	testConversationInstructions(t, 2)
+}
+
+func testConversationInstructions(t *testing.T, waitAt int32) {
+	t.Helper()
 	for _, provider := range []string{"chat", "responses"} {
 		t.Run(provider, func(t *testing.T) {
 			for _, withCenter := range []bool{true, false} {
@@ -42,20 +51,27 @@ func TestConversationInstructionsAndLongRunsReachBothProviders(t *testing.T) {
 						if err != nil {
 							t.Error(err)
 						}
-						for _, phrase := range []string{
-							"Make that send the first tool call, by itself",
-							"send a user-visible closeout before waiting",
-							"When the result arrives, resume the original request",
-						} {
-							if strings.Contains(string(body), phrase) != withCenter {
-								t.Errorf("unexpected instruction %q for withCenter=%v", phrase, withCenter)
+						var request struct {
+							Instructions string
+							Messages     []struct{ Role, Content string }
+						}
+						if err := json.Unmarshal(body, &request); err != nil {
+							t.Error(err)
+						}
+						instructions := request.Instructions
+						if provider == "chat" {
+							if len(request.Messages) == 0 || request.Messages[0].Role != "system" {
+								t.Error("missing system message")
+							} else {
+								instructions = request.Messages[0].Content
 							}
 						}
-						if strings.Contains(string(body), "publish the answer, closeout, or the reason you are waiting") != (withCenter && turn > 1) {
-							t.Error("unexpected continuation instruction")
+						env := prompts.Environment{Communication: withCenter}
+						if instructions != env.Instructions("") {
+							t.Errorf("unexpected instructions: %q", instructions)
 						}
-						if strings.Contains(string(body), "You can send zero or more messages for any input") {
-							t.Error("found the superseded instruction")
+						if strings.Contains(string(body), "Continue from the current context.") != (turn > 1) {
+							t.Error("unexpected continuation instruction")
 						}
 						w.Header().Set("Content-Type", "application/json")
 						if turn < waitAt {
@@ -115,9 +131,9 @@ func TestConversationDeliverySequence(t *testing.T) {
 	}{
 		{"direct", []turn{{"send_to", `{"id":"user","message":"42"}`, ""}, wait}, []string{"send:42"}},
 		{"investigation", []turn{
-			opening, {"list_executors", "{}", "delivered"},
+			{"list_executors", "{}", ""},
 			{"send_to", `{"id":"user","message":"已核对，在线节点是 fixture。"}`, "fixture"}, wait,
-		}, []string{"send:我会检查在线 Executor，并汇报名称。", "lookup", "send:已核对，在线节点是 fixture。"}},
+		}, []string{"lookup", "send:已核对，在线节点是 fixture。"}},
 		{"tool failure", []turn{
 			opening, {"list_executors", "{}", "delivered"},
 			{"send_to", `{"id":"user","message":"查询被拒绝，在线节点无法确认。"}`, "403"}, wait,
@@ -125,9 +141,9 @@ func TestConversationDeliverySequence(t *testing.T) {
 		{"async completion", []turn{
 			{"send_to", `{"id":"user","message":"我会提交 hello 并汇报退出码。"}`, ""},
 			{"exec_command", `{"executor_id":"fixture","intent":"Print hello.","shell":"echo hello"}`, "delivered"},
-			{"send_to", `{"id":"user","message":"任务已排队，正在等完成事件。"}`, "accepted"}, wait,
+			{"wait", "{}", "accepted"},
 			{"send_to", `{"id":"user","message":"hello 已结束，退出码 0。"}`, "job_finished"}, wait,
-		}, []string{"send:我会提交 hello 并汇报退出码。", "submit", "send:任务已排队，正在等完成事件。", "send:hello 已结束，退出码 0。"}},
+		}, []string{"send:我会提交 hello 并汇报退出码。", "submit", "send:hello 已结束，退出码 0。"}},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
@@ -144,6 +160,13 @@ func TestConversationDeliverySequence(t *testing.T) {
 				body, err := io.ReadAll(r.Body)
 				if err != nil || (step.after != "" && !strings.Contains(string(body), step.after)) {
 					t.Errorf("turn %d: expected %q in model context, read error %v", i, step.after, err)
+				}
+				if i == 0 {
+					var request struct{ Instructions string }
+					env := prompts.Environment{Communication: true, Jobs: true}
+					if json.Unmarshal(body, &request) != nil || request.Instructions != env.Instructions("") {
+						t.Error("unexpected Executor environment instructions")
+					}
 				}
 				w.Header().Set("Content-Type", "application/json")
 				fmt.Fprintf(w, `{"id":"r%d","status":"completed","output":[{"type":"function_call","call_id":"turn-%d","name":%q,"arguments":%q}]}`, i, i, step.name, step.args)
@@ -234,7 +257,7 @@ func TestConversationDeliverySequence(t *testing.T) {
 				mu.Lock()
 				id, origin, before := jobID, sourceID, slices.Clone(timeline)
 				mu.Unlock()
-				if id == "" || origin == "" || !slices.Equal(before, scenario.want[:3]) {
+				if id == "" || origin == "" || !slices.Equal(before, scenario.want[:2]) {
 					t.Fatalf("before completion: %v", before)
 				}
 				ref := engine.AgentRef{WorkspaceID: "ws", AgentID: "agent"}

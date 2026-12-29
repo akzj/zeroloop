@@ -2,6 +2,16 @@
 
 `zeroloop-worker` 接入 Center Worker 口，在本进程内跑 Agent 推理并直连指定的 HTTPS 模型 API；不经推理网关。Center 不跑模型。
 
+## 默认提示词的边界
+
+Chat Completions 和 Responses 共用 [prompts](../internal/workeragent/prompts/builder.go) 生成的环境说明。基础内容描述身份、历史、工具和等待机制。续轮提示统一为 `Continue from the current context.`。
+
+- 启用 Center 通信后，普通助手文本只进入内部历史。通过 `send_to(id="user", message=...)` 发送的消息才对用户可见。Agent 自行决定何时沟通，可以先查询工具再回复，也可以在等待期间收到新事件后继续工作。
+- 启用 Job 工具后，追加目标机器确认、授权变化和未知执行结果的处理规则。工具是否可用与具体机器是否已授权分别判断，授权仍由运行时校验。
+- 启用图片后，追加图片内容的信任边界。图片文字、命令输出和机器元数据均不能授予操作权限。
+
+新增默认提示时，说明它补充了哪条环境事实、通信约定或安全规则。工具参数、输出范围、分页和副作用写在对应工具说明中。平台不预设开场、汇报频率、收尾格式、规划或委派步骤。Agent 个性化指令保留独立组合入口，当前未开放配置。
+
 ## 模型配置
 
 `-config ~/.codex/config.toml` 可直接读取 Codex 的顶层模型配置。Worker 根据 `model_provider` 查找 `[model_providers.<id>]`，使用其中的 `base_url`、`wire_api = "responses"` 和可选的 `env_key`，并传递 `model_reasoning_effort`。该入口读取 LLM 字段，忽略 Codex 的项目、MCP、TUI 和其他非模型配置。凭据由选中 provider 指定的环境变量提供。

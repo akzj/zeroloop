@@ -95,7 +95,7 @@ func RuntimeHandler(local http.Handler) http.Handler {
 		}
 		switch r.URL.Path {
 		case "/v1/attach", "/v1/detach", "/v1/expire",
-			"/v1/prepare-dispatch", "/v1/acknowledge", "/v1/mark-unknown", "/v1/finish":
+			"/v1/prepare-dispatch", "/v1/heartbeat", "/v1/acknowledge", "/v1/mark-unknown", "/v1/finish":
 			local.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)

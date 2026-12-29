@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -178,5 +179,16 @@ func openSocketContract(t *testing.T, publisher event.Publisher) func() storetes
 			}
 		}
 		return client
+	}
+}
+
+func TestRuntimeAccountingAndLeaseRoutes(t *testing.T) {
+	h := RuntimeHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) }))
+	for _, path := range []string{"/v1/heartbeat", "/v1/budget", "/v1/usage"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("POST", path, nil))
+		if w.Code != http.StatusNoContent {
+			t.Fatal(path, w.Code)
+		}
 	}
 }

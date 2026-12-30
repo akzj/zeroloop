@@ -47,24 +47,44 @@ func DumpApplied(root string, agent protocol.AgentRef, manual bool, started time
 		}
 	}
 	before := beforeSnapshot(agent, manual, started, in)
+	// Keep the surviving IDs stable across this pair of snapshots.
+	var keptBlocks []PositionedBlock
+	for _, b := range before.Blocks {
+		if !removed[b.Entries[0]] {
+			keptBlocks = append(keptBlocks, b)
+		}
+	}
 	after := Snapshot{Agent: agent, Manual: manual, At: time.Now().UTC(), LastModelInputThrough: in.LastModelInputThrough,
 		Intent: result.Intent, BlocksToRemove: result.BlocksToRemove, Removed: result.Remove, Summary: result.Summary,
-		Entries: kept, Blocks: BuildMessageBlocks(kept)}
+		Entries: kept, Blocks: keptBlocks}
 	return DumpRun(dir, before, after)
 }
 
 func beforeSnapshot(agent protocol.AgentRef, manual bool, started time.Time, in Input) Snapshot {
+	protection := modelcontext.ProtectedEntries(in.Entries, in.LastModelInputThrough)
 	return Snapshot{Agent: agent, Manual: manual, At: started, LastModelInputThrough: in.LastModelInputThrough,
-		LastUsageTokens: in.TotalTokens, PreviousSummary: in.PreviousSummary, Entries: in.Entries, Blocks: BuildMessageBlocks(in.Entries),
-		Protected: modelcontext.ProtectedEntries(in.Entries, in.LastModelInputThrough)}
+		LastUsageTokens: in.TotalTokens, PreviousSummary: in.PreviousSummary, Entries: in.Entries, Blocks: selectionBlocks(in.Entries, protection),
+		Protected: protection}
+}
+
+// Rejection records a failed selection without retaining model text.
+type Rejection struct {
+	Attempt    int      `json:"attempt"`
+	Code       string   `json:"code"`
+	Allowed    int      `json:"allowed_count"`
+	Invalid    []string `json:"invalid_ids,omitempty"`
+	Duplicates []string `json:"duplicate_ids,omitempty"`
+	Digest     string   `json:"response_sha256,omitempty"`
+	RepeatOf   int      `json:"repeat_of,omitempty"`
 }
 
 // Failure contains only diagnostic metadata, never raw API errors or prompts.
 type Failure struct {
-	Phase      string `json:"phase"`
-	Code       string `json:"code"`
-	HTTPStatus int    `json:"http_status,omitempty"`
-	DurationMS int64  `json:"duration_ms"`
+	Rejections []Rejection `json:"rejections,omitempty"`
+	Phase      string      `json:"phase"`
+	Code       string      `json:"code"`
+	HTTPStatus int         `json:"http_status,omitempty"`
+	DurationMS int64       `json:"duration_ms"`
 }
 
 func DumpFailure(root string, agent protocol.AgentRef, manual bool, started time.Time, in Input, failure Failure) error {

@@ -45,11 +45,19 @@ prompt_cache_breakpoints = true
 
 Compose 开发环境在上述两个 token 配置项都缺失时写入 `model_auto_compact_token_limit = 200000`。这是开发环境的触发阈值，不代表模型的上下文窗口大小。若模型窗口较小，请显式设置实际窗口或更低的阈值。直接运行 Worker 时沿用原有配置。
 
+### 压缩块
+
+第二阶段按完整块选择要移出模型上下文的内容。Worker 仅按 `call_id` 将一次工具调用与它的全部结果合为一块。同一 `job_id` 的命令和每次读取都可单独选择。用户消息、助手消息、等待和外部事件（包括 `job_finished`、`job_result_unknown`）各自独立。只要块内有一条记录受保护，整块保留。
+
+每次压缩独立分配连续的 `B1`、`B2` 等编号，仅可移除的顶层块有编号。历史序号保存在本地映射中。Dev 快照的 `blocks_to_remove` 对应本轮 `before.json` 的块编号，`removed` 对应原始历史序号。两份快照中保留块的编号一致。原始历史不会物理删除。
+
 ### 压缩超时和重试
 
 Responses 压缩使用独立的总超时，默认 300 秒。可在 Codex TOML 顶层设置 `model_compact_timeout_seconds`，设为 0 时采用默认值。意图生成和历史选择各最多使用总预算的一半。两阶段内的临时模型错误分别最多重试 5 次，所有重试和等待计入该阶段的预算。第二阶段重试不会重复生成意图。普通推理的超时不变。
 
 压缩失败或没有可移除的内容时，当前 Worker 对该 Agent 暂停自动压缩 5 分钟。手动 `/compact` 可跳过冷却，成功后清除冷却。重启 Worker 会清空冷却记录。失败时继续使用原上下文。
+
+选择未通过校验时整份计划作废，重试提示包含本次尝试编号和校验反馈。`compact.rejected` 记录错误类别、编号样本和响应文本哈希，`repeat_of` 标出相同输出首次出现的尝试编号。相同哈希不能单独证明上游命中缓存。
 
 日志 `compact.response` 记录每个阶段返回的用量和耗时，`compact.retry` 记录退避，`compact.failed` 记录失败阶段和错误分类，`compact.applied` 记录移除的条目数量。实际压缩后的输入量见下一次 `model.response`。启用 Dev 快照后，失败目录包含脱敏的 `error.json` 和可读取时的 `before.json`，不生成 `after.json`。快照中的历史可能包含敏感的工具数据，请限制访问。
 

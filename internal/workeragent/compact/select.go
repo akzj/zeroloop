@@ -19,25 +19,13 @@ func Compact(ctx context.Context, in Input) (Result, error) {
 	if in.Completer == nil {
 		return Result{}, ErrMissingCompleter
 	}
-	blocks := BuildMessageBlocks(in.Entries)
-	type candidate struct {
-		MessageBlock
-		Protected        bool                          `json:"protected"`
-		ProtectionReason modelcontext.ProtectionReason `json:"protection_reason,omitempty"`
-	}
-	protection := modelcontext.ProtectedEntries(in.Entries, in.LastModelInputThrough)
-	promptBlocks := make([]candidate, 0, len(blocks))
+	blocks := selectionBlocks(in.Entries, modelcontext.ProtectedEntries(in.Entries, in.LastModelInputThrough))
+	promptBlocks := make([]MessageBlock, 0, len(blocks))
 	var allowed []string
 	removable := make(map[string][]history.Seq)
 	for _, block := range blocks {
-		var reason modelcontext.ProtectionReason
-		for _, seq := range block.Entries {
-			if reason = protection[seq]; reason != "" {
-				break
-			}
-		}
-		promptBlocks = append(promptBlocks, candidate{block.Block, reason != "", reason})
-		if reason == "" {
+		promptBlocks = append(promptBlocks, block.Block)
+		if !block.Block.Protected {
 			removable[block.Block.ID] = block.Entries
 			allowed = append(allowed, block.Block.ID)
 		}
@@ -60,30 +48,36 @@ func Compact(ctx context.Context, in Input) (Result, error) {
 		return Result{}, fmt.Errorf("intent phase: %w", ErrIncomplete)
 	}
 	payload, err := json.Marshal(struct {
-		Intent          string      `json:"intent"`
-		PreviousSummary string      `json:"previous_summary"`
-		TotalTokens     int64       `json:"total_tokens"`
-		Blocks          []candidate `json:"blocks"`
-		AllowedIDs      []string    `json:"allowed_ids"`
+		Intent          string         `json:"intent"`
+		PreviousSummary string         `json:"previous_summary"`
+		TotalTokens     int64          `json:"total_tokens"`
+		Blocks          []MessageBlock `json:"blocks"`
+		AllowedIDs      []string       `json:"allowed_ids"`
 	}{strings.TrimSpace(handoff.Intent), in.PreviousSummary, in.TotalTokens, promptBlocks, allowed})
 	if err != nil {
 		return Result{}, err
 	}
 	var plan plan
 	err = in.Completer.Complete(ctx, strings.TrimSpace(compactPrompt), string(payload), maxOutputTokens, func(raw string) error {
+		failure := &SelectionError{Allowed: len(allowed)}
 		candidate, err := parsePlan(raw)
 		if err != nil {
-			return err
+			failure.cause = err
+			return failure
 		}
 		seen := make(map[string]bool, len(candidate.BlocksToRemove))
 		for _, id := range candidate.BlocksToRemove {
 			if _, ok := removable[id]; !ok {
-				return ErrDisallowedID
+				failure.reject(ErrDisallowedID, id)
+				continue
 			}
 			if seen[id] {
-				return ErrDuplicateID
+				failure.reject(ErrDuplicateID, id)
 			}
 			seen[id] = true
+		}
+		if failure.cause != nil {
+			return failure
 		}
 		plan = candidate
 		return nil

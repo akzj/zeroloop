@@ -2,7 +2,10 @@ package workeragent
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -131,7 +134,7 @@ func (run *responsesCompleter) report(cfg Config, in engine.ModelInput, started 
 		}
 		log.Warn("compact.failed", "phase", run.phase, "code", f.code, "http_status", f.status, "cooldown_ms", compactCooldown.Milliseconds())
 		if dev {
-			dumpErr = compact.DumpFailure(root, in.Agent, in.ManualCompact, started.UTC(), input, compact.Failure{Phase: run.phase, Code: f.code, HTTPStatus: f.status, DurationMS: elapsed})
+			dumpErr = compact.DumpFailure(root, in.Agent, in.ManualCompact, started.UTC(), input, compact.Failure{Rejections: run.rejections, Phase: run.phase, Code: f.code, HTTPStatus: f.status, DurationMS: elapsed})
 		}
 	default:
 		log.Info("compact.applied", "removed", len(result.Remove), "remaining", len(input.Entries)-len(result.Remove), "summary_bytes", len(result.Summary))
@@ -153,6 +156,7 @@ type responsesCompleter struct {
 	log          *slog.Logger
 	phase        string
 	phaseTimeout time.Duration
+	rejections   []compact.Rejection
 }
 
 func (c *responsesCompleter) Complete(ctx context.Context, system, user string, maxTokens int, accept func(string) error) error {
@@ -179,14 +183,15 @@ func (c *responsesCompleter) complete(ctx context.Context, system string, input 
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
+		var text string
 		if err == nil {
 			if r != nil {
+				text = r.OutputText()
 				log.Info("compact.response", "completed", r.Status == "completed", "input_tokens", r.Usage.InputTokens, "output_tokens", r.Usage.OutputTokens)
 			}
-			if r == nil || r.Status != "completed" || strings.TrimSpace(r.OutputText()) == "" {
+			if r == nil || r.Status != "completed" || strings.TrimSpace(text) == "" {
 				err = compact.ErrIncomplete
 			} else {
-				text := r.OutputText()
 				if accept == nil {
 					return text, nil
 				}
@@ -199,7 +204,9 @@ func (c *responsesCompleter) complete(ctx context.Context, system string, input 
 		if accept != nil && errors.Is(err, compact.ErrIncomplete) {
 			f.retry = true
 			f.code = selectionFailure(err)
-			params.Instructions = openai.String(system + "\n上次选择未通过校验（" + f.code + "）。重新生成完整 JSON，只使用 allowed_ids 中不重复的字符串。")
+			feedback := c.rejection(attempt, err, text)
+			log.Warn("compact.rejected", "rejection", feedback)
+			params.Instructions = openai.String(system + correction(feedback))
 		}
 		if !f.retry || attempt > defaultModelRetries {
 			return "", err
@@ -215,6 +222,43 @@ func (c *responsesCompleter) complete(ctx context.Context, system string, input 
 		case <-time.After(delay):
 		}
 	}
+}
+
+func (c *responsesCompleter) rejection(attempt int, err error, text string) compact.Rejection {
+	r := compact.Rejection{Attempt: attempt, Code: selectionFailure(err)}
+	var selection *compact.SelectionError
+	if errors.As(err, &selection) {
+		r.Allowed, r.Invalid, r.Duplicates = selection.Allowed, selection.Invalid, selection.Duplicates
+	}
+	if text != "" {
+		r.Digest = fmt.Sprintf("%x", sha256.Sum256([]byte(text)))
+		for _, prev := range c.rejections {
+			if prev.Digest == r.Digest {
+				r.RepeatOf = prev.Attempt
+				break
+			}
+		}
+	}
+	c.rejections = append(c.rejections, r)
+	return r
+}
+
+func correction(r compact.Rejection) string {
+	// A fresh marker distinguishes corrections across independent compaction runs too.
+	hint := fmt.Sprintf("\n第 %d 次选择（请求标识 %s）。上次校验失败：%s。", r.Attempt+1, rand.Text(), r.Code)
+	if r.Allowed > 0 {
+		hint += fmt.Sprintf("allowed_ids 共 %d 项。", r.Allowed)
+	}
+	if len(r.Invalid) > 0 {
+		hint += fmt.Sprintf("以下 ID 不允许移除：%q。", r.Invalid)
+	}
+	if len(r.Duplicates) > 0 {
+		hint += fmt.Sprintf("以下 ID 重复：%q。", r.Duplicates)
+	}
+	if r.RepeatOf > 0 {
+		hint += fmt.Sprintf("上次输出与第 %d 次完全相同，请重新核对。", r.RepeatOf)
+	}
+	return hint + "仅从 allowed_ids 逐个复制确定要移除的顶层字符串 ID，不补齐编号，不确定的块保留。每个 ID 只列一次。重新生成完整 JSON。"
 }
 
 // Only record fixed categories. Model output may contain private history.

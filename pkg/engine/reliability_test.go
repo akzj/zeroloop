@@ -138,7 +138,7 @@ func (evalSelector) Complete(_ context.Context, _, user string, _ int, accept fu
 	}
 	ids := []string{}
 	for _, id := range request.IDs {
-		if id != "1" {
+		if id != "B1" {
 			ids = append(ids, id)
 		}
 	}
@@ -323,7 +323,10 @@ func TestBudgetRestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx, dir := t.Context(), t.TempDir()
 		var starts []time.Time
+		var startsMu sync.Mutex
 		opts := optionsFor(openStore(t, dir), func(ctx context.Context, in modelInput) (engine.ModelOutput, error) {
+			startsMu.Lock()
+			defer startsMu.Unlock()
 			starts = append(starts, engine.RunStarted(ctx))
 			switch len(starts) {
 			case 1:
@@ -349,6 +352,8 @@ func TestBudgetRestart(t *testing.T) {
 			synctest.Wait()
 			s, err := e.Status(ctx, agent)
 			must(t, err)
+			startsMu.Lock()
+			defer startsMu.Unlock()
 			if s.StopReason != reason || len(starts) != n || s.Failure != "" {
 				t.Fatalf("starts=%v status=%+v", starts, s)
 			}
@@ -360,6 +365,8 @@ func TestBudgetRestart(t *testing.T) {
 		check("run_tokens", 2)
 		must(t, e.Resume(ctx, agent))
 		check("", 3)
+		startsMu.Lock()
+		defer startsMu.Unlock()
 		if starts[0].IsZero() || !starts[0].Equal(starts[1]) || !starts[2].After(starts[1]) {
 			t.Fatal(starts)
 		}

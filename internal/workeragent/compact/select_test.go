@@ -68,30 +68,37 @@ func TestCompactRemovesOnlySelectedBlocks(t *testing.T) {
 			if err := json.Unmarshal([]byte(user), &prompt); err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(prompt.Allowed, []string{"1", "2", "3", "6", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17", "18", "19", "20"}) {
+			if len(prompt.Allowed) != 17 {
 				t.Fatalf("invalid candidates: %v", prompt.Allowed)
 			}
-			want := map[string]string{"5": "pending_tool_call", "7": "new_input", "22": "new_input", "23": "new_input"}
-			for _, b := range prompt.Blocks {
-				if expected := want[b.ID]; b.Reason != expected || b.Protected != (expected != "") {
-					t.Fatalf("wrong protection for block %s: %+v", b.ID, b)
+			for i, id := range prompt.Allowed {
+				if id != fmt.Sprintf("B%d", i+1) {
+					t.Fatal("non-contiguous block IDs")
 				}
-				delete(want, b.ID)
 			}
-			if len(want) != 0 {
-				t.Fatalf("missing protected blocks: %v", want)
+			var reasons []string
+			for _, b := range prompt.Blocks {
+				if b.Protected {
+					if b.ID != "" {
+						t.Fatal("protected block has a selectable id")
+					}
+					reasons = append(reasons, b.Reason)
+				}
 			}
-			return `{"blocks_to_remove":["6","1","2","20"]}`, nil
+			if !slices.Equal(reasons, []string{"pending_tool_call", "new_input", "new_input", "new_input"}) {
+				t.Fatalf("wrong protections %v", reasons)
+			}
+			return `{"blocks_to_remove":["B4","B1","B2","B17"]}`, nil
 		}),
 	})
 	if err != nil || calls != 1 || result.Summary != "retained memory" ||
-		!slices.Equal(result.BlocksToRemove, []string{"6", "1", "2", "20"}) || !slices.Equal(result.Remove, []history.Seq{1, 2, 4, 6, 20}) {
+		!slices.Equal(result.BlocksToRemove, []string{"B4", "B1", "B2", "B17"}) || !slices.Equal(result.Remove, []history.Seq{1, 2, 4, 6, 20}) {
 		t.Fatalf("result=%+v calls=%d err=%v", result, calls, err)
 	}
 }
 
 func TestCompactionRejectsInvalidPlans(t *testing.T) {
-	for _, ids := range []string{`null`, `["22"]`, `["4"]`, `["5"]`, `["7"]`, `["23"]`, `["2","2"]`, `["99"]`} {
+	for _, ids := range []string{`null`, `["22"]`, `["4"]`, `["5"]`, `["7"]`, `["23"]`, `["B2","B2"]`, `["B18"]`, `["B0"]`, `["99"]`} {
 		t.Run(ids, func(t *testing.T) {
 			result, err := compact.Compact(t.Context(), compact.Input{RequestIntent: intent,
 				Entries: selectedEntries(), LastModelInputThrough: 20,
@@ -148,7 +155,13 @@ func TestNewResultProtectsEntireMultiResultBlock(t *testing.T) {
 	entries = append(entries, history.Entry{Seq: 24, Message: protocol.Message{Kind: protocol.ToolResult, CallID: "done", Payload: mustJSON("new result")}})
 	_, err := compact.Compact(t.Context(), compact.Input{
 		Entries: entries, LastModelInputThrough: 20, RequestIntent: intent,
-		Completer: completer(func(string) (string, error) { return `{"blocks_to_remove":["2"]}`, nil }),
+		Completer: completer(func(user string) (string, error) {
+			var prompt struct{ Blocks []compact.MessageBlock }
+			if json.Unmarshal([]byte(user), &prompt) != nil || !prompt.Blocks[1].Protected || prompt.Blocks[1].ID != "" || len(prompt.Blocks[1].ToolResults) != 2 {
+				t.Fatal("multi-result block not protected")
+			}
+			return `{"blocks_to_remove":["2"]}`, nil
+		}),
 	})
 	if !errors.Is(err, compact.ErrIncomplete) {
 		t.Fatal(err)

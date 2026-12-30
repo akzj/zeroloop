@@ -6,26 +6,27 @@ import (
 	"strings"
 
 	"github.com/akzj/zeroloop/pkg/engine/history"
+	"github.com/akzj/zeroloop/pkg/engine/modelcontext"
 	"github.com/akzj/zeroloop/protocol"
 )
 
 // ToolResult is a nested tool output attached to the owning call block.
 type ToolResult struct {
-	ID      string `json:"id"`
 	Content string `json:"content"`
 	IsError bool   `json:"isError,omitempty"`
 }
 
 // MessageBlock is the unit fed to phase-2 compact (and debug dumps).
 type MessageBlock struct {
-	ID          string       `json:"id"`
-	Role        string       `json:"role"`
-	Kind        string       `json:"kind,omitempty"`
-	ToolName    string       `json:"tool_name,omitempty"`
-	CallID      string       `json:"call_id,omitempty"`
-	Content     string       `json:"content"`
-	ToolResults []ToolResult `json:"toolResults,omitempty"`
-	IsError     bool         `json:"isError,omitempty"`
+	Protected        bool                          `json:"protected,omitempty"`
+	ProtectionReason modelcontext.ProtectionReason `json:"protection_reason,omitempty"`
+	ID               string                        `json:"id,omitempty"`
+	Role             string                        `json:"role"`
+	Kind             string                        `json:"kind,omitempty"`
+	ToolName         string                        `json:"tool_name,omitempty"`
+	Content          string                        `json:"content"`
+	ToolResults      []ToolResult                  `json:"toolResults,omitempty"`
+	IsError          bool                          `json:"isError,omitempty"`
 }
 
 // PositionedBlock lists the exact history entries owned by a block.
@@ -41,8 +42,12 @@ func BuildMessageBlocks(entries []history.Entry) []PositionedBlock {
 }
 
 // BuildMessageBlocksLimited is like BuildMessageBlocks with explicit preview budgets.
-// Tool results nest under the matching tool_call/wait by CallID.
+// Tool results nest under the matching tool_call by CallID. Wait and job events stand alone.
 func BuildMessageBlocksLimited(entries []history.Entry, limits PreviewLimits) []PositionedBlock {
+	return buildBlocks(entries, limits, nil)
+}
+
+func buildBlocks(entries []history.Entry, limits PreviewLimits, protection map[history.Seq]modelcontext.ProtectionReason) []PositionedBlock {
 	if limits.ToolCallChars <= 0 || limits.ToolResultChars <= 0 || limits.ToolResultErrChars <= 0 {
 		d := DefaultPreviewLimits()
 		if limits.ToolCallChars <= 0 {
@@ -66,7 +71,7 @@ func BuildMessageBlocksLimited(entries []history.Entry, limits PreviewLimits) []
 				budget = limits.ToolResultErrChars
 			}
 			content := formatProjected("tool_result", projectText(payloadText(entry.Payload), budget))
-			tr := ToolResult{ID: seqID(entry.Seq), Content: content, IsError: isErr}
+			tr := ToolResult{Content: content, IsError: isErr}
 			if idx, ok := calls[entry.CallID]; ok && entry.CallID != "" {
 				blocks[idx].Block.ToolResults = append(blocks[idx].Block.ToolResults, tr)
 				blocks[idx].Entries = append(blocks[idx].Entries, entry.Seq)
@@ -75,8 +80,8 @@ func BuildMessageBlocksLimited(entries []history.Entry, limits PreviewLimits) []
 			blocks = append(blocks, PositionedBlock{
 				Entries: []history.Seq{entry.Seq},
 				Block: MessageBlock{
-					ID: seqID(entry.Seq), Role: "tool_result", Kind: string(entry.Kind),
-					CallID: entry.CallID, Content: content, IsError: isErr,
+					Role: "tool_result", Kind: string(entry.Kind),
+					Content: content, IsError: isErr,
 				},
 			})
 		case protocol.ToolCall, protocol.Wait:
@@ -84,12 +89,12 @@ func BuildMessageBlocksLimited(entries []history.Entry, limits PreviewLimits) []
 			pos := PositionedBlock{
 				Entries: []history.Seq{entry.Seq},
 				Block: MessageBlock{
-					ID: seqID(entry.Seq), Role: "assistant", Kind: string(entry.Kind),
-					ToolName: entry.ToolName, CallID: entry.CallID, Content: content,
+					Role: "assistant", Kind: string(entry.Kind),
+					ToolName: entry.ToolName, Content: content,
 				},
 			}
 			blocks = append(blocks, pos)
-			if entry.CallID != "" {
+			if entry.Kind == protocol.ToolCall && entry.CallID != "" {
 				calls[entry.CallID] = len(blocks) - 1
 			}
 		case protocol.AssistantMessage:
@@ -100,7 +105,7 @@ func BuildMessageBlocksLimited(entries []history.Entry, limits PreviewLimits) []
 			blocks = append(blocks, PositionedBlock{
 				Entries: []history.Seq{entry.Seq},
 				Block: MessageBlock{
-					ID: seqID(entry.Seq), Role: "assistant", Kind: string(entry.Kind), Content: content,
+					Role: "assistant", Kind: string(entry.Kind), Content: content,
 				},
 			})
 		case protocol.UserMessage, protocol.ExternalEvent:
@@ -112,16 +117,37 @@ func BuildMessageBlocksLimited(entries []history.Entry, limits PreviewLimits) []
 			blocks = append(blocks, PositionedBlock{
 				Entries: []history.Seq{entry.Seq},
 				Block: MessageBlock{
-					ID: seqID(entry.Seq), Role: role, Kind: string(entry.Kind), Content: content,
+					Role: role, Kind: string(entry.Kind), Content: content,
 				},
 			})
 		}
 	}
+	numberBlocks(blocks, protection)
 	return blocks
 }
 
-func seqID(seq history.Seq) string {
-	return strconv.FormatUint(uint64(seq), 10)
+// Block IDs belong to this selection only. Raw history positions stay local.
+func numberBlocks(blocks []PositionedBlock, protection map[history.Seq]modelcontext.ProtectionReason) {
+	n := 0
+	for i := range blocks {
+		b := &blocks[i]
+		b.Block.ID = ""
+		for _, seq := range b.Entries {
+			if reason := protection[seq]; reason != "" {
+				b.Block.ProtectionReason = reason
+				b.Block.Protected = true
+				break
+			}
+		}
+		if !b.Block.Protected {
+			n++
+			b.Block.ID = "B" + strconv.Itoa(n)
+		}
+	}
+}
+
+func selectionBlocks(entries []history.Entry, protection map[history.Seq]modelcontext.ProtectionReason) []PositionedBlock {
+	return buildBlocks(entries, DefaultPreviewLimits(), protection)
 }
 
 func payloadText(raw json.RawMessage) string {

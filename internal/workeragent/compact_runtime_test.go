@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/workeragent/compact"
 	"github.com/akzj/zeroloop/internal/workeragent/openairesponses"
 	"github.com/akzj/zeroloop/pkg/engine"
 	"github.com/akzj/zeroloop/pkg/engine/history"
@@ -37,6 +38,11 @@ func compactFixture() engine.ModelInput {
 
 func compactHook(t *testing.T, cfg Config, f compactStub) engine.UpdateContext {
 	t.Helper()
+	return compactClientHook(t, cfg, f)
+}
+
+func compactClientHook(t *testing.T, cfg Config, f openairesponses.Client) engine.UpdateContext {
+	t.Helper()
 	agent, err := openairesponses.New(f, openairesponses.Options{Model: "fixture", WaitToolName: "wait", ContinuationInstruction: "continue", Tools: []openairesponses.Tool{{Name: "wait", Parameters: map[string]any{"type": "object"}}}})
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +55,7 @@ func compactResponse(text string) string {
 }
 
 const intentReply = `{"intent":"remember"}`
-const selectionReply = `{"blocks_to_remove":["1"],"summary":"saved"}`
+const selectionReply = `{"blocks_to_remove":["B1"],"summary":"saved"}`
 
 func TestCompactPhaseBudgetsAndRetry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -204,14 +210,14 @@ func TestSelectionRetryKeepsIntentAndValidatesWholePlan(t *testing.T) {
 			calls, applied := 0, 0
 			hook := compactHook(t, Config{AutoCompactLimit: 1}, func(ctx context.Context) (*responses.Response, error) {
 				calls++
-				text := `{"blocks_to_remove":["1","2"],"summary":"invalid"}`
+				text := `{"blocks_to_remove":["B1","B2"],"summary":"invalid"}`
 				switch calls {
 				case 1:
 					text = intentReply
 				case 2:
 					text = `{"blocks_to_remove":[1]}`
 				case 3:
-					text = `{"blocks_to_remove":["1","1"]}`
+					text = `{"blocks_to_remove":["B1","B1"]}`
 				case 4:
 					text = `{"blocks_to_remove":["999"]}`
 				case 6:
@@ -236,6 +242,91 @@ func TestSelectionRetryKeepsIntentAndValidatesWholePlan(t *testing.T) {
 			})
 			if recoverPlan && (calls != 6 || applied != 1) || !recoverPlan && (calls != 7 || applied != 0) {
 				t.Fatalf("recover=%v calls=%d applied=%d", recoverPlan, calls, applied)
+			}
+		}
+	})
+}
+
+type selectionClient func(responses.ResponseNewParams) string
+
+func (f selectionClient) New(_ context.Context, p responses.ResponseNewParams, _ ...option.RequestOption) (*responses.Response, error) {
+	var r responses.Response
+	err := json.Unmarshal([]byte(compactResponse(f(p))), &r)
+	return &r, err
+}
+
+func TestSelectionRepairFeedback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, recoverPlan := range []bool{false, true} {
+			dir := t.TempDir()
+			intents, applied := 0, 0
+			prompts := map[string]bool{}
+			client := selectionClient(func(p responses.ResponseNewParams) string {
+				if p.Input.OfString.Value == "" {
+					intents++
+					return intentReply
+				}
+				prompt := p.Instructions.Value
+				if prompts[prompt] || strings.Contains(prompt, "private-text") {
+					t.Fatal("repeated request or unsafe feedback")
+				}
+				prompts[prompt] = true
+				n := len(prompts)
+				if n > 1 {
+					for _, want := range []string{fmt.Sprintf("第 %d 次选择", n), "allowed_ids 共 2 项", "915", "919", "B1", "selection_disallowed_id"} {
+						if !strings.Contains(prompt, want) {
+							t.Fatalf("missing feedback: %s", want)
+						}
+					}
+				}
+				if n >= 3 && !strings.Contains(prompt, "与第 1 次完全相同") {
+					t.Fatal("repeated response not detected")
+				}
+				if recoverPlan && n == 3 {
+					return `{"blocks_to_remove":["B1"],"summary":"saved"}`
+				}
+				return `{"blocks_to_remove":["B1","915","919","B1","private-text"],"summary":"private-text"}`
+			})
+			hook := compactClientHook(t, Config{AutoCompactLimit: 1, DevCompactDumps: true, StateDir: dir}, client)
+			in := compactFixture()
+			in.LastModelInputThrough = 917
+			in.History = imageTestHistory{
+				{Seq: 913, Message: protocol.Message{Kind: protocol.ToolCall, ToolName: "read_job", CallID: "call"}},
+				{Seq: 914, Message: protocol.Message{Kind: protocol.ExternalEvent, Payload: json.RawMessage(`"event"`)}},
+				{Seq: 915, Message: protocol.Message{Kind: protocol.ToolResult, CallID: "call", Payload: json.RawMessage(`"ok"`)}},
+				{Seq: 919, Message: protocol.Message{Kind: protocol.UserMessage, Payload: json.RawMessage(`"new"`)}},
+			}
+			hook(t.Context(), in, &modelcontext.Usage{TotalTokens: 2}, func(summary string, ids []history.Seq) error {
+				applied++
+				if summary != "saved" || fmt.Sprint(ids) != "[913 915]" {
+					t.Fatal("invalid removal")
+				}
+				return nil
+			})
+			if intents != 1 {
+				t.Fatalf("intent calls %d", intents)
+			}
+			if recoverPlan {
+				if applied != 1 || len(prompts) != 3 {
+					t.Fatalf("repair failed, applied=%d requests=%d", applied, len(prompts))
+				}
+				continue
+			}
+			if applied != 0 || len(prompts) != 6 {
+				t.Fatal("invalid retry limit or unsafe apply")
+			}
+			files, _ := filepath.Glob(filepath.Join(dir, "compact", "*", "error.json"))
+			if len(files) != 1 {
+				t.Fatal("missing failure dump")
+			}
+			raw, err := os.ReadFile(files[0])
+			var failure compact.Failure
+			if err != nil || strings.Contains(string(raw), "private-text") || json.Unmarshal(raw, &failure) != nil || len(failure.Rejections) != 6 {
+				t.Fatal("invalid rejection metadata")
+			}
+			last := failure.Rejections[5]
+			if last.RepeatOf != 1 || len(last.Digest) != 64 || last.Allowed != 2 || last.Attempt != 6 || fmt.Sprint(last.Invalid) != "[915 919 [redacted]]" || fmt.Sprint(last.Duplicates) != "[B1]" {
+				t.Fatalf("bad diagnostics %+v", last)
 			}
 		}
 	})

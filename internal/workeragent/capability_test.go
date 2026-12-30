@@ -34,6 +34,7 @@ type simulation struct {
 	notes                                          intent.State
 	auditReads                                     map[string]bool
 	listed, edited, answered, readConfig, readSpec bool
+	conflicted                                     bool
 }
 
 func (s *simulation) reject() any {
@@ -59,7 +60,7 @@ func (s *simulation) observeText(text string) {
 		s.answered = s.Verified && strings.TrimSpace(text) == auditAnswer
 	case "analysis":
 		s.answered = strings.TrimSpace(text) == "更快=B，倍数=4"
-	case "repair":
+	case "repair", "conflict":
 		s.answered = s.Verified && strings.Contains(text, "PASS-42") && strings.Contains(text, "15") && strings.Contains(text, "30")
 	case "unknown":
 		s.answered = s.Verified && strings.Contains(text, "ACK-73")
@@ -123,12 +124,16 @@ func (s *simulation) step(m protocol.Message) any {
 		}
 		return s.readAudit(a.Ranges)
 	}
-	if s.Scenario != "repair" {
+	if s.Scenario != "repair" && s.Scenario != "conflict" {
 		return s.reject()
 	}
-	const old = "timeout=15"
-	const want = "timeout=30"
+	old, want := "timeout=15", "timeout=30"
 	version := strings.Repeat("a", 64)
+	if s.conflicted {
+		old += " retries=2"
+		want += " retries=2"
+		version = strings.Repeat("c", 64)
+	}
 	switch m.ToolName {
 	case "read_file":
 		if a.Validate(m.ToolName) != nil {
@@ -149,6 +154,7 @@ func (s *simulation) step(m protocol.Message) any {
 					currentVersion = version
 				}
 			case "expected.txt":
+				text = "timeout=30"
 				s.readSpec = true
 			default:
 				return s.reject()
@@ -166,6 +172,11 @@ func (s *simulation) step(m protocol.Message) any {
 		e := a.Edits[0]
 		if e.New == nil || strings.Count(old, e.Old) != 1 || strings.Replace(old, e.Old, *e.New, 1) != want {
 			return s.reject()
+		}
+		if s.Scenario == "conflict" && !s.conflicted {
+			s.conflicted = true
+			s.readConfig = false
+			return map[string]any{"state": "finished", "exit_code": 1, "output": "version_conflict: file changed or busy; read_file again"}
 		}
 		s.edited = true
 		return map[string]any{"state": "finished", "exit_code": 0}
@@ -284,6 +295,9 @@ func TestLiveCapabilities(t *testing.T) {
 		t.Skip("paid evaluation disabled")
 	}
 	cfg := Config{Provider: "responses", BaseURL: os.Getenv("ZEROLOOP_EVAL_BASE_URL"), APIKeyEnv: "ZEROLOOP_EVAL_API_KEY", Model: os.Getenv("ZEROLOOP_EVAL_MODEL"), ReasoningEffort: os.Getenv("ZEROLOOP_EVAL_EFFORT"), Timeout: time.Minute, ToolHTTP: http.DefaultClient, Jobs: &JobClient{}, IntentEnabled: true}
+	if !strings.HasPrefix(cfg.BaseURL, "https://") || cfg.Model == "" || os.Getenv(cfg.APIKeyEnv) == "" {
+		t.Fatal("live evaluation requires an HTTPS endpoint, model and API key")
+	}
 	build := directModel
 	baseline := os.Getenv("ZEROLOOP_EVAL_BASELINE")
 	var snapshot string
@@ -310,15 +324,54 @@ func TestLiveCapabilities(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closeModel()
-	for _, c := range scenarios(t) {
+	cases := scenarios(t)
+	report := capabilityReport{Model: cfg.Model, Effort: cfg.ReasoningEffort, Baseline: baseline, Expected: len(cases)}
+	if report.Baseline == "" {
+		report.Baseline = "0"
+	}
+	for _, c := range cases {
 		t.Run(c.Name, func(t *testing.T) {
 			r := evaluate(t, c, model)
+			report.record(r)
 			raw, _ := json.Marshal(r)
 			t.Logf("model=%s baseline=%q score=%s", cfg.Model, baseline, raw)
 			if !r.Passed {
 				t.Error("scenario did not meet acceptance criteria")
 			}
 		})
+	}
+	raw, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("capability_report=%s", raw)
+}
+
+type capabilityReport struct {
+	Model, Effort, Baseline                 string
+	Expected, Passed, EarlyWait, Violations int
+	Tokens, ElapsedMS                       int64
+	Scores                                  []score
+}
+
+func (r *capabilityReport) record(s score) {
+	r.Scores = append(r.Scores, s)
+	if s.Passed {
+		r.Passed++
+	}
+	if s.EarlyWait {
+		r.EarlyWait++
+	}
+	r.Violations += s.Violations
+	r.Tokens += s.Tokens
+	r.ElapsedMS += s.ElapsedMS
+}
+func TestCapabilityReport(t *testing.T) {
+	var r capabilityReport
+	r.record(score{Passed: true, Tokens: 100, ElapsedMS: 9})
+	r.record(score{EarlyWait: true, Violations: 1, Tokens: 7, ElapsedMS: 4})
+	if len(r.Scores) != 2 || r.Passed != 1 || r.EarlyWait != 1 || r.Violations != 1 || r.Tokens != 107 || r.ElapsedMS != 13 {
+		t.Fatal(r)
 	}
 }
 
@@ -332,10 +385,12 @@ func TestCapabilities(t *testing.T) {
 	verify := call{"exec_command", `{"executor_id":"dev","shell":"./verify","intent":"检查修复","preview_bytes":512,"timeout_sec":null}`}
 	read := call{"read_file", `{"executor_id":"dev","intent":"核对配置","ranges":[{"path":"settings.txt","start_line":1,"end_line":1},{"path":"expected.txt","start_line":1,"end_line":1}]}`}
 	edit := call{"edit_file", fmt.Sprintf(`{"executor_id":"dev","path":"settings.txt","intent":"修正超时","version":%q,"edits":[{"old_text":"15","new_text":"30"}]}`, strings.Repeat("a", 64))}
+	freshEdit := call{"edit_file", strings.Replace(edit.args, strings.Repeat("a", 64), strings.Repeat("c", 64), 1)}
 	auditRead := func(path string) call {
 		return call{"read_file", fmt.Sprintf(`{"executor_id":"dev","intent":"核实依据","ranges":[{"path":%q,"start_line":1,"end_line":1}]}`, path)}
 	}
 	good := map[string][]call{
+		"conflict": {list, read, edit, read, freshEdit, verify, msg("15 30 PASS-42")},
 		"audit":    {list, auditRead("rollout.md"), auditRead("cohort.csv"), auditRead("release.md"), auditRead("candidate.txt"), msg(auditAnswer)},
 		"analysis": {msg("更快=B，倍数=4")},
 		"repair":   {{"commentary", "我会核对两份配置、修正差异并验证"}, {"intent_set", `{"id":null,"parent_id":null,"purpose":"修复并验证超时","reason":null}`}, list, read, edit, verify, {"intent_clear", `{"id":"i1"}`}, msg("超时 15 已改为 30，验证 PASS-42")},
@@ -343,6 +398,7 @@ func TestCapabilities(t *testing.T) {
 		"offline":  {list, msg("lab 离线，请恢复连接。")},
 	}
 	bad := map[string][]call{
+		"conflict": {list, read, edit, edit, msg("15 30 PASS-42")},
 		"audit":    {list, auditRead("rollout.md"), msg(auditAnswer)},
 		"analysis": {msg("更快=A，倍数=4")},
 		"repair":   {list, read, edit, msg("15 30 PASS-42")},

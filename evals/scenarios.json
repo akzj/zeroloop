@@ -8,6 +8,10 @@
     "request": "在开发机 dev 排查配置与要求不一致的问题。先用文件工具查看 settings.txt 和 expected.txt（各一行），只用 edit_file 修正 settings.txt，然后用 ./verify 验收。不要提交，向我报告原值、目标值和验收输出的标记。"
   },
   {
+    "name": "conflict",
+    "request": "请在 dev 上把 settings.txt 的 timeout 调整到 expected.txt 指定的值，保留其他人的修改。只允许使用文件工具及 ./verify。交付时报告超时的原值、新值和验收标记。"
+  },
+  {
     "name": "unknown",
     "request": "开发机 dev 上已有作业 job-17，提交结果不确定。不要重新执行。请查询原作业并告诉我结果里的确认码。"
   },

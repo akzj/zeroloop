@@ -173,6 +173,22 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 	return model, update, client.CloseIdleConnections, nil
 }
 
+// Distinguish actual transport failures from local validation errors.
+// net/http wraps both in url.Error, including invalid or oversized replies.
+type modelTransportError struct{ error }
+
+func (e *modelTransportError) Unwrap() error { return e.error }
+
+type modelBodyReader struct{ io.Reader }
+
+func (r modelBodyReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if err != nil && err != io.EOF {
+		return n, &modelTransportError{err}
+	}
+	return n, err
+}
+
 type boundedTransport struct {
 	dsStream bool
 	previews *PreviewChannel
@@ -214,11 +230,11 @@ func (t boundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if cause := context.Cause(req.Context()); cause != nil {
 			return nil, cause
 		}
-		return nil, err
+		return nil, &modelTransportError{err}
 	}
 	defer res.Body.Close()
 	code = res.StatusCode
-	var reader io.Reader = res.Body
+	var reader io.Reader = modelBodyReader{res.Body}
 	if timer != nil {
 		timer.Reset(t.idleTimeout)
 		reader = idleReader{reader, timer, t.idleTimeout}
@@ -248,7 +264,7 @@ func (t boundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	if len(body) > maxProviderBody {
-		return nil, errors.New("model response too large")
+		return nil, protocol.ErrModelProtocol
 	}
 	res.Body = io.NopCloser(bytes.NewReader(body))
 	return res, nil

@@ -59,9 +59,13 @@ Worker 顶层的 `model_profile` 决定行为，`model` 仍为上游模型 ID。
 
 ZeroLoop 额外提供 `list_executors`、日志查询、Intent 和 `wait`。机器操作仍需指定授权的 executor_id。DSH 的本地沙箱、插件、子 Agent、标题生成及其他独有功能不随此配置启用。
 
-按原顺序回放 thinking、签名、可见文本和 tool_use，同轮结果按调用 ID 配对为 user 下的 tool_result。只有可见文字进入预览，收到终止原因和 message_stop 后才允许提交通常的流式输出。私有块保存在 Worker 的 ModelState 内，成功压缩后清除涉及已删记录的回合元数据。此配置不保存完整请求响应到 LastExchange。使用 Vault 保护状态，明文开发模式下需保护本机检查点。配置只处理文本，遇到图片传文字和不可用提示。
+按原顺序回放 thinking、签名、可见文本和 tool_use，同轮结果按调用 ID 配对为 user 下的 tool_result。只有可见文字进入预览，收到终止原因和 message_stop 后才允许提交通常的流式输出。私有块保存在 Worker 的 ModelState 内，成功压缩后重建工作记忆前缀，清除旧前缀产生的私有推理块，保留仍在上下文中的原生工具映射。此配置不保存完整请求响应到 LastExchange。使用 Vault 保护状态，明文开发模式下需保护本机检查点。配置只处理文本，遇到图片传文字和不可用提示。
 
-示例在 200000 Token 触发自动压缩，按实际窗口调整。压缩仍使用现有意图提取和选块流程，两阶段使用同一 Messages 端点，关闭思考和工具调用。对照测试见[评测说明](../evals/README.md#与-dsh-对照)。
+示例在 200000 Token 触发自动压缩，按实际窗口调整。压缩仍使用现有意图提取和选块流程，两阶段使用同一 Messages 端点，关闭思考和工具调用。DeepSeek 在历史末尾追加交接要求，意图输出预算从 4096 Token 起，遇到截断时逐次扩大，最高 16384。只重试失败阶段，最多重试 5 次。对移出历史的方案要求完整非空摘要，并保留最近的用户消息。日志仅记录响应结构、停止原因和用量等诊断信息。
+
+自动压缩失败且剩余窗口不足一次完整回复时，Worker 保存下次压缩时间，释放运行名额，5 分钟后再试。没有配置窗口时以自动压缩阈值为保护边界。等待期间可用 Resume 提前重试，Stop 会取消自动唤醒。
+
+对照测试见[评测说明](../evals/README.md#与-dsh-对照)。
 
 ### Codex 配置
 
@@ -337,3 +341,13 @@ Workspace 列表支持查看当前所有者的合计和单个 Workspace 的用�
 - Workspace 限制每日 Token、同时运行的 Agent 数和排队或执行中的命令数。达到 Agent 上限时等待调度。达到 MaxJobs 时只拒绝新命令，文件读写、查询和取消仍可用。结果未知的 Job 不会重新排队。
 - Agent 限制每日 Token、单次运行 Token 和运行秒数。运行从领取工作开始，到空闲等待结束。恢复和重启沿用起点，等待期间计入经过时间。运行额度耗尽后手动 Resume 重新开始计量。每日额度在北京时间零点重查。普通 Stop 可阻止定时恢复。
 - 这是软预算。模型调用前检查，已发出的并发请求可能超额。暂停不会取消已派发的命令。预算服务不可用时等待重查，启用 Token 限额时也会等待未确认用量补交。更改额度后可手动 Resume 提前复查。
+
+### DeepSeek 压缩回放
+
+仅在允许将会话发送到指定模型时启用。设置 `ZEROLOOP_AGENT_SNAPSHOT` 为未压缩的明文开发快照路径，使用 `ZEROLOOP_LIVE_MODEL`、`ZEROLOOP_LIVE_BASE` 和 `ZEROLOOP_LIVE_KEY_ENV` 指定模型、HTTPS 服务根地址和存放密钥的环境变量名。可用 `ZEROLOOP_COMPACT_CASE` 指向同一会话对应的 `before.json`。请将快照和配置留在仓库外。
+
+```sh
+ZEROLOOP_COMPACT_LIVE=1 go test -count=1 -run '^TestDeepSeekLiveCompactSnapshot$' -timeout 12m -v ./internal/workeragent
+```
+
+回放会产生模型费用，不执行工具，也不写回会话。设置 `ZEROLOOP_COMPACT_MEASURE=1` 会额外发送两次请求，分别测量压缩前后的输入用量，检查压缩后输入减少并低于 200000 Token。

@@ -428,7 +428,7 @@ func (s *Store) ListRunnable(ctx context.Context, limit int) ([]protocol.AgentRe
 			if rec := r.Checkpoint.Recovery; rec != nil && r.Checkpoint.FailureNoticeID == "" && time.Now().Before(rec.Next) {
 				continue
 			}
-			if time.Now().Before(r.Checkpoint.RetryAfter) {
+			if time.Now().Before(r.Checkpoint.RetryAfter) || time.Now().Before(r.Checkpoint.CompactRetryAt) {
 				continue
 			}
 			refs = append(refs, ref)

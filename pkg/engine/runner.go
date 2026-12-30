@@ -125,7 +125,7 @@ func (e *engine) claim(ref AgentRef, a *agent) (context.Context, bool) {
 		return nil, false
 	}
 	cp := record.Checkpoint
-	if time.Now().Before(cp.RetryAfter) {
+	if time.Now().Before(cp.RetryAfter) || time.Now().Before(cp.CompactRetryAt) {
 		return nil, false
 	}
 	if cp.FailureNoticeID != "" {
@@ -153,6 +153,7 @@ func (e *engine) claim(ref AgentRef, a *agent) (context.Context, bool) {
 			if !cp.CompactRequested && !cp.ResumeRequested && pending == 0 {
 				return nil, true
 			}
+			cp.CompactRetryAt = time.Time{}
 			cp.State, cp.ResumeRequested = Running, false
 		}
 		if _, err := e.options.Store.Commit(e.ctx, ref, record.Revision, cp, nil); err != nil {
@@ -163,6 +164,28 @@ func (e *engine) claim(ref AgentRef, a *agent) (context.Context, bool) {
 	a.cancel = cancel
 	e.reportState(ref, protocol.AgentRunning)
 	return context.WithValue(ctx, budgetKey{}, &budgetState{started: cp.RunStarted}), true
+}
+
+func (e *engine) deferCompaction(ctx context.Context, ref AgentRef, a *agent, until time.Time) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	r, err := e.running(ctx, ref)
+	if err != nil {
+		return err
+	}
+	cp := r.Checkpoint
+	cp.State, cp.ResumeRequested = Waiting, true
+	if !cp.CompactRequested {
+		cp.CompactRetryAt = until.UTC()
+	}
+	if _, err = e.options.Store.Commit(ctx, ref, r.Revision, cp, nil); err == nil {
+		if cp.CompactRequested {
+			e.reportState(ref, protocol.AgentWaiting)
+		} else {
+			e.reportState(ref, protocol.AgentRecovering)
+		}
+	}
+	return err
 }
 
 func (e *engine) deferDelivery(ctx context.Context, ref AgentRef) error {
@@ -193,7 +216,12 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 		}
 		input := e.modelInput(ref, prepared.Checkpoint)
 		if prepared.Checkpoint.Recovery == nil {
-			input = e.updateContext(ctx, ref, a, prepared)
+			var deferred time.Time
+			hookCtx := context.WithValue(ctx, compactDelayKey{}, func(until time.Time) { deferred = until })
+			input = e.updateContext(hookCtx, ref, a, prepared)
+			if !deferred.IsZero() && !prepared.Checkpoint.CompactRequested && !BudgetPaused(ctx) {
+				return e.deferCompaction(ctx, ref, a, deferred)
+			}
 		} else {
 			input.RecoveryProbe = true
 		}

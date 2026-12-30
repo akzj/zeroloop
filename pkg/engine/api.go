@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/akzj/zeroloop/pkg/engine/checkpoint"
 	"github.com/akzj/zeroloop/pkg/engine/history"
@@ -94,6 +95,15 @@ type Handler interface {
 type UpdateContext func(ctx context.Context, input ModelInput, usage *modelcontext.Usage, apply func(summary string, remove []history.Seq) error)
 
 type compactionContextKey struct{}
+type compactDelayKey struct{}
+
+// DeferCompaction asks the engine to release its run slot and retry the
+// context update before inference. It does not consume a model recovery probe.
+func DeferCompaction(ctx context.Context, until time.Time) {
+	if deferUntil, ok := ctx.Value(compactDelayKey{}).(func(time.Time)); ok {
+		deferUntil(until)
+	}
+}
 
 // SetCompacting reports progress from an UpdateContext hook. The engine clears
 // the live phase when the hook returns.

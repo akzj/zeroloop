@@ -10,6 +10,9 @@ import (
 var (
 	ErrNothingToCompact = errors.New("compact: no history blocks to remove")
 	ErrIncomplete       = errors.New("compact: model did not return a valid plan")
+	ErrLatestUser       = fmt.Errorf("%w: latest user message", ErrIncomplete)
+	ErrEmptySummary     = fmt.Errorf("%w: missing summary", ErrIncomplete)
+	ErrIntentFormat     = fmt.Errorf("%w: invalid intent JSON", ErrIncomplete)
 	ErrPlanFormat       = fmt.Errorf("%w: invalid selection JSON", ErrIncomplete)
 	ErrDisallowedID     = fmt.Errorf("%w: ID outside allowed_ids", ErrIncomplete)
 	ErrDuplicateID      = fmt.Errorf("%w: duplicate ID", ErrIncomplete)

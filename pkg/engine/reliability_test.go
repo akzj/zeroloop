@@ -404,3 +404,72 @@ func TestBudgetWorkspaceConcurrency(t *testing.T) {
 		}
 	})
 }
+
+func TestCompactCooldownSurvivesRestart(t *testing.T) {
+	for _, mode := range []string{"timer", "resume", "stop"} {
+		t.Run(mode, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				root := t.TempDir()
+				var calls, updates atomic.Int32
+				opts := optionsFor(openStore(t, root), func(_ context.Context, in modelInput) (engine.ModelOutput, error) {
+					calls.Add(1)
+					if calls.Load() == 1 {
+						out := output(engine.Message{Kind: engine.AssistantMessage, Payload: json.RawMessage(`"progress"`)})
+						out.Usage = &modelcontext.Usage{TotalTokens: 200000}
+						return out, nil
+					}
+					if updates.Load() != 2 || in.RecoveryProbe {
+						t.Error("inference before context update")
+					}
+					return wait(), nil
+				})
+				opts.UpdateContext = func(ctx context.Context, in engine.ModelInput, u *modelcontext.Usage, apply func(string, []history.Seq) error) {
+					updates.Add(1)
+					if updates.Load() == 1 {
+						engine.DeferCompaction(ctx, time.Now().Add(5*time.Minute))
+					}
+				}
+				eng, err := engine.New(ctx, opts)
+				must(t, err)
+				createAgent(t, eng, agent)
+				post(t, eng, agent, engine.Event{ID: "start", Kind: engine.UserMessage})
+				synctest.Wait()
+				st, err := eng.Status(ctx, agent)
+				must(t, err)
+				if st.CompactRetryAt.IsZero() || st.State != engine.Waiting || st.Recovery != nil || calls.Load() != 1 {
+					t.Fatalf("unexpected status %+v", st)
+				}
+				must(t, eng.Close(ctx))
+				opts.Store = openStore(t, root)
+				eng, err = engine.New(ctx, opts)
+				must(t, err)
+				defer eng.Close(ctx)
+				post(t, eng, agent, engine.Event{ID: "more", Kind: engine.UserMessage})
+				time.Sleep(time.Minute)
+				synctest.Wait()
+				if calls.Load() != 1 || updates.Load() != 1 {
+					t.Fatal("cooldown bypassed")
+				}
+				switch mode {
+				case "timer":
+					time.Sleep(5 * time.Minute)
+				case "resume":
+					must(t, eng.Resume(ctx, agent))
+				case "stop":
+					must(t, eng.Stop(ctx, agent))
+					time.Sleep(6 * time.Minute)
+					synctest.Wait()
+					if calls.Load() != 1 || updates.Load() != 1 {
+						t.Fatal("stop bypassed")
+					}
+					must(t, eng.Resume(ctx, agent))
+				}
+				synctest.Wait()
+				if calls.Load() != 2 || updates.Load() != 2 {
+					t.Fatalf("calls=%d updates=%d", calls.Load(), updates.Load())
+				}
+			})
+		})
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -328,6 +329,68 @@ func TestSelectionRepairFeedback(t *testing.T) {
 			if last.RepeatOf != 1 || len(last.Digest) != 64 || last.Allowed != 2 || last.Attempt != 6 || fmt.Sprint(last.Invalid) != "[915 919 [redacted]]" || fmt.Sprint(last.Duplicates) != "[B1]" {
 				t.Fatalf("bad diagnostics %+v", last)
 			}
+		}
+	})
+}
+
+type compactRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f compactRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestFlashCompactRetriesOnlyRejectedPhase(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		in := compactFixture()
+		in.History = append(in.History.(imageTestHistory), history.Entry{Seq: 2, Message: protocol.Message{Kind: protocol.UserMessage, Payload: json.RawMessage(`"goal"`)}})
+		in.LastModelInputThrough = 2
+		count := 0
+		client := &http.Client{Transport: compactRoundTrip(func(req *http.Request) (*http.Response, error) {
+			var p dsRequest
+			if err := json.NewDecoder(req.Body).Decode(&p); err != nil {
+				t.Fatal(err)
+			}
+			count++
+			if count <= 3 {
+				tail := p.Messages[len(p.Messages)-1].Content
+				if !strings.Contains(tail[len(tail)-1].Text, "intent") {
+					t.Fatal("missing handoff instruction")
+				}
+			}
+			r := dsResponse{Stop: "end_turn", Content: []dsBlock{dsText("not JSON")}}
+			switch count {
+			case 1:
+				if p.MaxTokens != 4096 {
+					t.Fatal(p.MaxTokens)
+				}
+				r.Stop = "max_tokens"
+			case 2:
+				if p.MaxTokens != 8192 {
+					t.Fatal(p.MaxTokens)
+				}
+			case 3:
+				r.Content = []dsBlock{{Type: "thinking", Thinking: "hidden"}, dsText(`{"intent":`), dsText(`"keep goal"}`)}
+			case 4:
+				r.Content = []dsBlock{dsText(`{"blocks_to_remove":["B1"]}`)}
+			case 5:
+				r.Content = []dsBlock{dsText(`{"blocks_to_remove":["B2"],"summary":"bad"}`)}
+			case 6:
+				r.Content = []dsBlock{dsText(selectionReply)}
+			default:
+				t.Fatal("unexpected retry")
+			}
+			raw, _ := json.Marshal(r)
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(raw)))}, nil
+		})}
+		hook := providerCompactHook(Config{AutoCompactLimit: 1, Model: "flash"}, nil, nil, &dsModel{client: client, endpoint: "https://fixture.invalid/messages"})
+		applied := 0
+		hook(t.Context(), in, &modelcontext.Usage{TotalTokens: 300}, func(summary string, remove []history.Seq) error {
+			applied++
+			if count != 6 || summary != "saved" || len(remove) != 1 || remove[0] != 1 {
+				t.Fatal("unsafe handoff")
+			}
+			return nil
+		})
+		if applied != 1 || count != 6 {
+			t.Fatalf("calls=%d applies=%d", count, applied)
 		}
 	})
 }

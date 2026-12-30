@@ -331,6 +331,9 @@ func (s *Session) Control(ctx context.Context, ref protocol.AgentRef, action str
 		out.State = protocol.AgentRecovering
 		out.Failure, out.RetryAt, out.Attempts = rec.Code, rec.Next, rec.Attempts
 	}
+	if !st.CompactRetryAt.IsZero() && st.State == engine.Waiting {
+		out.State, out.Failure, out.RetryAt = protocol.AgentRecovering, "compact_failed", st.CompactRetryAt
+	}
 	if u := st.ContextUsage; u != nil {
 		out.TotalTokens = u.TotalTokens
 		if out.TotalTokens <= 0 {

@@ -156,7 +156,9 @@ func TestDeepSeekProfile(t *testing.T) {
 		t.Fatal("removed turn retained")
 	}
 	applied := false
-	hook(t.Context(), compactFixture(), &modelcontext.Usage{TotalTokens: 212499}, func(summary string, remove []history.Seq) error {
+	fixture := compactFixture()
+	fixture.History = append(fixture.History.(imageTestHistory), history.Entry{Seq: 2, Message: protocol.Message{Kind: protocol.UserMessage, Payload: json.RawMessage(`"latest"`)}})
+	hook(t.Context(), fixture, &modelcontext.Usage{TotalTokens: 212499}, func(summary string, remove []history.Seq) error {
 		applied = summary == "saved" && len(remove) == 1
 		return nil
 	})
@@ -210,5 +212,14 @@ func TestDeepSeekPartialProjection(t *testing.T) {
 	projected := string(projectDeepSeekState(raw, []history.Seq{1}))
 	if strings.Contains(projected, "private-marker") || strings.Contains(projected, "bash") || !strings.Contains(projected, "read") {
 		t.Fatal("incorrect partial projection")
+	}
+}
+
+func TestFlashProjectionDropsOldPrivateStateAcrossTurns(t *testing.T) {
+	s := dsState{Model: "flash", Turns: []dsTurn{{First: 1, Last: 1}, {First: 3, Last: 3, Private: map[int][]dsBlock{0: {{Type: "thinking", Thinking: "private-marker"}}}, Native: map[int]dsBlock{0: {Name: "read"}}}}}
+	raw, _ := json.Marshal(s)
+	after := string(projectDeepSeekState(raw, []history.Seq{1}))
+	if strings.Contains(after, "private-marker") || !strings.Contains(after, "read") {
+		t.Fatal("invalid context projection")
 	}
 }

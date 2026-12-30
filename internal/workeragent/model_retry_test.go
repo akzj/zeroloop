@@ -2,11 +2,14 @@ package workeragent
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/pem"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -149,4 +152,21 @@ func TestLiveModelEval(t *testing.T) {
 		t.Fatal("model did not wait")
 	}
 	t.Logf("elapsed=%s usage=%+v", time.Since(start), out.Usage)
+}
+
+func TestTransportRetryClassification(t *testing.T) {
+	for _, tc := range []struct {
+		err   error
+		retry bool
+	}{
+		{&modelTransportError{errors.New("connection interrupted")}, true},
+		{&modelTransportError{&net.DNSError{IsNotFound: true}}, false},
+		{&modelTransportError{&tls.CertificateVerificationError{Err: errors.New("untrusted")}}, false},
+		{errors.New("local validation failed"), false},
+	} {
+		err := &url.Error{Op: "Post", Err: tc.err}
+		if f := classifyModelError(err); f.retry != tc.retry {
+			t.Errorf("got %+v for %T", f, tc.err)
+		}
+	}
 }

@@ -134,15 +134,14 @@ func projectDeepSeekState(raw json.RawMessage, removed []history.Seq) json.RawMe
 		for i < len(removed) && removed[i] < t.First {
 			i++
 		}
-		// A tool batch may be split by compaction. Its private reasoning may
-		// mention deleted data, but retained calls still need their wire names.
+		// Compaction establishes a new working-memory prefix. Earlier private
+		// blocks were generated against the old prefix, even on surviving turns.
+		// Keep native tool mappings, but never replay that obsolete private state.
+		t.Private = nil
 		j := i
 		for j < len(removed) && removed[j] <= t.Last {
 			delete(t.Native, int(removed[j]-t.First))
 			j++
-		}
-		if i != j {
-			t.Private = nil
 		}
 		if history.Seq(j-i) < t.Last-t.First+1 {
 			keep = append(keep, t)

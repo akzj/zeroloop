@@ -2,6 +2,8 @@ package workeragent
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"io"
 	"log/slog"
@@ -14,6 +16,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/pkg/engine"
 	"github.com/akzj/zeroloop/pkg/engine/modelcontext"
+	"github.com/akzj/zeroloop/protocol"
 	"github.com/openai/openai-go/v4"
 )
 
@@ -45,6 +48,11 @@ type modelFailure struct {
 func classifyModelError(err error) modelFailure {
 	var api *openai.Error
 	var network net.Error
+	var cert *tls.CertificateVerificationError
+	var unknownCA x509.UnknownAuthorityError
+	var hostname x509.HostnameError
+	var dns *net.DNSError
+	var transport *modelTransportError
 	switch {
 	case errors.As(err, &api):
 		f := modelFailure{status: api.StatusCode, code: centerprotocol.FailureModelRejected}
@@ -87,8 +95,14 @@ func classifyModelError(err error) modelFailure {
 		return modelFailure{code: centerprotocol.FailureModelTimeout, retry: true}
 	case errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, io.EOF), errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, syscall.EPIPE):
 		return modelFailure{code: centerprotocol.FailureModelUnavailable, retry: true}
+	case errors.As(err, &cert), errors.As(err, &unknownCA), errors.As(err, &hostname), errors.As(err, &dns) && dns.IsNotFound:
+		return modelFailure{code: centerprotocol.FailureModelRejected}
+	case errors.Is(err, protocol.ErrModelProtocol):
+		return modelFailure{code: centerprotocol.FailureModelOutput}
+	case errors.As(err, &transport):
+		return modelFailure{code: centerprotocol.FailureModelUnavailable, retry: true}
 	case errors.As(err, &network):
-		return modelFailure{code: centerprotocol.FailureModelUnavailable}
+		return modelFailure{code: centerprotocol.FailureModelUnavailable, retry: network.Temporary()}
 	default:
 		return modelFailure{code: centerprotocol.FailureModelOutput}
 	}

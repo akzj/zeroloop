@@ -176,6 +176,7 @@ func (e *engine) RequestCompact(ctx context.Context, ref AgentRef) error {
 	if cp.HistoryThrough == 0 {
 		return ErrNotFound
 	}
+	cp.CompactRetryAt = time.Time{}
 	cp.CompactRequested = true
 	if _, err = e.options.Store.Commit(ctx, ref, record.Revision, cp, nil); err == nil {
 		e.notify()
@@ -250,7 +251,7 @@ func (e *engine) checkpointStatus(ctx context.Context, ref AgentRef) (Status, Ev
 	cp := record.Checkpoint
 	return Status{
 		Recovery: cp.Recovery, FailureCode: cp.FailureCode, HistoryThrough: cp.HistoryThrough, Deliveries: len(cp.Deliveries), State: cp.State, Revision: record.Revision,
-		StopReason: cp.StopReason, RetryAfter: cp.RetryAfter, ResumeRequested: cp.ResumeRequested, Failure: cp.Failure,
+		CompactRetryAt: cp.CompactRetryAt, StopReason: cp.StopReason, RetryAfter: cp.RetryAfter, ResumeRequested: cp.ResumeRequested, Failure: cp.Failure,
 		ContextRemoved: cp.ContextRemoved, ContextUsage: cp.ContextUsage,
 	}, cp.ConsumedThrough, nil
 }
@@ -354,12 +355,13 @@ func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool) err
 	}
 	next := record.Checkpoint
 	if resume {
-		if next.State != Stopped && next.Failure == "" && a.failure == "" && !(next.State == Waiting && next.Recovery != nil) {
+		if next.State != Stopped && next.Failure == "" && a.failure == "" && !(next.State == Waiting && (next.Recovery != nil || !next.CompactRetryAt.IsZero())) {
 			return ErrInvalidState
 		}
 		if next.StopReason == "run_tokens" || next.StopReason == "run_seconds" {
 			next.RunStarted = time.Time{}
 		}
+		next.CompactRetryAt = time.Time{}
 		next.StopReason, next.RetryAfter = "", time.Time{}
 		next.State, next.ResumeRequested, next.Failure = Waiting, !next.PausedIdle && !next.CompactOnly, ""
 		next.PausedIdle = false
@@ -371,6 +373,7 @@ func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool) err
 		if next.State == Stopped && next.StopReason == "" {
 			return nil
 		}
+		next.CompactRetryAt = time.Time{}
 		next.StopReason, next.RetryAfter = "", time.Time{}
 		next.PausedIdle = (next.State == Waiting && !next.ResumeRequested && next.Failure == "" && next.Recovery == nil && len(next.Deliveries) == 0) || next.CompactOnly
 		if next.FailureNoticeCode == "model_recovering" {

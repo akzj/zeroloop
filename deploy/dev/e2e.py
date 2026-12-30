@@ -228,6 +228,17 @@ for path in ('/runtime/keys/service.sock', '/stack/enroll-key.pem', '/stack/secr
                                "outbox", second_id), "replayed persisted result")
     assert exec_edge("cat", f"/runtime/tasks/{outage}.count") == "run\n"
     wait_for(lambda: fixture("binding", "dev-executor") != before_rotation, "new signed input key")
+    for action, expected in (("FILEGET", b"1\trun\n"), ("FILEEDIT", b"- un\n+ ited\n")):
+        previous = {item["spec"]["id"] for item in jobs()}
+        send(uuid.uuid4().hex, f"ZL_EDGE_{action}_{outage}")
+        file_id = wait_for(lambda: new_job(previous), action)["spec"]["id"]
+        result = wait_for(lambda: (j := job(file_id))["state"] == "finished" and j, action + " result")
+        path = f"/jobs/{WORKSPACE}/{AGENT}/{file_id}"
+        content = request(stack.viewer, path)
+        assert result["result"]["exit_code"] == 0 and expected in content, content[:300]
+        assert outage not in json.dumps(result)
+    assert exec_edge("cat", f"/runtime/tasks/{outage}.count") == "edited\n"
+    print("Encrypted read_file and edit_file passed", flush=True)
     # User controls are independent of model tools. Preserve captured output and
     # distinguish a cancellation request from an acknowledged process exit.
     for combined in (False, True):

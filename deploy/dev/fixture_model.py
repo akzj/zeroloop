@@ -1,5 +1,6 @@
 """Deterministic Responses fixture for the isolated development test."""
 
+import hashlib
 import itertools
 import json
 import re
@@ -32,12 +33,20 @@ class Fixture(BaseHTTPRequestHandler):
 
         number = next(COUNTER)
         output = []
-        markers = re.findall(r"ZL_EDGE_(PROGRESS|RUN|READ)_([a-zA-Z0-9]+)", inputs)
+        markers = re.findall(r"ZL_EDGE_(PROGRESS|RUN|READ|FILEGET|FILEEDIT)_([a-zA-Z0-9]+)", inputs)
         for action, value in reversed(markers):
             if (action, value) in REQUESTS:
                 continue
             REQUESTS.add((action, value))
-            if action in ("RUN", "PROGRESS"):
+            if action in ("FILEGET", "FILEEDIT"):
+                args = {"executor_id": "dev-executor", "path": value + ".count", "intent": "verify file tool delivery"}
+                if action == "FILEGET":
+                    args["ranges"] = [dict(path=args.pop("path"), start_line=1, end_line=1)]
+                    output.append(tool(number, "read_file", args))
+                else:
+                    version = hashlib.sha256(b"run\n").hexdigest()
+                    output.append(tool(number, "edit_file", dict(args, version=version, edits=[dict(old_text="r", new_text="ed"), dict(old_text="un", new_text="ited")])))
+            elif action in ("RUN", "PROGRESS"):
                 if action == "PROGRESS":
                     script = (f"echo run >> {value}.count; "
                               f'for step in {{1..11}}; do echo "progress-{value} step $step"; sleep 10; done; '

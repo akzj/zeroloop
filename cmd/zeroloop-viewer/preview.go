@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"html/template"
 	"net/http"
@@ -86,6 +87,12 @@ func previewJob(web *centeroidc.Web, input jobContentReader, output jobOutputRea
 			page.Denied = true
 		}
 		page.Input = previewContent{inErr == nil, string(in)}
+		if inErr == nil && strings.HasPrefix(string(in), centerprotocol.FileJobPrefix) {
+			if tool, req, err := centerprotocol.DecodeFileJob(string(in)); err == nil {
+				pretty, _ := json.MarshalIndent(req, "", "  ")
+				page.Input.Text = tool + "\n" + string(pretty)
+			}
+		}
 		page.OutputTitle = "Output"
 		switch {
 		case outErr != nil:

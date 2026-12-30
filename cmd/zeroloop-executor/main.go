@@ -37,6 +37,9 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == fileJobArg {
+		os.Exit(fileJob(os.Stdin, os.Stdout))
+	}
 	telemetry.Configure("executor")
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

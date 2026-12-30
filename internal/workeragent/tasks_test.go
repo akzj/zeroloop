@@ -51,12 +51,38 @@ func TestSessionUncertainSubmissionPreservesJob(t *testing.T) {
 	testSessionJob(t, centerprotocol.ToolExecCommand, centerpolicy.OperationShell, "pwd", true)
 }
 
+func TestSessionFileToolJobs(t *testing.T) {
+	for _, tool := range []string{centerprotocol.ToolReadFile, centerprotocol.ToolEditFile} {
+		t.Run(tool, func(t *testing.T) { testSessionJob(t, tool, centerpolicy.OperationShell, "", false) })
+	}
+	t.Run("uncertain edit", func(t *testing.T) {
+		testSessionJob(t, centerprotocol.ToolEditFile, centerpolicy.OperationShell, "", true)
+	})
+}
+
 func testSessionJob(t *testing.T, tool, operation, input string, interrupted bool) {
 	t.Helper()
 	const intent = "写入测试文件以验证 heredoc 内容"
-	arguments := map[string]string{"executor_id": "node-a", operation: input}
+	arguments := map[string]any{"executor_id": "node-a", "intent": intent}
 	if tool == centerprotocol.ToolExecCommand {
-		arguments["intent"] = intent
+		arguments[operation] = input
+	} else {
+		var r centerprotocol.FileRequest
+		if tool == centerprotocol.ToolReadFile {
+			r.Ranges = []centerprotocol.FileRange{{Path: "a b.txt", Start: 1, End: 10}, {Path: "c", Start: 4, End: 5}}
+			arguments["ranges"] = r.Ranges
+		} else {
+			next := "replacement"
+			r.Path = "a b.txt"
+			r.Version = strings.Repeat("c", 64)
+			r.Edits = []centerprotocol.FileEdit{{Old: "previous", New: &next}, {Old: "other", New: &next}}
+			arguments["path"], arguments["version"], arguments["edits"] = r.Path, r.Version, r.Edits
+		}
+		var err error
+		input, err = centerprotocol.EncodeFileJob(tool, r)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	args, err := json.Marshal(arguments)
 	if err != nil {
@@ -168,9 +194,7 @@ func testSessionJob(t *testing.T, tool, operation, input string, interrupted boo
 			KeyService: jobFixture{key: dataKey},
 		},
 	}
-	if tool == centerprotocol.ToolExecCommand {
-		cfg.ToolHTTP, cfg.ToolBaseURL = jobsSrv.Client(), jobsSrv.URL
-	}
+	cfg.ToolHTTP, cfg.ToolBaseURL = jobsSrv.Client(), jobsSrv.URL
 	ctx := t.Context()
 	sess, err := Open(ctx, cfg)
 	if err != nil {
@@ -198,7 +222,7 @@ func testSessionJob(t *testing.T, tool, operation, input string, interrupted boo
 		if interrupted && result["guidance"] == "" {
 			t.Fatal("missing recovery instruction")
 		}
-		if !interrupted && tool == centerprotocol.ToolExecCommand && result["output_status"] != "unavailable" {
+		if !interrupted && result["output_status"] != "unavailable" {
 			t.Fatal("missing output status")
 		}
 	default:
@@ -207,13 +231,11 @@ func testSessionJob(t *testing.T, tool, operation, input string, interrupted boo
 	if gotBody["executor_id"] != "node-a" {
 		t.Fatalf("submit body: %+v", gotBody)
 	}
-	if tool == centerprotocol.ToolExecCommand {
-		if len(history) != 2 || history[0].State != centerprotocol.ToolRunning ||
-			history[1].State != centerprotocol.ToolCompleted || history[0].ID != history[1].ID ||
-			history[0].Intent != intent || history[1].Intent != intent ||
-			history[1].Name != tool || history[1].ExecutorID != "node-a" || history[1].JobID != gotBody["id"] {
-			t.Fatalf("unexpected tool history: %+v", history)
-		}
+	if len(history) != 2 || history[0].State != centerprotocol.ToolRunning ||
+		history[1].State != centerprotocol.ToolCompleted || history[0].ID != history[1].ID ||
+		history[0].Intent != intent || history[1].Intent != intent ||
+		history[1].Name != tool || history[1].ExecutorID != "node-a" || history[1].JobID != gotBody["id"] {
+		t.Fatalf("unexpected tool history: %+v", history)
 	}
 	contentRef, _ := gotBody["content_ref"].(string)
 	if contentRef == "" || contentRef == input {

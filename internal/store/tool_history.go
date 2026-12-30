@@ -22,7 +22,7 @@ func (j *JSON) RecordToolCall(ctx context.Context, origin storeprotocol.ChatOrig
 	}
 	if q.Intent != "" {
 		intent, err := centerprotocol.NormalizeExecIntent(q.Intent)
-		if err != nil || q.Name != centerprotocol.ToolExecCommand {
+		if err != nil || !centerprotocol.IsJobTool(q.Name) {
 			return struct{}{}, storeprotocol.ErrInvalid
 		}
 		q.Intent = intent

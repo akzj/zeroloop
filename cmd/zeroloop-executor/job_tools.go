@@ -142,10 +142,20 @@ func runShell(ctx context.Context, dir, script string, out *jobOutput) execution
 func runShellTimeout(ctx context.Context, dir, script string, out *jobOutput, timeout time.Duration) executionResult {
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	run := exec.CommandContext(ctx, "/bin/bash", "--noprofile", "--norc", "-s")
+	var run *exec.Cmd
+	if strings.HasPrefix(script, centerprotocol.FileJobPrefix) {
+		binary, err := os.Executable()
+		if err != nil {
+			return executionResult{code: 125, output: "file helper unavailable"}
+		}
+		run = exec.CommandContext(ctx, binary, fileJobArg)
+		run.Stdin = strings.NewReader(script)
+	} else {
+		run = exec.CommandContext(ctx, "/bin/bash", "--noprofile", "--norc", "-s")
+		run.Stdin = strings.NewReader(script + "\n")
+	}
 	run.Dir = dir
 	run.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "LANG=C.UTF-8"}
-	run.Stdin = strings.NewReader(script + "\n")
 	run.Stdout, run.Stderr = out, out
 	run.WaitDelay = time.Second
 	jobprocess.Configure(run)

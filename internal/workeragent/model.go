@@ -31,6 +31,7 @@ const (
 )
 
 type Config struct {
+	Profile                                     string
 	Previews                                    *PreviewChannel
 	IntentEnabled                               bool
 	PromptCacheBreakpoints                      bool
@@ -59,6 +60,7 @@ type Config struct {
 
 func directModel(c Config) (engine.Model, engine.UpdateContext, func(), error) {
 	env := prompts.Environment{
+		DeepSeek:      c.Profile == DeepSeekProfile,
 		Model:         c.Model,
 		Intent:        c.IntentEnabled,
 		Communication: c.ToolHTTP != nil,
@@ -69,6 +71,9 @@ func directModel(c Config) (engine.Model, engine.UpdateContext, func(), error) {
 }
 
 func providerModel(c Config, instructions string) (engine.Model, engine.UpdateContext, func(), error) {
+	if err := c.ValidateProfile(); err != nil {
+		return nil, nil, nil, err
+	}
 	u, err := servicehttp.HTTPS(c.BaseURL)
 	if err != nil || u.RawPath != "" || strings.TrimSpace(c.Model) == "" || len(c.Model) > 256 {
 		return nil, nil, nil, errors.New("an explicit HTTPS model base URL and model name are required")
@@ -79,8 +84,8 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 	if c.PromptCacheBreakpoints && c.Provider != "responses" {
 		return nil, nil, nil, errors.New("prompt cache breakpoints require Responses")
 	}
-	if c.Provider != "chat" && c.Provider != "responses" {
-		return nil, nil, nil, errors.New("provider must be chat or responses")
+	if c.Provider != "chat" && c.Provider != "responses" && c.Profile != DeepSeekProfile {
+		return nil, nil, nil, errors.New("provider must be chat, responses or messages with the deepseek profile")
 	}
 	if !strings.HasSuffix(u.Path, "/") {
 		u.Path += "/"
@@ -101,6 +106,7 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 	inference := transport
 	inference.idleTimeout = c.IdleTimeout
 	inference.previews = c.Previews
+	inference.dsStream = c.Profile == DeepSeekProfile
 	client.Transport = inference
 	// Construct individual services: the top-level SDK client would load
 	// ambient OPENAI_* endpoint, credential and header configuration.
@@ -120,7 +126,22 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 	}
 	var model engine.Model
 	var update engine.UpdateContext
-	if c.Provider == "chat" {
+	if c.Profile == DeepSeekProfile {
+		effort := c.ReasoningEffort
+		if effort == "" {
+			effort = "high"
+		}
+		request := dsRequest{Model: c.Model, System: instructions, Tools: dsTools(c), MaxTokens: 32768, Stream: true, Thinking: map[string]string{"type": "enabled"}, Output: map[string]string{"effort": effort}}
+		if effort == "off" {
+			request.Thinking["type"] = "disabled"
+			request.Output = nil
+		}
+		agent := &dsModel{client: client, endpoint: u.String() + "messages", key: apiKey, request: request}
+		model = agent
+		fork := *agent
+		fork.client = &http.Client{Transport: transport, CheckRedirect: client.CheckRedirect}
+		update = providerCompactHook(c, nil, nil, &fork)
+	} else if c.Provider == "chat" {
 		svc := openai.NewChatCompletionService(opts...)
 		model, err = chatcompletions.New(&svc, chatcompletions.Options{Model: c.Model, Instructions: instructions, ContinuationInstruction: prompts.Continuation, WaitToolName: centerprotocol.ToolWait, Tools: chatTools})
 	} else {
@@ -153,6 +174,7 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 }
 
 type boundedTransport struct {
+	dsStream bool
 	previews *PreviewChannel
 	http.RoundTripper
 	meter       *usageMeter
@@ -201,10 +223,18 @@ func (t boundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		timer.Reset(t.idleTimeout)
 		reader = idleReader{reader, timer, t.idleTimeout}
 	}
-	if t.previews != nil && code == http.StatusOK && strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
-		publisher := &encryptedPublisher{PreviewChannel: t.previews}
-		defer clear(publisher.key[:])
-		body, err = readResponseStream(req.Context(), reader, publisher, timer)
+	if (t.previews != nil || t.dsStream) && code == http.StatusOK && strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+		var publisher previewPublisher
+		if t.previews != nil {
+			sink := &encryptedPublisher{PreviewChannel: t.previews}
+			defer clear(sink.key[:])
+			publisher = sink
+		}
+		var native *dsStream
+		if t.dsStream {
+			native = &dsStream{}
+		}
+		body, err = readModelStream(req.Context(), reader, publisher, timer, native)
 		res.Header.Set("Content-Type", "application/json")
 		res.Header.Del("Content-Length")
 		res.ContentLength = int64(len(body))

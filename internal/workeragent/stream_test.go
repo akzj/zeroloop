@@ -60,6 +60,11 @@ func (p *testPeer) SendPreview(ctx context.Context, b centerprotocol.PreviewBloc
 }
 
 func TestStreamingConversation(t *testing.T) {
+	for _, profile := range []string{"codex", DeepSeekProfile} {
+		t.Run(profile, func(t *testing.T) { testStreamingConversation(t, profile) })
+	}
+}
+func testStreamingConversation(t *testing.T, profile string) {
 	var calls, replies atomic.Int32
 	previews := make(testPreviews, 10)
 	peer := &testPeer{previews: previews}
@@ -77,11 +82,20 @@ func TestStreamingConversation(t *testing.T) {
 		}
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 		event := func(s string) { fmt.Fprintf(w, "data: %s\r\n\r\n", s); w.(http.Flusher).Flush() }
-		event(`{"type":"response.output_item.added","item":{"id":"private","type":"reasoning"}}`)
-		event(`{"type":"response.output_text.delta","item_id":"private","delta":"private"}`)
-		event(`{"type":"response.output_item.added","output_index":1,"item":{"id":"msg","type":"message","role":"assistant","phase":"final_answer"}}`)
-		event(`{"type":"response.function_call_arguments.delta","delta":"args"}`)
-		event(`{"type":"response.output_text.delta","item_id":"msg","output_index":1,"delta":"你"}`)
+		if profile == DeepSeekProfile {
+			event(`{"type":"message_start","message":{}}`)
+			event(`{"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}`)
+			event(`{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"private"}}`)
+			event(`{"type":"content_block_stop","index":0}`)
+			event(`{"type":"content_block_start","index":1,"content_block":{"type":"text"}}`)
+			event(`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"你"}}`)
+		} else {
+			event(`{"type":"response.output_item.added","item":{"id":"private","type":"reasoning"}}`)
+			event(`{"type":"response.output_text.delta","item_id":"private","delta":"private"}`)
+			event(`{"type":"response.output_item.added","output_index":1,"item":{"id":"msg","type":"message","role":"assistant","phase":"final_answer"}}`)
+			event(`{"type":"response.function_call_arguments.delta","delta":"args"}`)
+			event(`{"type":"response.output_text.delta","item_id":"msg","output_index":1,"delta":"你"}`)
+		}
 		var attempt string
 		for i, want := range []string{"你", "好"} {
 			select {
@@ -94,7 +108,9 @@ func TestStreamingConversation(t *testing.T) {
 				t.Error("no live text")
 				return
 			}
-			if want == "你" {
+			if want == "你" && profile == DeepSeekProfile {
+				event(`{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"好"}}`)
+			} else if want == "你" {
 				event(`{"type":"response.output_text.delta","item_id":"msg","output_index":1,"delta":"好"}`)
 			}
 		}
@@ -103,6 +119,12 @@ func TestStreamingConversation(t *testing.T) {
 			w.(http.Flusher).Flush()
 			time.Sleep(100 * time.Millisecond)
 		}
+		if profile == DeepSeekProfile {
+			event(`{"type":"content_block_stop","index":1}`)
+			event(`{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`)
+			event(`{"type":"message_stop"}`)
+			return
+		}
 		event(`{"type":"response.completed","response":{"id":"r","status":"completed","output":[{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"你好"}]}],"usage":{"input_tokens":50,"output_tokens":2}}}`)
 	}))
 	defer server.Close()
@@ -110,7 +132,11 @@ func TestStreamingConversation(t *testing.T) {
 	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	sess, err := Open(t.Context(), Config{Provider: "responses", Model: "fixture", BaseURL: server.URL + "/v1", CAFile: ca, IdleTimeout: 850 * time.Millisecond, ToolHTTP: server.Client(), ToolBaseURL: server.URL, ReplyKeys: testReplyKeys{}, Previews: &PreviewChannel{Keys: peer, Sender: peer}})
+	provider := "responses"
+	if profile == DeepSeekProfile {
+		provider = "messages"
+	}
+	sess, err := Open(t.Context(), Config{Profile: profile, Provider: provider, Model: "fixture", BaseURL: server.URL + "/v1", CAFile: ca, IdleTimeout: 850 * time.Millisecond, ToolHTTP: server.Client(), ToolBaseURL: server.URL, ReplyKeys: testReplyKeys{}, Previews: &PreviewChannel{Keys: peer, Sender: peer}})
 	if err != nil {
 		t.Fatal(err)
 	}

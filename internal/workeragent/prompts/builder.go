@@ -47,6 +47,7 @@ Do not claim to have seen an unavailable image.`
 
 // Environment describes enabled interfaces, independent of individual resource grants.
 type Environment struct {
+	DeepSeek      bool
 	Model         string
 	Communication bool
 	Jobs          bool
@@ -56,6 +57,9 @@ type Environment struct {
 
 // Instructions keeps optional agent-specific guidance separate from platform facts.
 func (e Environment) Instructions(agentInstructions string) string {
+	if e.DeepSeek {
+		return e.deepSeekInstructions(agentInstructions)
+	}
 	parts := []string{identity, strings.TrimSpace(codexBehavior), platformWork}
 	astra := e.Model == "gpt-6.3-astra"
 	if astra {

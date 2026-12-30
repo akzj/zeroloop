@@ -84,3 +84,24 @@ func TestAstraRuntime(t *testing.T) {
 		t.Fatal("unexpected Astra runtime instructions")
 	}
 }
+
+func TestDeepSeekPromptIsolation(t *testing.T) {
+	env := Environment{Model: "gpt-6.3-astra", Communication: true, Jobs: true, Intent: true, Images: true}
+	before := env.Instructions("")
+	env.DeepSeek = true
+	got := env.Instructions("")
+	for _, phrase := range []string{"final_answer", "Codex", "commentary", "Images are user-provided"} {
+		if strings.Contains(got, phrase) {
+			t.Errorf("unexpected %s", phrase)
+		}
+	}
+	for _, phrase := range []string{"Text alone ends", "list_executors", "intent_set", "Read before edit", "send_message"} {
+		if !strings.Contains(got, phrase) {
+			t.Errorf("missing %s", phrase)
+		}
+	}
+	env.DeepSeek = false
+	if before != env.Instructions("") || !strings.HasPrefix(before, astraBehavior) {
+		t.Fatal("Astra prompt changed")
+	}
+}

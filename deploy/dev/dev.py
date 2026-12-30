@@ -110,8 +110,10 @@ class Stack:
         model = tomllib.loads(model_path.read_text())
         provider_name = model.get("model_provider")
         provider = model.get("model_providers", {}).get(provider_name, {})
-        if not model.get("model") or not provider.get("base_url") or provider.get("wire_api") != "responses":
-            raise RuntimeError("The model config must select a custom Responses provider with a base_url")
+        profile = model.get("model_profile", "codex")
+        wire = {"codex": "responses", "deepseek": "messages"}.get(profile)
+        if not wire or not model.get("model") or not provider.get("base_url") or provider.get("wire_api") != wire:
+            raise RuntimeError("The model config must select a compatible model_profile and wire_api with a base_url")
         key_env = provider.get("env_key")
         if key_env and not os.environ.get(key_env):
             raise RuntimeError(f"Set the model credential environment variable {key_env}")
@@ -158,7 +160,7 @@ class Stack:
             credentials[key_env] = os.environ[key_env]
 
         # Keep only the fields consumed by Worker, even when reading a full Codex config.
-        fields = ("model", "model_reasoning_effort", "model_context_window", "model_auto_compact_token_limit", "model_compact_timeout_seconds", "intent_enabled", "prompt_cache_breakpoints")
+        fields = ("model", "model_profile", "model_reasoning_effort", "model_context_window", "model_auto_compact_token_limit", "model_compact_timeout_seconds", "intent_enabled", "prompt_cache_breakpoints")
         lines = [f"{name} = {json.dumps(model[name])}" for name in fields if name in model]
         if "model_context_window" not in model and "model_auto_compact_token_limit" not in model:
             lines.append("model_auto_compact_token_limit = 200000")

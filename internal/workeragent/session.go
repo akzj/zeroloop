@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
+
 	"github.com/akzj/zeroloop/internal/workeragent/jsonstore"
 	"github.com/akzj/zeroloop/pkg/engine"
 	"github.com/akzj/zeroloop/protocol"
@@ -77,12 +78,16 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 	if c.IntentEnabled {
 		notes = st.IntentSnapshot
 	}
-	eng, err := engine.New(ctx, engine.Options{
+	opts := engine.Options{
 		ContextNotes:   notes,
 		WorkspaceLimit: limit, Model: guard, Handler: handler, Store: st, MaxActive: c.MaxActive, UpdateContext: update,
 		OnStateChange:    c.OnStateChange,
 		ReportRunFailure: reportFailure,
-	})
+	}
+	if c.Profile == DeepSeekProfile {
+		opts.ProjectModelState = projectDeepSeekState
+	}
+	eng, err := engine.New(ctx, opts)
 	if err != nil {
 		if c.meter != nil {
 			c.meter.stop()

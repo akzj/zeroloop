@@ -151,3 +151,39 @@ base_url="https://example.test/v1"
 		}
 	}
 }
+
+func TestDeepSeekConfig(t *testing.T) {
+	fixture := filepath.Join(t.TempDir(), "model.toml")
+	const config = `model_profile = "deepseek"
+model = "deepseek-v4-flash"
+model_provider = "test"
+model_reasoning_effort = "high"
+model_auto_compact_token_limit = 200000
+[model_providers.test]
+base_url = "https://model.example.test/v1/"
+wire_api = "messages"
+`
+	if err := os.WriteFile(fixture, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := readConfig(fixture)
+	if err != nil || c.Profile != "deepseek" || c.Provider != "messages" || c.Model != "deepseek-v4-flash" || c.BaseURL != "https://model.example.test/v1/" || c.ReasoningEffort != "high" || c.PromptCacheBreakpoints || !c.IntentEnabled || c.AutoCompactLimit != 200000 {
+		t.Fatalf("DeepSeek config: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "model.json")
+	for _, row := range []struct {
+		profile, provider, effort string
+		ok                        bool
+	}{
+		{"deepseek", "messages", "off", true}, {"deepseek", "messages", "max", true}, {"deepseek", "messages", "low", true}, {"deepseek", "messages", "xhigh", false}, {"deepseek", "responses", "high", false}, {"codex", "responses", "high", true}, {"codex", "messages", "high", false}, {"unknown", "messages", "", false},
+	} {
+		raw := `{"model":"alias","base_url":"https://example.test","model_profile":"` + row.profile + `","provider":"` + row.provider + `","model_reasoning_effort":"` + row.effort + `"}`
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := readConfig(path)
+		if (err == nil) != row.ok || row.ok && (got.Profile != row.profile || got.ReasoningEffort != row.effort) {
+			t.Errorf("profile %v: %v", row, err)
+		}
+	}
+}

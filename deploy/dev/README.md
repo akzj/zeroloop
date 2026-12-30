@@ -43,6 +43,8 @@ python3 deploy/dev/dev.py up
 
 也可以在 `up` 后加 `--model-config /path/to/model.toml`。模型 API 必须能从 Docker 容器访问。需要更新嵌入的前端时，先在 `web/` 下执行 `npm ci` 和 `npm run build:center`，然后再运行 `up`。
 
+切换到 DeepSeek Flash 时先确认新模型和代理可以接收该项目的对话。使用 `python3 deploy/dev/dev.py up --model-config deploy/dev/deepseek.toml --chat-images` 为此模型和端点重新登记加密聊天。这里的 `--chat-images` 同时启用文本解密，Flash 行为配置只把文字发送给模型。切回时指定原模型配置并重新登记。详见[行为差异](../../docs/WORKER-INFERENCE.md#按模型选择行为)。
+
 Compose 默认使用 Vault Transit 加密 Worker 本地状态。需要检查明文 JSON 时，用独立的项目、状态目录和端口运行 `up --worker-dev`。已有明文状态的项目可在停止旧 Worker 并备份后运行 `up --migrate-worker-state`。完整配置见 [Worker 本地状态](../../docs/WORKER-INFERENCE.md#worker-本地状态)。
 
 开发账号和 CA 保存在 `~/.local/state/zeroloop-compose/config/` 下的 `login.json` 和 `web-ca.pem`。首次浏览器访问时将 CA 加入本机信任库。先登录 [Center](https://127.0.0.1:19443/app/workspaces)，再打开 [Viewer](https://localhost:19448/)。

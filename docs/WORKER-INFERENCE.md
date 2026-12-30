@@ -39,6 +39,32 @@ prompt_cache_breakpoints = true
 
 ## 模型配置
 
+### 按模型选择行为
+
+Worker 顶层的 `model_profile` 决定行为，`model` 仍为上游模型 ID。省略配置时保持已有行为，包含原来的 JSON Chat 兼容路径。切换需要重启 Worker，所有使用该 Worker 的 Agent 共用选择。不同模型可能收到保留的对话历史，对照实验应使用独立会话。
+
+### DeepSeek Harness 行为
+
+本机 Flash 配置 `deploy/dev/deepseek.toml` 已被 Git 忽略，使用 `model_profile = "deepseek"`。TOML 的 `wire_api` 或 JSON 的 `provider` 设置为 `messages`。模型是 `deepseek-v4-flash`，在所选 provider 的 `base_url` 中填写已授权的 HTTPS 代理地址，密钥读取环境变量 `OPENAI_API_KEY`。普通推理使用 `POST /v1/messages`、`anthropic-version: 2023-06-01`、`x-api-key`、流式响应和 `max_tokens=32768`。与 DSH headless 的主推理一致，`model_reasoning_effort` 支持 `off`、`low`、`high`、`max`，默认 `high`。关闭思考时省略 `output_config`。请关闭 Responses 缓存断点。
+
+[DSH 0.4.0-rc.2](https://github.com/deepseek-ai/deepseek-harness) 的 headless 配置按可用工具组合提示词。Worker 结合实际授权和远程执行方式构建提示，在首条用户输入附加工作环境说明。只声明 Worker 可以执行的工具。使用工具时，随调用产生的文字作为进展，无工具的回答交付后暂停。
+
+| 模型调用 | Worker 操作 | 关键约束 |
+|---|---|---|
+| `read` | `read_file` | offset 从 1 开始，limit 默认 200，最多 500 行 |
+| `edit` | `edit_file` | 先读取版本，只替换唯一匹配的文字，冲突时重读 |
+| `bash` | `exec_command` | description 作为命令目的，timeoutMs 向上取整为秒，回放退出码 |
+| `job_list`、`job_output`、`job_kill` | `jobs`、`read_job`、`cancel_job` | 保留原作业 ID 和输出游标 |
+| `send_message` | `send_to` | 用于已授权的 Agent 间消息 |
+
+ZeroLoop 额外提供 `list_executors`、日志查询、Intent 和 `wait`。机器操作仍需指定授权的 executor_id。DSH 的本地沙箱、插件、子 Agent、标题生成及其他独有功能不随此配置启用。
+
+按原顺序回放 thinking、签名、可见文本和 tool_use，同轮结果按调用 ID 配对为 user 下的 tool_result。只有可见文字进入预览，收到终止原因和 message_stop 后才允许提交通常的流式输出。私有块保存在 Worker 的 ModelState 内，成功压缩后清除涉及已删记录的回合元数据。此配置不保存完整请求响应到 LastExchange。使用 Vault 保护状态，明文开发模式下需保护本机检查点。配置只处理文本，遇到图片传文字和不可用提示。
+
+示例在 200000 Token 触发自动压缩，按实际窗口调整。压缩仍使用现有意图提取和选块流程，两阶段使用同一 Messages 端点，关闭思考和工具调用。对照测试见[评测说明](../evals/README.md#与-dsh-对照)。
+
+### Codex 配置
+
 `-config ~/.codex/config.toml` 可直接读取 Codex 的顶层模型配置。Worker 根据 `model_provider` 查找 `[model_providers.<id>]`，使用其中的 `base_url`、`wire_api = "responses"` 和可选的 `env_key`，并传递 `model_reasoning_effort`。该入口读取 LLM 字段，忽略 Codex 的项目、MCP、TUI 和其他非模型配置。凭据由选中 provider 指定的环境变量提供。
 
 TOML 配置使用所选 `[model_providers.<id>]` 下的 `stream_idle_timeout_ms`，单位为毫秒，必须是正整数。未设置时与 [Codex CLI 0.180.0](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/model-provider-info/src/lib.rs) 一样默认 300000 毫秒。普通推理从发起 HTTP 请求开始计时，收到响应头或读到新的响应正文数据就重新计时。如果网关一次性返回整个回答，等待首个响应的时间也受此限制。每次重试独立计时，主动取消立即生效。压缩使用独立预算。
@@ -85,7 +111,7 @@ Responses 压缩使用独立的总超时，默认 300 秒。可在 Codex TOML �
 
 ### 长任务与错误处理
 
-模型名为 `gpt-6.3-astra` 时，Worker 保留 [Codex CLI 0.180.0 公开模板](../internal/workeragent/prompts/CODEX-SOURCE.md) 原文，再附加 ZeroLoop 运行环境说明。其他模型使用从 `gpt-6.2-sol` 适配的行为基底。通信、授权、作业与等待以 ZeroLoop 规则为准。提示词随 Worker 构建，不依赖本机 Codex CLI。分析请求保持只读，复杂执行任务先说明方案和预期效果，过程中报告关键进展，结束时提供验收证据、遗漏和后续建议。遇到反对意见先核对事实，遇到可恢复错误继续诊断和推进已授权工作。任务交付、用户暂停、没有活跃任务或确实依赖外部事件、信息或权限时才建议等待。这些是模型行为指引，Engine 仍尊重模型发出的 `wait`。
+在原有配置或 `codex` 行为下，模型名为 `gpt-6.3-astra` 时，Worker 保留 [Codex CLI 0.180.0 公开模板](../internal/workeragent/prompts/CODEX-SOURCE.md) 原文，再附加 ZeroLoop 运行环境说明。其他模型使用从 `gpt-6.2-sol` 适配的行为基底。通信、授权、作业与等待以 ZeroLoop 规则为准。提示词随 Worker 构建，不依赖本机 Codex CLI。分析请求保持只读，复杂执行任务先说明方案和预期效果，过程中报告关键进展，结束时提供验收证据、遗漏和后续建议。遇到反对意见先核对事实，遇到可恢复错误继续诊断和推进已授权工作。任务交付、用户暂停、没有活跃任务或确实依赖外部事件、信息或权限时才建议等待。这些是模型行为指引，Engine 仍尊重模型发出的 `wait`。
 
 `intent_enabled` 默认开启。多阶段任务用 `intent_set` 保存目标、约束和原因，目标变化时更新已有节点，恢复后可用 `intent_get` 核对焦点。完成或被替代的叶节点用 `intent_clear` 清理，阻塞时保留未完成目标。简单问答跳过记录。关闭该选项后同时移除相关工具和提示。Intent 不授予权限。行为评测见[评测说明](../evals/README.md)。
 
@@ -203,7 +229,7 @@ Center 根据 Worker 的 mTLS 身份和登记公钥检查任务签名。Executor
 
 mTLS 凭据走 CLI（或 Admin 下发的 PEM）；`worker.json` 的 `base_url` / `ca_file` 是**模型**信任，与 Center `-ca` 分开。
 
-- `base_url` 和 `model` 必填。`provider` 默认 `chat`，可选 `responses`；Responses 不启用远端响应存储。模型必须支持对应 API 和函数工具调用。
+- `base_url` 和 `model` 必填。`provider` 默认 `chat`，可选 `responses` 或配合 DeepSeek 使用 `messages`。Responses 不启用远端响应存储。模型必须支持对应 API 和函数工具调用。
 - Center 对话提供 `wait` 和 `send_to(id, message)`。模型用普通文本向用户说话，`send_to` 用于同一 Workspace 内的 Agent 通信。旧版 `send_to(id="user")` 仍可交付。发给 Agent 的消息进入 Workspace 的持久入站队列。
 - 启用 `-sign-key` 后，模型可调用 `list_executors`、`read_file`、`edit_file`、`exec_command`、`jobs`、`read_job`、`query_job_output` 和 `cancel_job`。Executor 列表按当前用户和 Agent 的授权过滤，任务查询与取消按用户、Workspace、Agent 和 Executor 匹配。
 - `exec_command(executor_id, shell, intent, timeout_sec, preview_bytes)` 要求用一句不超过 160 字符的话描述命令的目的。工具历史从调用开始显示这句话。工具在任务提交后等到任务结束或最多等 15 秒，然后返回 `job_id`。`read_job(executor_id, job_id, offset, size, timeout_sec)` 按字节读取 stdout 和 stderr 的合并输出，返回 `next_offset`；`timeout_sec` 留空或传 `null` 时默认五秒，最大单次读取 8 KiB，保留前 64 KiB 输出。`cancel_job` 取消排队任务或请求 Executor 停止正在运行的任务。

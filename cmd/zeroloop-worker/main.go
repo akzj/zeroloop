@@ -151,7 +151,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	}
 	client := &centerworker.Client{HTTP: httpClient, BaseURL: centerBase}
 	cfg.ReplyKeys = keyClient
-	if cfg.Provider == "responses" {
+	if cfg.Provider == "responses" || cfg.Profile == workeragent.DeepSeekProfile {
 		cfg.Previews = &workeragent.PreviewChannel{Keys: keyClient, Sender: client}
 	}
 	cfg.Images, err = workeragent.NewImageReader(keyClient, httpClient, httpOrigin)
@@ -242,6 +242,8 @@ func loadSignKey(path string) (ed25519.PrivateKey, error) {
 const maxConfigBytes = 16 << 10
 
 type configFile struct {
+	Profile                string `json:"model_profile"`
+	ReasoningEffort        string `json:"model_reasoning_effort"`
 	IntentEnabled          *bool  `json:"intent_enabled"`
 	PromptCacheBreakpoints *bool  `json:"prompt_cache_breakpoints"`
 	BaseURL                string `json:"base_url"`
@@ -283,10 +285,12 @@ func readConfig(path string) (workeragent.Config, error) {
 	if c.CAFile != "" && !filepath.IsAbs(c.CAFile) {
 		c.CAFile = filepath.Join(filepath.Dir(path), c.CAFile)
 	}
-	return workeragent.Config{
+	cfg = workeragent.Config{
+		Profile:                c.Profile,
 		IntentEnabled:          c.IntentEnabled == nil || *c.IntentEnabled,
 		PromptCacheBreakpoints: cacheBreakpointsEnabled(c.Provider, c.PromptCacheBreakpoints),
 		BaseURL:                c.BaseURL, Model: c.Model, Provider: c.Provider, APIKeyEnv: c.APIKeyEnv, CAFile: c.CAFile,
-		Timeout: time.Duration(c.TimeoutSeconds) * time.Second,
-	}, nil
+		ReasoningEffort: c.ReasoningEffort, Timeout: time.Duration(c.TimeoutSeconds) * time.Second,
+	}
+	return cfg, cfg.ValidateProfile()
 }

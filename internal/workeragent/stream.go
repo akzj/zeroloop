@@ -90,6 +90,9 @@ func publishStream(ctx context.Context, sink previewPublisher, ref centerprotoco
 // Only the terminal response is passed to the SDK, metering and history.
 // Partial text is never executable, replayable or treated as a completed turn.
 func readResponseStream(ctx context.Context, reader io.Reader, sink previewPublisher, idle *time.Timer) ([]byte, error) {
+	return readModelStream(ctx, reader, sink, idle, nil)
+}
+func readModelStream(ctx context.Context, reader io.Reader, sink previewPublisher, idle *time.Timer, native *dsStream) ([]byte, error) {
 	a, ok := ctx.Value(attemptKey{}).(attemptInfo)
 	var updates chan draftUpdate
 	if ok && a.purpose == "inference" && sink != nil {
@@ -125,6 +128,27 @@ func readResponseStream(ctx context.Context, reader io.Reader, sink previewPubli
 		}
 		if bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]")) {
 			return nil, io.ErrUnexpectedEOF
+		}
+		if native != nil {
+			delta, err := native.add(data)
+			data = data[:0]
+			if err != nil {
+				return nil, err
+			}
+			if native.done {
+				return json.Marshal(native.result)
+			}
+			if delta != "" && updates != nil && native.content.Len() <= centerprotocol.MaxPreviewBytes {
+				if attempt == "" {
+					attempt = rand.Text()
+				}
+				select {
+				case <-updates:
+				default:
+				}
+				updates <- draftUpdate{attempt, native.content.String()}
+			}
+			continue
 		}
 		var event struct {
 			Type     string                                 `json:"type"`

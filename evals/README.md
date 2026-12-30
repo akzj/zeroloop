@@ -33,3 +33,32 @@ ZEROLOOP_CAPABILITY_EVAL=1 ZEROLOOP_EVAL_BASELINE=0 go test -count=1 -v ./intern
 按场景比较通过率、提前等待率、调用数和 Token 中位数。单独人工复核误判、无必要确认、根因解释和验收质量。与 Codex 比较时，在独立的等价测试环境中记录同一输入、初始状态、工具差异、用户干预次数和实际结果。不能用问号数量直接代替人工干预次数。压缩后的语义保留需独立评测。
 
 真实模型组结束后，日志中的 `capability_report=` 后跟一行 JSON，包含模型、推理强度、基线名、预期场景数、通过数、提前等待数、违规次数、Token 总量、累计耗时和各场景分数。与运行时的 Git 版本一起保存。若 `Scores` 长度小于 `Expected`，说明有场景未完成评分，需检查提供方错误或测试筛选条件，不能据此计算完整基线。旧版五场景报告应按共同场景对比。离线正反例只用于验证判分逻辑。
+
+## DeepSeek Flash
+
+离线测试 `go test ./cmd/zeroloop-worker ./internal/workeragent/... -run 'TestDeepSeek|TestStreamingConversation'` 检查配置、提示词隔离、分片工具调用、可见文本、回放和压缩。真实评测使用相同的六项判分规则，需设置 `ZEROLOOP_EVAL_API_KEY`，会产生模型费用。以下命令分别执行两轮合成工具测试和全套能力评测。设置 `ZEROLOOP_EVAL_TRACE=1` 可记录每轮工具名及模拟器是否拒绝该调用。
+
+```sh
+: "${ZEROLOOP_EVAL_BASE_URL:?请先设置本机 HTTPS 模型代理地址}"
+ZEROLOOP_DEEPSEEK_EVAL=1 go test -count=1 -v ./internal/workeragent -run '^TestLiveDeepSeek$'
+ZEROLOOP_EVAL_PROFILE=deepseek ZEROLOOP_EVAL_MODEL=deepseek-v4-flash ZEROLOOP_EVAL_EFFORT=high ZEROLOOP_CAPABILITY_EVAL=1 go test -count=1 -v ./internal/workeragent -run '^TestLiveCapabilities$'
+```
+
+### 与 DSH 对照
+
+[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 的 `0.4.0-rc.2` 版本通过插件组合角色、仓库指令和工具。其原生适配器用 Messages API 的 `thinking`、`output_config.effort`、`tool_use` 和 `tool_result`。ZeroLoop 通过同一代理的 Messages API 传递这些字段，使用自己的 Workspace、Executor 授权和持久化作业。比较时应记录工具集和实际执行环境的差异。
+
+安装官方 `@deepseek-ai/dsh` 后，使用本机覆盖文件（例如 Git 已忽略的 `deploy/dev/dsh-local.yml`）指定同一代理、模型和强度，密钥来自 `OPENAI_API_KEY`。覆盖只对这次启动生效。DSH 有自己的真实工具环境，在独立空目录中执行以下检查。命令会请求模型。
+
+```sh
+export ZEROLOOP_DSH_PATCH="$PWD/deploy/dev/dsh-local.yml"
+(cd "$(mktemp -d)" && dsh headless --patch "$ZEROLOOP_DSH_PATCH" --permission-mode read-only "不要调用工具。只回复 DSH_OK")
+```
+
+可在仓库根目录直接运行配对测试。它会使用两边的真实推理接口，产生费用。需要 `dsh` 在 PATH 中，且已配置 `OPENAI_API_KEY`、`ZEROLOOP_DSH_PATCH`（本机覆盖文件绝对路径）和 `ZEROLOOP_EVAL_BASE_URL`（与 DSH 配置一致的代理地址）。
+
+```sh
+ZEROLOOP_DSH_COMPARE=1 go test -count=1 -timeout=150s -v ./internal/workeragent -run '^TestLiveDSHComparison$'
+```
+
+每项使用新会话和相同中文输入，覆盖纯分析、单文件读取、双文件比较、修改后重读、Bash 退出验收。DSH 在独立临时目录运行，编辑用例允许写该工作区，其他用例只读。ZeroLoop 使用内存中的同内容文件和模拟 Executor，检查机器选择及操作参数。测试比较最终答案和核心工具顺序，并单独统计 ZeroLoop 的 Executor 查询。两边不共享历史、密钥文件或工作目录。测试不记录私有思考内容，也不以两边推理文本一致为目标。

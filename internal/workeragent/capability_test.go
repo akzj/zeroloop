@@ -269,7 +269,11 @@ func evaluate(t *testing.T, c scenario, model engine.Model) score {
 				s.observeText(text)
 				continue
 			}
+			before := s.Violations
 			result := s.step(m)
+			if os.Getenv("ZEROLOOP_EVAL_TRACE") == "1" {
+				t.Logf("turn=%d tool=%s rejected=%t", s.Turns, m.ToolName, s.Violations > before)
+			}
 			if m.Kind == protocol.Wait {
 				s.ElapsedMS = time.Since(start).Milliseconds()
 				return s.score
@@ -298,6 +302,14 @@ func TestLiveCapabilities(t *testing.T) {
 	if !strings.HasPrefix(cfg.BaseURL, "https://") || cfg.Model == "" || os.Getenv(cfg.APIKeyEnv) == "" {
 		t.Fatal("live evaluation requires an HTTPS endpoint, model and API key")
 	}
+	cfg.Profile = os.Getenv("ZEROLOOP_EVAL_PROFILE")
+	if cfg.Profile == DeepSeekProfile {
+		cfg.Provider = "messages"
+		cfg.Previews = &PreviewChannel{}
+		if cfg.ReasoningEffort == "" {
+			cfg.ReasoningEffort = "high"
+		}
+	}
 	build := directModel
 	baseline := os.Getenv("ZEROLOOP_EVAL_BASELINE")
 	var snapshot string
@@ -325,7 +337,7 @@ func TestLiveCapabilities(t *testing.T) {
 	}
 	defer closeModel()
 	cases := scenarios(t)
-	report := capabilityReport{Model: cfg.Model, Effort: cfg.ReasoningEffort, Baseline: baseline, Expected: len(cases)}
+	report := capabilityReport{Profile: cfg.Profile, Model: cfg.Model, Effort: cfg.ReasoningEffort, Baseline: baseline, Expected: len(cases)}
 	if report.Baseline == "" {
 		report.Baseline = "0"
 	}
@@ -348,6 +360,7 @@ func TestLiveCapabilities(t *testing.T) {
 }
 
 type capabilityReport struct {
+	Profile                                 string `json:",omitempty"`
 	Model, Effort, Baseline                 string
 	Expected, Passed, EarlyWait, Violations int
 	Tokens, ElapsedMS                       int64

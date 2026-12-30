@@ -25,6 +25,9 @@ import (
 const compactCooldown = 5 * time.Minute
 
 func autoCompact(cfg Config, client openairesponses.Client, agent *openairesponses.Model) engine.UpdateContext {
+	return providerCompactHook(cfg, client, agent, nil)
+}
+func providerCompactHook(cfg Config, client openairesponses.Client, agent *openairesponses.Model, flash *dsModel) engine.UpdateContext {
 	timeout := cfg.CompactTimeout
 	if timeout <= 0 {
 		timeout = 5 * time.Minute
@@ -48,8 +51,8 @@ func autoCompact(cfg Config, client openairesponses.Client, agent *openairespons
 		ctx, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()
 		log := slog.With("workspace_id", in.Agent.WorkspaceID, "agent_id", in.Agent.AgentID, "manual", in.ManualCompact)
-		run := &responsesCompleter{ref: in.Agent,
-			client: client, model: cfg.Model, effort: responses.ReasoningEffort(cfg.ReasoningEffort),
+		run := &compactRun{ref: in.Agent,
+			client: client, flash: flash, model: cfg.Model, effort: responses.ReasoningEffort(cfg.ReasoningEffort),
 			log: log, phase: "history", phaseTimeout: timeout / 2,
 		}
 		input := compact.Input{
@@ -63,11 +66,18 @@ func autoCompact(cfg Config, client openairesponses.Client, agent *openairespons
 			defer stop()
 			fork := in
 			fork.History = imageHistory{in.History, cfg.Images, in.Agent, in.LastModelInputThrough}
+			if flash != nil {
+				messages, _, err := flash.replay(ctx, fork, false)
+				if err != nil {
+					return "", err
+				}
+				return run.complete(ctx, instruction, compactInput{messages: messages}, limit, nil)
+			}
 			items, err := agent.IntentInput(ctx, fork)
 			if err != nil {
 				return "", err
 			}
-			return run.complete(ctx, instruction, responses.ResponseNewParamsInputUnion{OfInputItemList: items}, limit, nil)
+			return run.complete(ctx, instruction, compactInput{responses: responses.ResponseNewParamsInputUnion{OfInputItemList: items}}, limit, nil)
 		}
 		engine.SetCompacting(ctx, true)
 		entries, err := in.History.ReadAfter(ctx, 0)
@@ -107,7 +117,7 @@ func autoCompact(cfg Config, client openairesponses.Client, agent *openairespons
 	}
 }
 
-func (run *responsesCompleter) report(cfg Config, in engine.ModelInput, started time.Time, elapsed int64, input compact.Input, result compact.Result, err error) string {
+func (run *compactRun) report(cfg Config, in engine.ModelInput, started time.Time, elapsed int64, input compact.Input, result compact.Result, err error) string {
 	outcome := "compacted"
 	dev := cfg.DevCompactDumps && cfg.StateDir != "" && cfg.WorkspaceKeys == nil
 	root := filepath.Join(cfg.StateDir, "compact")
@@ -148,7 +158,12 @@ func (run *responsesCompleter) report(cfg Config, in engine.ModelInput, started 
 	return outcome
 }
 
-type responsesCompleter struct {
+type compactInput struct {
+	messages  []dsMessage
+	responses responses.ResponseNewParamsInputUnion
+}
+type compactRun struct {
+	flash        *dsModel
 	ref          protocol.AgentRef
 	client       openairesponses.Client
 	model        string
@@ -159,17 +174,21 @@ type responsesCompleter struct {
 	rejections   []compact.Rejection
 }
 
-func (c *responsesCompleter) Complete(ctx context.Context, system, user string, maxTokens int, accept func(string) error) error {
+func (c *compactRun) Complete(ctx context.Context, system, user string, maxTokens int, accept func(string) error) error {
 	c.phase = "selection"
 	ctx, cancel := context.WithTimeout(ctx, c.phaseTimeout)
 	defer cancel()
-	_, err := c.complete(ctx, system, responses.ResponseNewParamsInputUnion{OfString: openai.String(user)}, maxTokens, accept)
+	input := compactInput{responses: responses.ResponseNewParamsInputUnion{OfString: openai.String(user)}}
+	if c.flash != nil {
+		input.messages = []dsMessage{dsUser(user)}
+	}
+	_, err := c.complete(ctx, system, input, maxTokens, accept)
 	return err
 }
 
-func (c *responsesCompleter) complete(ctx context.Context, system string, input responses.ResponseNewParamsInputUnion, maxTokens int, accept func(string) error) (string, error) {
+func (c *compactRun) complete(ctx context.Context, system string, input compactInput, maxTokens int, accept func(string) error) (string, error) {
 	params := responses.ResponseNewParams{
-		Model: c.model, Instructions: openai.String(system), Input: input, MaxOutputTokens: openai.Int(int64(maxTokens)),
+		Model: c.model, Instructions: openai.String(system), Input: input.responses, MaxOutputTokens: openai.Int(int64(maxTokens)),
 		Reasoning: responses.ReasoningParam{Effort: c.effort}, Store: openai.Bool(false),
 	}
 	// Retry only this phase. Never repeat a completed intent or the checkpoint update.
@@ -178,18 +197,13 @@ func (c *responsesCompleter) complete(ctx context.Context, system string, input 
 			return "", err
 		}
 		start := time.Now()
-		r, err := c.client.New(withAttempt(ctx, c.ref, c.phase, attempt), params)
+		text, err := c.request(withAttempt(ctx, c.ref, c.phase, attempt), params, input.messages)
 		log := c.log.With("phase", c.phase, "attempt", attempt, "duration_ms", time.Since(start).Milliseconds())
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		var text string
 		if err == nil {
-			if r != nil {
-				text = r.OutputText()
-				log.Info("compact.response", "completed", r.Status == "completed", "input_tokens", r.Usage.InputTokens, "output_tokens", r.Usage.OutputTokens)
-			}
-			if r == nil || r.Status != "completed" || strings.TrimSpace(text) == "" {
+			if strings.TrimSpace(text) == "" {
 				err = compact.ErrIncomplete
 			} else {
 				if accept == nil {
@@ -224,7 +238,7 @@ func (c *responsesCompleter) complete(ctx context.Context, system string, input 
 	}
 }
 
-func (c *responsesCompleter) rejection(attempt int, err error, text string) compact.Rejection {
+func (c *compactRun) rejection(attempt int, err error, text string) compact.Rejection {
 	r := compact.Rejection{Attempt: attempt, Code: selectionFailure(err)}
 	var selection *compact.SelectionError
 	if errors.As(err, &selection) {
@@ -273,4 +287,30 @@ func selectionFailure(err error) string {
 	default:
 		return "selection_incomplete"
 	}
+}
+
+func (c *compactRun) request(ctx context.Context, params responses.ResponseNewParams, messages []dsMessage) (string, error) {
+	if c.flash != nil {
+		// Compaction asks for bounded structured text only. No tools or reasoning replay.
+		r, err := c.flash.call(ctx, dsRequest{Model: c.model, MaxTokens: params.MaxOutputTokens.Value, System: params.Instructions.Value, Messages: messages, Thinking: map[string]string{"type": "disabled"}})
+		if err != nil {
+			return "", err
+		}
+		if len(r.Content) != 1 || r.Content[0].Type != "text" {
+			return "", compact.ErrIncomplete
+		}
+		return r.Content[0].Text, nil
+	}
+	r, err := c.client.New(ctx, params)
+	if err != nil {
+		return "", err
+	}
+	if r == nil {
+		return "", compact.ErrIncomplete
+	}
+	c.log.Info("compact.response", "phase", c.phase, "completed", r.Status == "completed", "input_tokens", r.Usage.InputTokens, "output_tokens", r.Usage.OutputTokens)
+	if r.Status != "completed" {
+		return r.OutputText(), compact.ErrIncomplete
+	}
+	return r.OutputText(), nil
 }

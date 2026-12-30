@@ -327,7 +327,11 @@ func (e *engine) applyActiveContext(ctx context.Context, ref AgentRef, record Ag
 		next.ContextNotes = notes
 	}
 	next.ContextSummary = summary
-	next.ModelState = nil
+	if project := e.options.ProjectModelState; project != nil && (summary != "" || len(remove) > 0) {
+		next.ModelState = project(next.ModelState, next.ContextRemoved)
+	} else {
+		next.ModelState = nil
+	}
 	next.ContextUsage = nil // The last measurement belonged to the old context.
 	if _, err := e.options.Store.Commit(ctx, ref, record.Revision, next, nil); err != nil {
 		return Checkpoint{}, err

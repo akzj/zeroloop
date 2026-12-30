@@ -14,6 +14,7 @@ import (
 const defaultCodexIdleTimeout = 300 * time.Second
 
 type codexConfig struct {
+	Profile                string `toml:"model_profile"`
 	IntentEnabled          *bool  `toml:"intent_enabled"`
 	PromptCacheBreakpoints *bool  `toml:"prompt_cache_breakpoints"`
 	CompactSeconds         int64  `toml:"model_compact_timeout_seconds"`
@@ -48,8 +49,8 @@ func readCodexConfig(path string) (workeragent.Config, error) {
 		return cfg, errors.New("invalid Codex TOML config")
 	}
 	p, ok := c.Providers[c.Provider]
-	if !ok || c.Model == "" || p.BaseURL == "" || p.WireAPI != "responses" {
-		return cfg, errors.New("Codex config requires a model and a selected custom Responses provider with an explicit base_url")
+	if !ok || c.Model == "" || p.BaseURL == "" || (p.WireAPI != "responses" && !(c.Profile == workeragent.DeepSeekProfile && p.WireAPI == "messages")) {
+		return cfg, errors.New("model config requires a model, explicit base_url and compatible wire_api")
 	}
 	if c.ContextWindow < 0 || c.AutoCompactLimit < 0 || (c.ContextWindow > 0 && c.AutoCompactLimit >= c.ContextWindow) {
 		return cfg, errors.New("Codex token settings must be nonnegative with the compaction limit below the context window")
@@ -68,12 +69,14 @@ func readCodexConfig(path string) (workeragent.Config, error) {
 	if limit == 0 && c.ContextWindow > 0 {
 		limit = c.ContextWindow - c.ContextWindow/10
 	}
-	return workeragent.Config{
+	cfg = workeragent.Config{
+		Profile:                c.Profile,
 		IntentEnabled:          c.IntentEnabled == nil || *c.IntentEnabled,
 		PromptCacheBreakpoints: cacheBreakpointsEnabled(p.WireAPI, c.PromptCacheBreakpoints),
 		CompactTimeout:         time.Duration(c.CompactSeconds) * time.Second,
 		Provider:               p.WireAPI, BaseURL: p.BaseURL, Model: c.Model, APIKeyEnv: p.EnvKey,
 		ReasoningEffort: c.ReasoningEffort, ContextWindow: c.ContextWindow, AutoCompactLimit: limit,
 		IdleTimeout: idle,
-	}, nil
+	}
+	return cfg, cfg.ValidateProfile()
 }

@@ -204,12 +204,17 @@ func parseUsage(r *sp.UsageRecord, code int, body []byte) {
 	if output != nil {
 		r.Output = *output
 	}
+	for _, field := range []string{"cache_read_input_tokens", "cache_creation_input_tokens"} {
+		if v := read(field); v != nil {
+			r.Input += *v
+		}
+	}
 	r.Total = r.Input + r.Output
 	if total != nil && *total >= r.Total {
 		r.Total = *total
 	}
 	r.Missing = total == nil && (input == nil || output == nil)
-	if v := read("input_tokens_details.cached_tokens", "prompt_tokens_details.cached_tokens"); v != nil && *v <= r.Input {
+	if v := read("input_tokens_details.cached_tokens", "prompt_tokens_details.cached_tokens", "prompt_cache_hit_tokens", "cache_read_input_tokens"); v != nil && *v <= r.Input {
 		r.Cached = v
 	}
 	if v := read("output_tokens_details.reasoning_tokens", "completion_tokens_details.reasoning_tokens"); v != nil && *v <= r.Output {

@@ -82,7 +82,9 @@ func (m *Model) replay(ctx context.Context, hist modelcontext.History, reasoning
 				if err := json.Unmarshal(message.Payload, &text); err != nil {
 					return nil, fmt.Errorf("replay assistant message: %w", err)
 				}
-				items = append(items, responses.ResponseInputItemParamOfMessage(text, responses.EasyInputMessageRoleAssistant))
+				item := responses.ResponseInputItemParamOfMessage(text, responses.EasyInputMessageRoleAssistant)
+				item.OfMessage.Phase = responses.EasyInputMessagePhase(message.Phase)
+				items = append(items, item)
 			case protocol.ToolCall, protocol.Wait:
 				items = append(items, responses.ResponseInputItemParamOfFunctionCall(string(message.Payload), message.CallID, message.ToolName))
 				if message.Kind == protocol.Wait {

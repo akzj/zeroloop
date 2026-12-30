@@ -48,9 +48,18 @@ type QueuedEvent struct {
 	Event
 }
 
+// AssistantPhase separates visible progress and answers from unmarked legacy drafts.
+type AssistantPhase string
+
+const (
+	Commentary  AssistantPhase = "commentary"
+	FinalAnswer AssistantPhase = "final_answer"
+)
+
 // Message represents an inbound event or an item emitted by the model. The
 // engine fills in EventID and EventSeq for inbound messages.
 type Message struct {
+	Phase AssistantPhase `json:"phase,omitempty"`
 	// At is when an event entered the mailbox or a model output was accepted.
 	At           time.Time       `json:"at,omitzero"`
 	Kind         MessageKind     `json:"kind"`

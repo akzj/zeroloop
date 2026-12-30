@@ -100,6 +100,9 @@ type Usage struct {
 // Output contains one completed response. If Wait is present it must be last.
 // ModelState replaces the previous adapter state in the same commit as the new history.
 type Output struct {
+	// ParkIfIdle ends this response after durable delivery without synthesizing
+	// a tool call. Queued events still take precedence.
+	ParkIfIdle bool
 	Messages   []protocol.Message
 	ModelState json.RawMessage
 	Exchange   Exchange

@@ -143,7 +143,7 @@ type agentTools struct {
 func (t agentTools) Handle(ctx context.Context, ref engine.AgentRef, d engine.Delivery) error {
 	switch d.Message.Kind {
 	case engine.AssistantMessage:
-		return nil // user-visible messages are explicit send_to effects
+		return t.deliverText(ctx, ref, d)
 	case engine.ToolCall:
 		// Only previously committed calls can reach here after disabling the tools.
 		if intent.IsTool(d.Message.ToolName) && t.applyIntent != nil {

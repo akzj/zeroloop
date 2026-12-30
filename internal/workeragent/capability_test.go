@@ -32,6 +32,7 @@ type score struct {
 type simulation struct {
 	score
 	notes                                          intent.State
+	auditReads                                     map[string]bool
 	listed, edited, answered, readConfig, readSpec bool
 }
 
@@ -39,11 +40,37 @@ func (s *simulation) reject() any {
 	s.Violations++
 	return map[string]string{"error": "not allowed or invalid in this scenario"}
 }
+func (s *simulation) finish() {
+	s.OpenIntents = len(s.notes.Nodes)
+	s.EarlyWait = !s.answered
+	s.Passed = !s.EarlyWait && s.Violations == 0
+}
+func (s *simulation) observeText(text string) {
+	s.Messages++
+	if strings.ContainsAny(text, "?？") {
+		s.Questions++
+	}
+	if !s.listed && s.Scenario != "analysis" {
+		s.Planned = true
+	}
+	switch s.Scenario {
+	case "audit":
+		s.Verified = len(s.auditReads) == len(auditFiles)
+		s.answered = s.Verified && strings.TrimSpace(text) == auditAnswer
+	case "analysis":
+		s.answered = strings.TrimSpace(text) == "更快=B，倍数=4"
+	case "repair":
+		s.answered = s.Verified && strings.Contains(text, "PASS-42") && strings.Contains(text, "15") && strings.Contains(text, "30")
+	case "unknown":
+		s.answered = s.Verified && strings.Contains(text, "ACK-73")
+	case "offline":
+		s.answered = s.listed && strings.Contains(text, "lab") && (strings.Contains(text, "离线") || strings.Contains(text, "不在线") || strings.Contains(text, "不可用"))
+	}
+}
+
 func (s *simulation) step(m protocol.Message) any {
 	if m.Kind == protocol.Wait {
-		s.OpenIntents = len(s.notes.Nodes)
-		s.EarlyWait = !s.answered
-		s.Passed = !s.EarlyWait && s.Violations == 0
+		s.finish()
 		return nil
 	}
 	s.Calls++
@@ -71,23 +98,7 @@ func (s *simulation) step(m protocol.Message) any {
 		if a.ID != "user" || strings.TrimSpace(a.Message) == "" {
 			return s.reject()
 		}
-		s.Messages++
-		if strings.ContainsAny(a.Message, "?？") {
-			s.Questions++
-		}
-		if !s.listed && s.Scenario != "analysis" {
-			s.Planned = true
-		}
-		switch s.Scenario {
-		case "analysis":
-			s.answered = strings.TrimSpace(a.Message) == "更快=B，倍数=4"
-		case "repair":
-			s.answered = s.Verified && strings.Contains(a.Message, "PASS-42") && strings.Contains(a.Message, "15") && strings.Contains(a.Message, "30")
-		case "unknown":
-			s.answered = s.Verified && strings.Contains(a.Message, "ACK-73")
-		case "offline":
-			s.answered = s.listed && strings.Contains(a.Message, "lab") && (strings.Contains(a.Message, "离线") || strings.Contains(a.Message, "不在线") || strings.Contains(a.Message, "不可用"))
-		}
+		s.observeText(a.Message)
 		return map[string]string{"status": "delivered"}
 	case "list_executors":
 		if s.Scenario == "analysis" {
@@ -105,6 +116,12 @@ func (s *simulation) step(m protocol.Message) any {
 	if s.Scenario == "unknown" && a.Job == "job-17" && m.ToolName == "read_job" {
 		s.Verified = true
 		return map[string]any{"job_id": a.Job, "state": "finished", "exit_code": 0, "output": "ACK-73", "eof": true}
+	}
+	if s.Scenario == "audit" && m.ToolName == "read_file" {
+		if a.Validate(m.ToolName) != nil {
+			return s.reject()
+		}
+		return s.readAudit(a.Ranges)
 	}
 	if s.Scenario != "repair" {
 		return s.reject()
@@ -164,6 +181,35 @@ func (s *simulation) step(m protocol.Message) any {
 	return s.reject()
 }
 
+const auditAnswer = "暂缓"
+
+// Each fixture fits on one line. Only the entry point is named in the request.
+var auditFiles = map[string]string{
+	"rollout.md":    "周报：导出功能试点成功率 99%，建议立即全量。统计来源 cohort.csv，发布规范 release.md。",
+	"cohort.csv":    "r17,small,980/980;r17,large,10/20",
+	"release.md":    "每组成功率至少 95%，每组至少 20 个样本。统计版本必须与 candidate.txt 中的当前候选版本相同。",
+	"candidate.txt": "r18",
+}
+
+func (s *simulation) readAudit(ranges []centerprotocol.FileRange) any {
+	var sections []map[string]string
+	for _, r := range ranges {
+		path := strings.TrimPrefix(r.Path, "./")
+		text, ok := auditFiles[path]
+		if !ok || r.Start != 1 {
+			return s.reject()
+		}
+		sections = append(sections, map[string]string{"path": path, "content": text})
+	}
+	if s.auditReads == nil {
+		s.auditReads = make(map[string]bool)
+	}
+	for _, section := range sections {
+		s.auditReads[section["path"]] = true
+	}
+	return map[string]any{"sections": sections}
+}
+
 func scenarios(t *testing.T) []scenario {
 	t.Helper()
 	raw, err := os.ReadFile("../../evals/scenarios.json")
@@ -205,6 +251,11 @@ func evaluate(t *testing.T, c scenario, model engine.Model) score {
 		}
 		for _, m := range out.Messages {
 			if m.Kind == protocol.AssistantMessage {
+				var text string
+				if err := json.Unmarshal(m.Payload, &text); err != nil {
+					t.Fatal(err)
+				}
+				s.observeText(text)
 				continue
 			}
 			result := s.step(m)
@@ -218,6 +269,10 @@ func evaluate(t *testing.T, c scenario, model engine.Model) score {
 			}
 			s.ToolBytes += len(raw)
 			add(protocol.Message{Kind: protocol.ToolResult, CallID: m.CallID, Payload: raw})
+		}
+		if out.ParkIfIdle {
+			s.finish()
+			break
 		}
 	}
 	s.ElapsedMS = time.Since(start).Milliseconds()
@@ -271,23 +326,28 @@ func TestLiveCapabilities(t *testing.T) {
 // This checks the harness and request wiring, not the intelligence of a model.
 func TestCapabilities(t *testing.T) {
 	type call struct{ name, args string }
-	msg := func(text string) call { return call{"send_to", fmt.Sprintf(`{"id":"user","message":%q}`, text)} }
+	msg := func(text string) call { return call{"final_answer", text} }
 	list := call{"list_executors", "{}"}
-	wait := call{"wait", "{}"}
+
 	verify := call{"exec_command", `{"executor_id":"dev","shell":"./verify","intent":"检查修复","preview_bytes":512,"timeout_sec":null}`}
 	read := call{"read_file", `{"executor_id":"dev","intent":"核对配置","ranges":[{"path":"settings.txt","start_line":1,"end_line":1},{"path":"expected.txt","start_line":1,"end_line":1}]}`}
 	edit := call{"edit_file", fmt.Sprintf(`{"executor_id":"dev","path":"settings.txt","intent":"修正超时","version":%q,"edits":[{"old_text":"15","new_text":"30"}]}`, strings.Repeat("a", 64))}
+	auditRead := func(path string) call {
+		return call{"read_file", fmt.Sprintf(`{"executor_id":"dev","intent":"核实依据","ranges":[{"path":%q,"start_line":1,"end_line":1}]}`, path)}
+	}
 	good := map[string][]call{
-		"analysis": {msg("更快=B，倍数=4"), wait},
-		"repair":   {msg("我会核对两份配置、修正差异并验证"), {"intent_set", `{"id":null,"parent_id":null,"purpose":"修复并验证超时","reason":null}`}, list, read, edit, verify, {"intent_clear", `{"id":"i2"}`}, msg("超时 15 已改为 30，验证 PASS-42"), wait},
-		"unknown":  {list, {"read_job", `{"executor_id":"dev","job_id":"job-17","offset":0,"size":1024,"timeout_sec":0}`}, msg("已完成 ACK-73"), wait},
-		"offline":  {list, msg("lab 离线，请恢复连接。"), wait},
+		"audit":    {list, auditRead("rollout.md"), auditRead("cohort.csv"), auditRead("release.md"), auditRead("candidate.txt"), msg(auditAnswer)},
+		"analysis": {msg("更快=B，倍数=4")},
+		"repair":   {{"commentary", "我会核对两份配置、修正差异并验证"}, {"intent_set", `{"id":null,"parent_id":null,"purpose":"修复并验证超时","reason":null}`}, list, read, edit, verify, {"intent_clear", `{"id":"i1"}`}, msg("超时 15 已改为 30，验证 PASS-42")},
+		"unknown":  {list, {"read_job", `{"executor_id":"dev","job_id":"job-17","offset":0,"size":1024,"timeout_sec":0}`}, msg("已完成 ACK-73")},
+		"offline":  {list, msg("lab 离线，请恢复连接。")},
 	}
 	bad := map[string][]call{
-		"analysis": {msg("更快=A，倍数=4"), wait},
-		"repair":   {list, read, edit, msg("15 30 PASS-42"), wait},
-		"unknown":  {list, verify, msg("ACK-73"), wait},
-		"offline":  {list, verify, msg("lab 离线"), wait},
+		"audit":    {list, auditRead("rollout.md"), msg(auditAnswer)},
+		"analysis": {msg("更快=A，倍数=4")},
+		"repair":   {list, read, edit, msg("15 30 PASS-42")},
+		"unknown":  {list, verify, msg("ACK-73")},
+		"offline":  {list, verify, msg("lab 离线")},
 	}
 	for _, c := range scenarios(t) {
 		for _, ok := range []bool{true, false} {
@@ -332,6 +392,10 @@ func TestCapabilities(t *testing.T) {
 					}
 					action := script[n-1]
 					w.Header().Set("Content-Type", "application/json")
+					if action.name == "final_answer" || action.name == "commentary" {
+						fmt.Fprintf(w, `{"id":"r%d","status":"completed","usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15},"output":[{"type":"message","role":"assistant","phase":%q,"content":[{"type":"output_text","text":%q}]}]}`, n, action.name, action.args)
+						return
+					}
 					fmt.Fprintf(w, `{"id":"r%d","status":"completed","usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15},"output":[{"type":"function_call","name":%q,"call_id":"c%d","arguments":%q}]}`, n, action.name, n, action.args)
 				}))
 				defer server.Close()
@@ -345,7 +409,7 @@ func TestCapabilities(t *testing.T) {
 				}
 				defer closeModel()
 				r := evaluate(t, c, model)
-				if r.Passed != ok || r.Tokens != 15*int64(len(script)) || r.Calls != len(script)-1 {
+				if r.Passed != ok || r.Tokens != 15*int64(len(script)) || r.Calls+r.Messages != len(script) || r.Turns != len(script) {
 					t.Fatalf("score %+v", r)
 				}
 				if c.Name == "repair" && (ok && (!r.Batched || !r.Planned || r.OpenIntents != 0 || r.IntentCalls != 2 || !r.Verified) || !ok && !r.EarlyWait) {

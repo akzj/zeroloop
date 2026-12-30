@@ -433,7 +433,7 @@ func (e *engine) accept(ctx context.Context, ref AgentRef, a *agent, inputThroug
 			next.FailureNoticeID, next.FailureNoticeCode = rand.Text(), "model_recovered"
 		}
 	}
-	hasWait := endsWithWait(output.Messages)
+	hasWait := output.ParkIfIdle || endsWithWait(output.Messages)
 	next.WaitAfterDelivery = hasWait
 	_, err = e.options.Store.Commit(ctx, ref, record.Revision, next, output.Messages)
 	return hasWait, err

@@ -144,8 +144,8 @@ func TestEncryptedChatRoundTrip(t *testing.T) {
 		t.Fatal("expected one delivery")
 	}
 	replies := make(chan string, 2)
+	var confirmed atomic.Bool
 	var modelCalls atomic.Int32
-	confirmed := make(chan struct{})
 	relay := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, e := io.ReadAll(r.Body)
 		if e != nil || bytes.Contains(data, []byte(userText)) || bytes.Contains(data, []byte(replyText)) {
@@ -157,6 +157,7 @@ func TestEncryptedChatRoundTrip(t *testing.T) {
 		case "/v1/image-read":
 			w.Write(blob)
 		case "/v1/agent-tools/history":
+			t.Error("plain text should not create a tool record")
 			io.WriteString(w, `{}`)
 		case "/v1/agent-tools/send_to":
 			var reply struct {
@@ -179,6 +180,7 @@ func TestEncryptedChatRoundTrip(t *testing.T) {
 				return
 			}
 			fmt.Fprintf(w, `{"id":"user","message_id":%q,"status":"delivered"}`, id)
+			confirmed.Store(true)
 			replies <- id
 		default:
 			t.Errorf("unexpected relay endpoint %s", r.URL.Path)
@@ -189,22 +191,11 @@ func TestEncryptedChatRoundTrip(t *testing.T) {
 	model := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data, _ := io.ReadAll(r.Body)
 		n := modelCalls.Add(1)
-		name, args := "wait", "{}"
-		if n == 2 {
-			if !bytes.Contains(data, []byte("delivered")) {
-				t.Error("missing delivery receipt")
-			}
-			close(confirmed)
-		}
-		if n == 1 {
-			if !bytes.Contains(data, []byte(userText)) {
-				t.Error("model missing text")
-			}
-			name = "send_to"
-			args = `{"id":"user","message":"` + replyText + `"}`
+		if n != 1 || !bytes.Contains(data, []byte(userText)) {
+			t.Error("unexpected inference")
 		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"id":"r%d","status":"completed","output":[{"type":"function_call","call_id":"turn-%d","name":%q,"arguments":%q}]}`, n, n, name, args)
+		fmt.Fprintf(w, `{"id":"r1","status":"completed","output":[{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":%q}]}]}`, replyText)
 	}))
 	defer model.Close()
 	ca := filepath.Join(root, "ca.pem")
@@ -216,9 +207,7 @@ func TestEncryptedChatRoundTrip(t *testing.T) {
 		if event.State != protocol.AgentWaiting || event.WorkspaceID != "ws" || event.AgentID != "a" {
 			return
 		}
-		select {
-		case <-confirmed:
-		default:
+		if !confirmed.Load() {
 			return
 		}
 		select {
@@ -238,17 +227,12 @@ func TestEncryptedChatRoundTrip(t *testing.T) {
 		t.Fatal("reply not received")
 	}
 	select {
-	case <-confirmed:
-	case <-ctx.Done():
-		t.Fatal("no Worker delivery confirmation")
-	}
-	select {
 	case <-waiting:
 	case <-ctx.Done():
 		t.Fatal("agent did not return to waiting after receipt")
 	}
 	must(session.Close(ctx))
-	if modelCalls.Load() != 2 || len(replies) != 0 {
+	if modelCalls.Load() != 1 || len(replies) != 0 {
 		t.Fatal("unexpected model calls or duplicate reply")
 	}
 	messages, err := st.ListMessages(ctx, owner, "ws", "a", 10)

@@ -57,6 +57,7 @@ type Config struct {
 
 func directModel(c Config) (engine.Model, engine.UpdateContext, func(), error) {
 	env := prompts.Environment{
+		Model:         c.Model,
 		Intent:        c.IntentEnabled,
 		Communication: c.ToolHTTP != nil,
 		Jobs:          c.Jobs != nil,
@@ -133,6 +134,9 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 		client.CloseIdleConnections()
 		return nil, nil, nil, err
 	}
+	if c.ToolHTTP != nil {
+		model = conversationModel{model}
+	}
 	return model, update, client.CloseIdleConnections, nil
 }
 
@@ -199,6 +203,8 @@ func (m *guardedModel) validate(out engine.ModelOutput) error {
 		ordinaryBytes += len(msg.ToolName) + len(msg.CallID)
 		switch msg.Kind {
 		case engine.AssistantMessage:
+			messageBytes += len(msg.Payload)
+			continue
 		case engine.Wait:
 			if msg.ToolName != centerprotocol.ToolWait || len(msg.Payload) > 32 {
 				return errors.New("model requested an unsupported action")

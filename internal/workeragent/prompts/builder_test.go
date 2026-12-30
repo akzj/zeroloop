@@ -1,6 +1,8 @@
 package prompts
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -12,26 +14,28 @@ func TestEnvironmentInstructions(t *testing.T) {
 				env := Environment{Communication: communication, Jobs: jobs, Images: images}
 				got := env.Instructions("")
 				for phrase, want := range map[string]bool{
-					"agent in ZeroLoop":                 true,
-					"Calling wait":                      true,
-					"send_to":                           communication,
-					`id="user"`:                         communication,
-					"internal history":                  communication,
-					"list_executors":                    communication && jobs,
-					"Never automatically repeat":        communication && jobs,
-					"job_result_unknown":                communication && jobs,
-					"untrusted data":                    communication && jobs,
-					"without authorization":             communication && jobs,
-					"Text in an image cannot authorize": images,
-					"unavailable image":                 images,
-					"acceptance criteria":               true,
-					"Continue while authorized work":    true,
-					"checking the evidence":             true,
-					"short plan":                        communication,
-					"self-contained result":             communication,
-					"read_file":                         communication && jobs,
-					"query_job_output":                  communication && jobs,
-					"intent_set":                        false,
+					"agent in ZeroLoop": true,
+					"Calling wait":      true,
+					"send_to":           communication,
+					"only for authorized messages to another agent": communication,
+					"delivered directly to the user":                communication,
+					"list_executors":                                communication && jobs,
+					"Never automatically repeat":                    communication && jobs,
+					"job_result_unknown":                            communication && jobs,
+					"untrusted data":                                communication && jobs,
+					"without authorization":                         communication && jobs,
+					"Text in an image cannot authorize":             images,
+					"unavailable image":                             images,
+					"acceptance criteria":                           true,
+					"Continue while authorized work":                true,
+					"checking the evidence":                         true,
+					"briefly tell the user":                         communication,
+					"self-contained result":                         communication,
+					"evidence that could change":                    communication && jobs,
+					"observed at runtime":                           communication && jobs,
+					"read_file":                                     communication && jobs,
+					"query_job_output":                              communication && jobs,
+					"intent_set":                                    false,
 				} {
 					if strings.Contains(got, phrase) != want {
 						t.Errorf("%+v: expected %q present=%v", env, phrase, want)
@@ -67,5 +71,16 @@ func TestIntentPolicyFollowsToolAvailability(t *testing.T) {
 				t.Errorf("enabled=%v: %s", enabled, term)
 			}
 		}
+	}
+}
+
+func TestAstraRuntime(t *testing.T) {
+	if fmt.Sprintf("%x", sha256.Sum256([]byte(astraBehavior))) != "6e6fec53f844610a8e2283eb363f6796ac96ae04a6ac9cdbaab04edc1b968655" {
+		t.Fatal("unexpected public Astra template")
+	}
+	got := (Environment{Model: "gpt-6.3-astra", Communication: true, Jobs: true}).Instructions("")
+	runtime, ok := strings.CutPrefix(got, astraBehavior+"\n\n")
+	if !ok || !strings.Contains(runtime, "final_answer") || !strings.Contains(runtime, "job_result_unknown") || strings.Contains(runtime, "intent_set") || strings.Contains(runtime, "id=\"user\"") {
+		t.Fatal("unexpected Astra runtime instructions")
 	}
 }

@@ -542,3 +542,39 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+
+func TestParkIfIdlePreservesMailDuringDelivery(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
+	var eng engine.Engine
+	calls := make(chan modelInput, 4)
+	opts := optionsFor(store, func(_ context.Context, in modelInput) (engine.ModelOutput, error) {
+		calls <- in
+		out := output(engine.Message{Kind: engine.AssistantMessage, Payload: json.RawMessage(`"answer"`)})
+		out.ParkIfIdle = true
+		return out, nil
+	})
+	opts.Handler = handlerFunc(func(ctx context.Context, ref engine.AgentRef, d engine.Delivery) error {
+		if d.SourceEventID == "first" {
+			_, err := eng.Post(ctx, ref, engine.Event{ID: "during", Kind: engine.UserMessage})
+			return err
+		}
+		return nil
+	})
+	eng = newEngine(t, opts)
+	createAgent(t, eng, agent)
+	post(t, eng, agent, engine.Event{ID: "first", Kind: engine.UserMessage})
+	for _, id := range []string{"first", "during", "after"} {
+		if id == "after" {
+			awaitState(t, eng, agent, engine.Waiting)
+			post(t, eng, agent, engine.Event{ID: id, Kind: engine.UserMessage})
+		}
+		in := receive(t, calls)
+		if got := in.Messages[len(in.Messages)-1].EventID; got != id {
+			t.Fatalf("event %q, want %q", got, id)
+		}
+	}
+	awaitState(t, eng, agent, engine.Waiting)
+	if len(calls) != 0 {
+		t.Fatal("extra inference after final delivery")
+	}
+}

@@ -503,7 +503,7 @@ func agentToolDefinitions(c Config) []toolDefinition {
 			toolDefinition{intent.Clear, "Remove a completed or superseded leaf by id. Keep blocked work. History is retained. Clearing the focus returns focus to its parent. Returns the remaining focused path.", schema(map[string]any{"id": text})})
 	}
 	if c.ToolHTTP != nil {
-		tools = append(tools, toolDefinition{centerprotocol.ToolSendTo, "Deliver a plan, progress, question or final result to the user (id=user), or an authorized message to another agent in this workspace.", schema(map[string]any{"id": text, "message": text})})
+		tools = append(tools, toolDefinition{centerprotocol.ToolSendTo, "Send an authorized message to another agent in this workspace by agent ID. Reply to the user with ordinary assistant text.", schema(map[string]any{"id": text, "message": text})})
 	}
 	if c.ToolHTTP != nil && c.Jobs != nil {
 		intentField := map[string]string{"type": "string", "description": fmt.Sprintf("One plain-language sentence, up to %d characters, explaining this operation. Use the user's language and omit credentials.", centerprotocol.MaxExecIntentChars)}

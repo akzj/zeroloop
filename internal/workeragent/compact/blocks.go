@@ -18,6 +18,7 @@ type ToolResult struct {
 
 // MessageBlock is the unit fed to phase-2 compact (and debug dumps).
 type MessageBlock struct {
+	Phase            protocol.AssistantPhase       `json:"phase,omitempty"`
 	Protected        bool                          `json:"protected,omitempty"`
 	ProtectionReason modelcontext.ProtectionReason `json:"protection_reason,omitempty"`
 	ID               string                        `json:"id,omitempty"`
@@ -105,7 +106,7 @@ func buildBlocks(entries []history.Entry, limits PreviewLimits, protection map[h
 			blocks = append(blocks, PositionedBlock{
 				Entries: []history.Seq{entry.Seq},
 				Block: MessageBlock{
-					Role: "assistant", Kind: string(entry.Kind), Content: content,
+					Role: "assistant", Kind: string(entry.Kind), Phase: entry.Phase, Content: content,
 				},
 			})
 		case protocol.UserMessage, protocol.ExternalEvent:

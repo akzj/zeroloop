@@ -91,11 +91,19 @@ func testSessionJob(t *testing.T, tool, operation, input string, interrupted boo
 	t.Setenv("OPENAI_BASE_URL", "https://ambient.invalid/v1")
 	t.Setenv("OPENAI_API_KEY", "ambient")
 	var calls atomic.Int32
-	var submits atomic.Int32
+	var submits, replies atomic.Int32
 	modelResults := make(chan map[string]string, 1)
 	var gotBody map[string]any
 	var history []centerprotocol.ToolCallUpdate
 	jobsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/agent-tools/send_to" {
+			want := "queued"
+			if replies.Add(1) == 2 {
+				want = "done"
+			}
+			checkTextReply(t, w, r, want)
+			return
+		}
 		if r.Method == http.MethodPost && r.URL.Path == "/v1/agent-tools/history" {
 			var q struct {
 				centerprotocol.ChatRef
@@ -194,6 +202,7 @@ func testSessionJob(t *testing.T, tool, operation, input string, interrupted boo
 			KeyService: jobFixture{key: dataKey},
 		},
 	}
+	cfg.ReplyKeys = testReplyKeys{}
 	cfg.ToolHTTP, cfg.ToolBaseURL = jobsSrv.Client(), jobsSrv.URL
 	ctx := t.Context()
 	sess, err := Open(ctx, cfg)
@@ -206,6 +215,9 @@ func testSessionJob(t *testing.T, tool, operation, input string, interrupted boo
 	got, err := sess.testMessage(ctx, "ws1", "agent", "submit job", owner)
 	if err != nil || !strings.Contains(got, "done") {
 		t.Fatalf("turn: %q %v", got, err)
+	}
+	if replies.Load() != 2 {
+		t.Errorf("got %d replies", replies.Load())
 	}
 	if submits.Load() != 1 {
 		t.Fatalf("expected one submission, got %d", submits.Load())

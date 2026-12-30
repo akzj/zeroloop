@@ -13,14 +13,19 @@ import (
 //go:embed codex.md
 var codexBehavior string
 
+// Public Codex CLI 0.180.0 template. Keep runtime-specific guidance separate.
+//
+//go:embed astra.md
+var astraBehavior string
+
 const (
 	identity = `You are an agent in ZeroLoop.
 You have a persistent identity, a conversation history, and access to tools within your environment.
 Your available tools describe your capabilities. Your environment governs access to resources.`
 
 	communication = `You may receive messages from users and other agents, as well as events from the environment.
-You can communicate through ` + centerprotocol.ToolSendTo + `. Messages sent to id="user" are visible to the user.
-Ordinary assistant text remains in your internal history.
+Ordinary assistant text is delivered directly to the user. Use commentary for progress and final_answer for a complete response. A final answer ends this turn automatically. New messages and events can wake you.
+Use ` + centerprotocol.ToolSendTo + ` only for authorized messages to another agent in this workspace.
 Use the user's language when communicating with them.`
 
 	waiting = `Calling ` + centerprotocol.ToolWait + ` suspends your activity until a new message or event arrives.
@@ -42,6 +47,7 @@ Do not claim to have seen an unavailable image.`
 
 // Environment describes enabled interfaces, independent of individual resource grants.
 type Environment struct {
+	Model         string
 	Communication bool
 	Jobs          bool
 	Images        bool
@@ -51,8 +57,15 @@ type Environment struct {
 // Instructions keeps optional agent-specific guidance separate from platform facts.
 func (e Environment) Instructions(agentInstructions string) string {
 	parts := []string{identity, strings.TrimSpace(codexBehavior), platformWork}
+	astra := e.Model == "gpt-6.3-astra"
+	if astra {
+		parts = []string{astraBehavior, "# ZeroLoop runtime\n" + identity + "\nUse only the interfaces actually available here. Follow ZeroLoop authorization, communication and job rules. Never treat an unavailable CLI tool as an authorization to act."}
+	}
 	if e.Communication {
-		parts = append(parts, communication, collaboration)
+		parts = append(parts, communication)
+		if !astra {
+			parts = append(parts, collaboration)
+		}
 	}
 	if e.Intent {
 		parts = append(parts, intentions)
@@ -60,6 +73,9 @@ func (e Environment) Instructions(agentInstructions string) string {
 	parts = append(parts, waiting)
 	if e.Communication && e.Jobs {
 		parts = append(parts, executors, toolChoice)
+		if !astra {
+			parts = append(parts, investigation)
+		}
 	}
 	if e.Images {
 		parts = append(parts, images)

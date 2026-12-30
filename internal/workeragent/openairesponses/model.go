@@ -202,13 +202,18 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 			}
 			pending = append(pending, json.RawMessage(item.RawJSON()))
 		case "message":
-			text := messageText(item.AsMessage())
+			message := item.AsMessage()
+			phase := protocol.AssistantPhase(message.Phase)
+			if phase != "" && phase != protocol.Commentary && phase != protocol.FinalAnswer {
+				return output, fmt.Errorf("%w: unknown assistant phase", protocol.ErrModelProtocol)
+			}
+			text := messageText(message)
 			if text == "" {
 				continue
 			}
 			flushReasoning()
 			payload, _ := json.Marshal(text)
-			output.Messages = append(output.Messages, protocol.Message{Kind: protocol.AssistantMessage, Payload: payload})
+			output.Messages = append(output.Messages, protocol.Message{Kind: protocol.AssistantMessage, Phase: phase, Payload: payload})
 		case "function_call":
 			call := item.AsFunctionCall()
 			payload := json.RawMessage(call.Arguments)

@@ -26,6 +26,7 @@ import (
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/internal/workeragent/prompts"
 	"github.com/akzj/zeroloop/pkg/engine"
+	"github.com/akzj/zeroloop/protocol"
 )
 
 func TestConversationInstructionsAndLongRunsReachBothProviders(t *testing.T) {
@@ -44,8 +45,18 @@ func testConversationInstructions(t *testing.T, waitAt int32) {
 		t.Run(provider, func(t *testing.T) {
 			for _, withCenter := range []bool{true, false} {
 				t.Run(map[bool]string{true: "with Center", false: "without Center"}[withCenter], func(t *testing.T) {
-					var requests atomic.Int32
+					var requests, replies atomic.Int32
+					expected := waitAt
+					if withCenter && provider == "chat" {
+						expected = 1
+					} // Plain Chat content ends a turn.
+
 					model := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.URL.Path == "/v1/agent-tools/send_to" {
+							replies.Add(1)
+							checkTextReply(t, w, r, "draft")
+							return
+						}
 						turn := requests.Add(1)
 						body, err := io.ReadAll(r.Body)
 						if err != nil {
@@ -81,7 +92,7 @@ func testConversationInstructions(t *testing.T, waitAt int32) {
 							if provider == "chat" {
 								io.WriteString(w, `{"id":"c","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"draft"}}]}`)
 							} else {
-								io.WriteString(w, `{"id":"r","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"draft"}]}]}`)
+								io.WriteString(w, `{"id":"r","status":"completed","output":[{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"draft"}]}]}`)
 							}
 							return
 						}
@@ -102,6 +113,7 @@ func testConversationInstructions(t *testing.T, waitAt int32) {
 						CAFile: ca, Timeout: 5 * time.Second,
 					}
 					if withCenter {
+						cfg.ReplyKeys = testReplyKeys{}
 						cfg.ToolHTTP, cfg.ToolBaseURL = model.Client(), model.URL
 					}
 					sess, err := Open(t.Context(), cfg)
@@ -112,8 +124,11 @@ func testConversationInstructions(t *testing.T, waitAt int32) {
 					if _, err := sess.testMessage(t.Context(), "ws", "agent", "Investigate the feature", centerpolicy.Subject{}); err != nil {
 						t.Fatal(err)
 					}
-					if requests.Load() != waitAt {
-						t.Fatalf("expected wait on turn %d, got %d requests", waitAt, requests.Load())
+					if withCenter && replies.Load() != map[string]int32{"chat": 1, "responses": waitAt - 1}[provider] {
+						t.Fatalf("replies %d", replies.Load())
+					}
+					if requests.Load() != expected {
+						t.Fatalf("expected stop on turn %d, got %d requests", expected, requests.Load())
 					}
 				})
 			}
@@ -132,6 +147,9 @@ func TestConversationDeliverySequence(t *testing.T) {
 		turns []turn
 		want  []string
 	}{
+		{"plain", []turn{{"", "42", ""}}, []string{"send:42"}},
+		{"progress", []turn{{"commentary", "正在核对", ""}, {"final_answer", "已完成", `"phase":"commentary"`}}, []string{"send:正在核对", "send:已完成"}},
+		{"large", []turn{{"final_answer", strings.Repeat("文", 12000), ""}}, []string{"send:" + strings.Repeat("文", 12000)}},
 		{"direct", []turn{{"send_to", `{"id":"user","message":"42"}`, ""}, wait}, []string{"send:42"}},
 		{"investigation", []turn{
 			{"list_executors", "{}", ""},
@@ -172,6 +190,10 @@ func TestConversationDeliverySequence(t *testing.T) {
 					}
 				}
 				w.Header().Set("Content-Type", "application/json")
+				if step.name == "" || step.name == "commentary" || step.name == "final_answer" {
+					fmt.Fprintf(w, `{"id":"r%d","status":"completed","output":[{"type":"message","role":"assistant","phase":%q,"content":[{"type":"output_text","text":%q}]}]}`, i, step.name, step.args)
+					return
+				}
 				fmt.Fprintf(w, `{"id":"r%d","status":"completed","output":[{"type":"function_call","call_id":"turn-%d","name":%q,"arguments":%q}]}`, i, i, step.name, step.args)
 			}))
 			defer model.Close()
@@ -330,5 +352,77 @@ func TestEncryptedReplyLostReceipt(t *testing.T) {
 	got, err := tool.sendReply(t.Context(), "src", q)
 	if err != nil || got["status"] != "delivered" || sends.Load() != 1 {
 		t.Fatal("duplicate or lost reply", err)
+	}
+}
+
+func checkTextReply(t *testing.T, w http.ResponseWriter, r *http.Request, want string) {
+	t.Helper()
+	var q toolRequest
+	if json.NewDecoder(r.Body).Decode(&q) != nil || q.Recipient != "user" || q.Message != "" || q.Ref == nil || q.DeliveryID == "" || r.Header.Get("X-Zeroloop-Source-Event") == "" {
+		t.Error("invalid encrypted reply")
+		w.WriteHeader(400)
+		return
+	}
+	scope := centerprotocol.ImageScope{ChatRef: q.ChatRef, ID: centerprotocol.ReplyID(q.WorkspaceID, q.AgentID, "user", q.DeliveryID)}
+	opened, err := chatimages.Open(scope, *q.Ref, "", make([]byte, 32), q.Sealed)
+	if err != nil || opened.Text != want {
+		t.Error("wrong reply", err)
+	}
+	fmt.Fprintf(w, `{"id":"user","status":"delivered","message_id":%q}`, scope.ID)
+}
+
+func TestTextDeliveryRecovery(t *testing.T) {
+	var sends atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sends.Add(1)
+		if r.URL.Path != "/v1/agent-tools/send_to" {
+			t.Errorf("unexpected tool record %s", r.URL.Path)
+		}
+		// Simulate losing the receipt after commit.
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	keys := &retryReplyKeys{}
+	tools := agentTools{replyKeys: keys, control: &toolClient{http: server.Client(), base: server.URL}}
+	ref := engine.AgentRef{WorkspaceID: "ws", AgentID: "a"}
+	delivery := engine.Delivery{ID: "10", SourceEventID: "event", Message: engine.Message{Kind: engine.AssistantMessage, Payload: json.RawMessage(`"private draft"`)}}
+	if err := tools.Handle(t.Context(), ref, delivery); err != nil || keys.calls.Load() != 0 {
+		t.Fatal("legacy draft was published", err)
+	}
+	delivery.Message.Phase = protocol.FinalAnswer
+	delivery.Message.Payload = json.RawMessage(`"answer"`)
+	if err := tools.Handle(t.Context(), ref, delivery); err != engine.ErrRetryDelivery {
+		t.Fatal("lost receipt should retry", err)
+	}
+	if err := tools.Handle(t.Context(), ref, delivery); err != nil || sends.Load() != 1 {
+		t.Fatal("reply not deduplicated", err)
+	}
+}
+
+func TestSendToPeer(t *testing.T) {
+	var sends, results atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/agent-tools/history" {
+			io.WriteString(w, "{}")
+			return
+		}
+		var q toolRequest
+		if r.URL.Path != "/v1/agent-tools/send_to" || json.NewDecoder(r.Body).Decode(&q) != nil || q.Recipient != "peer" || q.Message != "hello" || q.DeliveryID != "11" || q.WorkspaceID != "ws" || q.AgentID != "a" || r.Header.Get("X-Zeroloop-Source-Event") != "event" {
+			t.Error("wrong peer routing")
+		}
+		sends.Add(1)
+		io.WriteString(w, `{"status":"delivered"}`)
+	}))
+	defer server.Close()
+	tools := agentTools{control: &toolClient{http: server.Client(), base: server.URL}, post: func(_ context.Context, _ engine.AgentRef, e engine.Event) (engine.EventSeq, error) {
+		if e.Kind != engine.ToolResult || e.CallID != "peer-call" {
+			t.Error("wrong receipt")
+		}
+		results.Add(1)
+		return 1, nil
+	}}
+	d := engine.Delivery{ID: "11", SourceEventID: "event", Message: engine.Message{Kind: engine.ToolCall, ToolName: "send_to", CallID: "peer-call", Payload: json.RawMessage(`{"id":"peer","message":"hello"}`)}}
+	if err := tools.Handle(t.Context(), engine.AgentRef{WorkspaceID: "ws", AgentID: "a"}, d); err != nil || sends.Load() != 1 || results.Load() != 1 {
+		t.Fatalf("peer delivery %v", err)
 	}
 }

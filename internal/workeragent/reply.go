@@ -2,13 +2,18 @@ package workeragent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
+	"net"
+	"net/http"
 	"strings"
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/chatimages"
 	"github.com/akzj/zeroloop/internal/keyservice"
+	"github.com/akzj/zeroloop/pkg/engine"
+	"github.com/akzj/zeroloop/protocol"
 )
 
 type replyKeyIssuer interface {
@@ -55,4 +60,70 @@ func (t agentTools) sendReply(ctx context.Context, source string, q toolRequest)
 		return nil, toolHTTPError(503)
 	}
 	return result, err
+}
+
+// conversationModel assigns a delivery phase only to newly generated messages.
+// Unmarked entries recovered from older checkpoints must remain private.
+type conversationModel struct{ engine.Model }
+
+func (m conversationModel) Generate(ctx context.Context, in engine.ModelInput) (engine.ModelOutput, error) {
+	out, err := m.Model.Generate(ctx, in)
+	if err != nil {
+		return out, err
+	}
+	textOnly := true
+	for _, msg := range out.Messages {
+		if msg.Kind != engine.AssistantMessage {
+			textOnly = false
+		}
+	}
+	for i := range out.Messages {
+		msg := &out.Messages[i]
+		if msg.Kind != engine.AssistantMessage {
+			continue
+		}
+		var text string
+		if json.Unmarshal(msg.Payload, &text) != nil || strings.TrimSpace(text) == "" {
+			return out, protocol.ErrModelProtocol
+		}
+		// Chat Completions and some Responses providers omit phase. A tool
+		// batch must finish and feed back its results before the agent parks.
+		if msg.Phase == "" {
+			msg.Phase = protocol.Commentary
+			if textOnly && i == len(out.Messages)-1 {
+				msg.Phase = protocol.FinalAnswer
+			}
+		}
+	}
+	if textOnly && len(out.Messages) > 0 {
+		out.ParkIfIdle = out.Messages[len(out.Messages)-1].Phase == protocol.FinalAnswer
+	}
+	return out, nil
+}
+
+// Text is a delivery, never a model tool call or a new event in the mailbox.
+func (t agentTools) deliverText(ctx context.Context, ref engine.AgentRef, d engine.Delivery) error {
+	if d.Message.Phase == "" || t.control == nil {
+		return nil
+	}
+	if d.Message.Phase != protocol.Commentary && d.Message.Phase != protocol.FinalAnswer {
+		return protocol.ErrModelProtocol
+	}
+	var text string
+	if err := json.Unmarshal(d.Message.Payload, &text); err != nil {
+		return err
+	}
+	_, err := t.sendReply(ctx, d.SourceEventID, toolRequest{
+		ChatRef:   centerprotocol.ChatRef{WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID)},
+		Recipient: "user", DeliveryID: d.ID, Message: text,
+	})
+	if err == nil {
+		return nil
+	}
+	var code toolHTTPError
+	var network net.Error
+	if errors.As(err, &network) || errors.As(err, &code) && (code >= 500 || code == http.StatusTooManyRequests || code == http.StatusRequestTimeout) {
+		return engine.ErrRetryDelivery
+	}
+	return runFailure{centerprotocol.FailureTool, err}
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ToolCall } from '../api'
-import { toolCallProgress } from './toolCallProgress'
+import { jobIntent, toolCallProgress } from './toolCallProgress'
 
 const call: ToolCall = { id: 'call', name: 'exec_command', state: 'completed', at: '2026-12-24T00:00:00Z' }
 
@@ -43,4 +43,11 @@ it.each(['read_job', 'query_job_output', 'cancel_job'])('%s has its own lifecycl
 
 it.each(['read_file', 'edit_file'])('%s follows its own job', name => {
   expect(toolCallProgress({ ...call, name, job_state: 'accepted' }).state).toBe('Running')
+})
+
+it('keeps the original job intent separate from later operations', () => {
+  const submit = { ...call, job_id: 'job', intent: 'Run tests' }
+  const cancel = { ...submit, id: 'cancel', name: 'cancel_job', intent: 'Stop stale tests' }
+  expect(jobIntent([cancel, submit], 'job')).toBe('Run tests')
+  expect(jobIntent([cancel], 'job')).toBeUndefined()
 })

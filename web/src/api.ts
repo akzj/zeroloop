@@ -172,7 +172,29 @@ export function listMessages(workspaceId: string, agentId: string, after: number
   )
 }
 
+// Trace durations are nanoseconds. A missing span was not measured.
+export type ToolRPC = { count: number; total: number; out?: number; server?: number; back?: number; store?: number; wait?: number }
 export type ToolCall = {
+  trace?: {
+    model?: number
+    queue?: number
+    tool?: number
+    history?: ToolRPC
+    lookup?: ToolRPC
+    seal?: number
+    submit?: ToolRPC
+    control?: ToolRPC
+    read?: ToolRPC
+    open?: number
+    local?: number
+    receipt?: number
+  }
+  job_trace?: {
+    queue?: number
+    ack?: number
+    finish?: number
+    executor?: { dispatch?: number; prepare?: number; execute?: number; seal?: number; upload?: ToolRPC; return?: number }
+  }
   id: string
   name: string
   intent?: string

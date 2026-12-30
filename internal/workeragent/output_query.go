@@ -86,11 +86,17 @@ func (q outputQuery) compile() (*regexp.Regexp, error) {
 	return re, nil
 }
 func (t agentTools) queryJobOutput(ctx context.Context, ref engine.AgentRef, d engine.Delivery) (any, error) {
-	var args outputQuery
+	var args struct {
+		outputQuery
+		Intent string `json:"intent"`
+	}
 	dec := json.NewDecoder(bytes.NewReader(d.Message.Payload))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&args) != nil || dec.Decode(new(any)) != io.EOF {
 		return nil, errToolInput
+	}
+	if _, err := centerprotocol.NormalizeExecIntent(args.Intent); err != nil {
+		return nil, fmt.Errorf("%w: %s", errToolInput, err)
 	}
 	re, err := args.compile()
 	if err != nil {
@@ -98,7 +104,7 @@ func (t agentTools) queryJobOutput(ctx context.Context, ref engine.AgentRef, d e
 	}
 	req := toolRequest{ChatRef: centerprotocol.ChatRef{WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID)}, JobID: args.JobID, ExecutorID: args.ExecutorID, DeliveryID: d.ID}
 	if args.Mode == "follow" {
-		return t.followOutput(ctx, d.SourceEventID, req, args, re)
+		return t.followOutput(ctx, d.SourceEventID, req, args.outputQuery, re)
 	}
 	view, err := t.loadJobOutput(ctx, d.SourceEventID, req, 0, func(*jobOutputView) (bool, error) { return true, nil })
 	if err != nil {

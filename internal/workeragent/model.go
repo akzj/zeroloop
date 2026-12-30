@@ -3,6 +3,7 @@ package workeragent
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -118,6 +119,7 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 		"type": "object", "properties": map[string]any{},
 		"required": []string{}, "additionalProperties": false,
 	}
+	requireToolIntent(waitSchema)
 	chatTools := []chatcompletions.Tool{{Name: centerprotocol.ToolWait, Description: prompts.WaitDescription, Parameters: waitSchema}}
 	respTools := []openairesponses.Tool{{Name: centerprotocol.ToolWait, Description: prompts.WaitDescription, Parameters: waitSchema}}
 	for _, tool := range agentToolDefinitions(c) {
@@ -310,7 +312,15 @@ func (m *guardedModel) validate(out engine.ModelOutput) error {
 			messageBytes += len(msg.Payload)
 			continue
 		case engine.Wait:
-			if msg.ToolName != centerprotocol.ToolWait || len(msg.Payload) > 32 {
+			var args struct {
+				Intent string `json:"intent"`
+			}
+			dec := json.NewDecoder(bytes.NewReader(msg.Payload))
+			dec.DisallowUnknownFields()
+			if msg.ToolName != centerprotocol.ToolWait || len(msg.Payload) > 4096 || dec.Decode(&args) != nil || dec.Decode(new(any)) != io.EOF {
+				return errors.New("model requested an unsupported action")
+			}
+			if _, err := centerprotocol.NormalizeExecIntent(args.Intent); err != nil {
 				return errors.New("model requested an unsupported action")
 			}
 		case engine.ToolCall:

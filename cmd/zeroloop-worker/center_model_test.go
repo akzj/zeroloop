@@ -62,7 +62,7 @@ func TestWorkerAcceptsOtherAgentsWhileModelIsBusy(t *testing.T) {
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"model-ok","tool_calls":[{"type":"function","id":"call_1","function":{"name":"wait","arguments":"{}"}}]}}]}`)
+		fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"model-ok","tool_calls":[{"type":"function","id":"call_1","function":{"name":"wait","arguments":"{\"intent\":\"Wait for input\"}"}}]}}]}`)
 	}))
 	defer model.Close()
 	defer unblock.Do(func() { close(release) })

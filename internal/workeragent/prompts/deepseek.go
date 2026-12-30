@@ -18,7 +18,7 @@ func (e Environment) deepSeekInstructions(extra string) string {
 	if e.Communication {
 		parts = append(parts, `Text accompanying a tool call is visible progress. Text alone ends the turn. Use it for the final answer or a concrete blocker. Use send_message only for another agent. Never print internal reasoning, function markup or channel names.`)
 	}
-	parts = append(parts, "Use wait alone only when idle, explicitly paused, or blocked on an external event. Do not use it after a final answer.")
+	parts = append(parts, operationIntent, "Use wait alone only when idle, explicitly paused, or blocked on an external event. Do not use it after a final answer.")
 	if s := strings.TrimSpace(extra); s != "" {
 		parts = append(parts, s)
 	}

@@ -84,10 +84,10 @@ func TestDeepSeekProfile(t *testing.T) {
 				send(`{"type":"content_block_stop","index":0}`)
 				send(`{"type":"content_block_start","index":1,"content_block":{"type":"text","text":"checking"}}`)
 				send(`{"type":"content_block_stop","index":1}`)
-				send(`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","name":"list_executors","id":"a","input":{}}}`)
+				send(`{"type":"content_block_start","index":2,"content_block":{"type":"tool_use","name":"list_executors","id":"a","input":{"intent":"Check access"}}}`)
 				send(`{"type":"content_block_stop","index":2}`)
 				send(`{"type":"content_block_start","index":3,"content_block":{"type":"tool_use","name":"read","id":"b","input":{}}}`)
-				for _, part := range []string{`{"executor_id":"dev",`, `"file_path":"one"}`} {
+				for _, part := range []string{`{"executor_id":"dev",`, `"intent":"Check code","file_path":"one"}`} {
 					send(fmt.Sprintf(`{"type":"content_block_delta","index":3,"delta":{"type":"input_json_delta","partial_json":%q}}`, part))
 				}
 				send(`{"type":"content_block_stop","index":3}`)
@@ -192,12 +192,12 @@ func deepSeekLiveConfig() Config {
 
 func TestDeepSeekToolMapping(t *testing.T) {
 	for _, tc := range []struct{ name, raw, tool, expected string }{
-		{"bash", `{"executor_id":"dev","command":"test","description":"test","yieldMs":0}`, "exec_command", `{"executor_id":"dev","shell":"test","intent":"test","yield_ms":0}`},
+		{"bash", `{"executor_id":"dev","command":"test","intent":"test","description":"legacy","yieldMs":0}`, "exec_command", `{"executor_id":"dev","shell":"test","intent":"test","yield_ms":0}`},
 		{"bash", `{"executor_id":"dev","command":"printf ok","description":"test","timeoutMs":1001}`, "exec_command", `{"executor_id":"dev","shell":"printf ok","intent":"test","timeout_sec":2}`},
-		{"read", `{"executor_id":"dev","file_path":"a","offset":5,"limit":2}`, "read_file", `{"executor_id":"dev","ranges":[{"path":"a","start_line":5,"end_line":6}],"intent":"Read file"}`},
-		{"edit", `{"executor_id":"dev","file_path":"a","old_string":"a","new_string":"b","version":"v"}`, "edit_file", `{"executor_id":"dev","path":"a","edits":[{"old_text":"a","new_text":"b"}],"version":"v","intent":"Edit file"}`},
-		{"job_output", `{"executor_id":"dev","job_id":"original","wait":true}`, "read_job", `{"executor_id":"dev","job_id":"original","size":8192,"timeout_sec":5}`},
-		{"send_message", `{"agent":"agent","message":"hello"}`, "send_to", `{"id":"agent","message":"hello"}`},
+		{"read", `{"intent":"核对实现","executor_id":"dev","file_path":"a","offset":5,"limit":2}`, "read_file", `{"executor_id":"dev","ranges":[{"path":"a","start_line":5,"end_line":6}],"intent":"核对实现"}`},
+		{"edit", `{"intent":"修复错误","executor_id":"dev","file_path":"a","old_string":"a","new_string":"b","version":"v"}`, "edit_file", `{"executor_id":"dev","path":"a","edits":[{"old_text":"a","new_text":"b"}],"version":"v","intent":"修复错误"}`},
+		{"job_output", `{"intent":"查看日志","executor_id":"dev","job_id":"original","wait":true}`, "read_job", `{"intent":"查看日志","executor_id":"dev","job_id":"original","size":8192,"timeout_sec":5}`},
+		{"send_message", `{"intent":"同步进度","agent":"agent","message":"hello"}`, "send_to", `{"intent":"同步进度","id":"agent","message":"hello"}`},
 	} {
 		name, payload, err := dsToolInput(tc.name, []byte(tc.raw))
 		var want, got any

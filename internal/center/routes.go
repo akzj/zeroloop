@@ -120,10 +120,10 @@ func newWorkerRouter(identity *centeridentity.Authenticator, issuer *edgeauth.In
 	api.POST("/usage", serveHTTP(workerUsage(identity, store)))
 	api.POST("/image-read", serveHTTP(imageRead(identity, store)))
 	api.POST("/agent-failure", serveHTTP(receiveAgentFailure(identity, store)))
-	api.POST("/jobs", serveHTTP(jobSubmitHandler(identity, scheduler, store, store, store.ResolveAgentScope)))
+	api.POST("/jobs", serveHTTP(timedToolHandler(jobSubmitHandler(identity, scheduler, store, store, store.ResolveAgentScope))))
 	tools := api.Group("/agent-tools")
-	tools.POST("/history", serveHTTP(recordToolCallHandler(identity, store)))
-	tools.POST("/:action", serveHTTP(agentToolsHandler(identity, store, hub)))
+	tools.POST("/history", serveHTTP(timedToolHandler(recordToolCallHandler(identity, store))))
+	tools.POST("/:action", serveHTTP(timedToolHandler(agentToolsHandler(identity, store, hub))))
 	getHTTP(router, edgeauth.StatusPath+":subject/:purpose", edgeHandler(identity, issuer))
 	return router
 }
@@ -132,7 +132,7 @@ func newExecutorRouter(identity *centeridentity.Authenticator, issuer *edgeauth.
 	router := newRouter()
 	router.GET(centerprotocol.ExecutorPath, serveHTTP(executor))
 	jobs := router.Group("/v1/jobs/:id")
-	jobs.PUT("/logs", serveHTTP(uploadFinalLogsHandler(identity, store, store)))
+	jobs.PUT("/logs", serveHTTP(timedToolHandler(uploadFinalLogsHandler(identity, store, store))))
 	jobs.POST("/output", serveHTTP(publishOutputSnapshotHandler(identity, store)))
 	getHTTP(router, "/v1/workers/:id/sign-pub", executorSignPubHandler(identity, store))
 

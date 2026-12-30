@@ -70,7 +70,7 @@ func (j *JSON) SubmitSealedJob(ctx context.Context, q storeprotocol.SealedJobSub
 			return storeprotocol.Job{}, storeprotocol.ErrExecutorBusy
 		}
 	}
-	job := storeprotocol.Job{ExecutorEnvironment: j.state.ExecutorProfiles[q.Spec.ExecutorID].Environment, Spec: q.Spec, State: storeprotocol.Pending}
+	job := storeprotocol.Job{QueuedAt: j.now().UTC(), ExecutorEnvironment: j.state.ExecutorProfiles[q.Spec.ExecutorID].Environment, Spec: q.Spec, State: storeprotocol.Pending}
 	next := j.state
 	next.Jobs = cloneMap(next.Jobs)
 	next.Envelopes = cloneMap(next.Envelopes)

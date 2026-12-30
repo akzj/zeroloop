@@ -59,6 +59,9 @@ func (h Handler) serveChannel(ctx context.Context, principal centeridentity.Prin
 		}
 		writeCtx, done := context.WithTimeout(ctx, 3*time.Second)
 		defer done()
+		if frame.Type == "offer" {
+			frame.SentUS = time.Now().UnixMicro()
+		}
 		return centerprotocol.SendExecutorFrame(writeCtx, conn, frame)
 	}
 	if err := recoverResults(ctx, conn, c, check, write); err != nil {
@@ -126,6 +129,7 @@ func (h Handler) serveChannel(ctx context.Context, principal centeridentity.Prin
 	pumps.Go(func() {
 		for ctx.Err() == nil {
 			data, err := conn.Receive(ctx)
+			received := time.Now()
 			if err != nil {
 				done <- err
 				return
@@ -174,7 +178,14 @@ func (h Handler) serveChannel(ctx context.Context, principal centeridentity.Prin
 				done <- errors.New("unexpected executor result")
 				return
 			}
-			stored, err := c.Finish(ctx, frame.JobID, frame.DispatchID, storeprotocol.Result{TimedOut: frame.Result.TimedOut, Cancelled: frame.Result.Cancelled, ExitCode: *frame.Result.ExitCode, LogsRef: frame.Result.LogsRef})
+			tr := frame.Result.Trace
+			tr.Return = 0
+			if sent := frame.Result.SentUS; sent > 0 && received.UnixMicro() >= sent {
+				tr.Return = max(1, received.Sub(time.UnixMicro(sent)))
+			} else {
+				tr.Dispatch = 0
+			}
+			stored, err := c.Finish(ctx, frame.JobID, frame.DispatchID, storeprotocol.Result{Trace: tr, TimedOut: frame.Result.TimedOut, Cancelled: frame.Result.Cancelled, ExitCode: *frame.Result.ExitCode, LogsRef: frame.Result.LogsRef})
 			if err != nil {
 				done <- err
 				return

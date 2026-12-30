@@ -83,7 +83,12 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 		DeliveryGroup:  toolDeliveryGroup,
 		ContextNotes:   notes,
 		WorkspaceLimit: limit, Model: guard, Handler: handler, Store: st, MaxActive: c.MaxActive, UpdateContext: update,
-		OnStateChange:    c.OnStateChange,
+		OnStateChange: c.OnStateChange,
+		OnWait: func(ctx context.Context, ref engine.AgentRef, d engine.Delivery) {
+			call := summarizeToolCall(d)
+			call.State = centerprotocol.ToolCompleted
+			handler.recordToolCall(ctx, ref, d.SourceEventID, call)
+		},
 		ReportRunFailure: reportFailure,
 	}
 	if c.Profile == DeepSeekProfile {

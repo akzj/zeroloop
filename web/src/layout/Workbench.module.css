@@ -359,3 +359,18 @@
 .agentState[data-state="recovering"] { color: #edc685; }
 .agentState[data-state="failed"] { color: #ff9f98; }
 .agentState:is([data-state="unknown"], [data-state="offline"]) { color: #a2a2aa; }
+
+.trace {
+  margin-top: 8px;
+  border-block: 1px solid #ffffff1a;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.trace summary { padding: 6px 0; cursor: pointer; color: #b8c5ff; font-weight: 600; }
+.trace summary span { display: inline-block; margin-left: 14px; color: var(--muted); font-weight: 400; }
+.trace b { color: #e7e7ed; font-weight: 500; }
+.traceGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 14px 24px; }
+.trace h4 { margin: 4px 0; color: #b8c5ff; }
+.traceSpan { display: flex; justify-content: space-between; gap: 10px; padding: 1px 0; }
+.traceSteps { margin: 2px 0 5px 4px; padding-left: 10px; border-left: 1px solid #ffffff30; color: var(--muted); }
+.trace small { display: block; padding: 6px 0; color: var(--muted); font-size: 11px; }

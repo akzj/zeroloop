@@ -25,13 +25,13 @@ prompt_cache_breakpoints = true
 
 | 工具 | 语义 |
 |---|---|
-| `intent_set(id, parent_id, purpose, reason)` | `id=null` 新建，已有 ID 则替换整条记录并切换焦点。根节点的 `parent_id` 为 null。说明目的的 `purpose` 必填，简短关联原因 `reason` 可为 null。返回从根到焦点的路径。 |
-| `intent_get(id)` | 查看指定节点路径。传 null 返回全部活跃意图与焦点路径。查询不改变焦点。 |
-| `intent_clear(id)` | 移除叶节点。移除焦点时回到父节点。其他分支继续保留。 |
+| `intent_set(id, parent_id, purpose, reason, intent)` | `id=null` 新建，已有 ID 则替换整条记录并切换焦点。根节点的 `parent_id` 为 null。说明目的的 `purpose` 必填，简短关联原因 `reason` 可为 null。返回从根到焦点的路径。 |
+| `intent_get(id, intent)` | 查看指定节点路径。传 null 返回全部活跃意图与焦点路径。查询不改变焦点。 |
+| `intent_clear(id, intent)` | 移除叶节点。移除焦点时回到父节点。其他分支继续保留。 |
 
 每个 Agent 最多保留 16 个节点，目的和关联原因分别最多 240 个字符。允许多棵树，拒绝不存在的父节点和循环引用。工具结果与状态在同一份 Agent 记录中原子保存，沿用 Workspace 加密及 `-dev` 明文规则。意图内容进入模型上下文，不发布到 Center 工具历史或普通聊天。清除活跃意图不会抹除已经记录的历史。
 
-普通推理通过追加的工具结果看到意图路径。成功压缩时，在摘要旁保存一份固定快照。后续修改通过工具调用追加，不重写缓存前缀。已有的压缩阶段意图提取和 `exec_command.intent` 各自独立，开关不影响它们。
+普通推理通过追加的工具结果看到意图路径。成功压缩时，在摘要旁保存一份固定快照。后续修改通过工具调用追加，不重写缓存前缀。已有的压缩阶段意图提取和每次工具调用的 `intent` 各自独立，开关不影响它们。
 
 **对照观察**时，将 `intent_enabled` 设为 `false`。Worker 隐藏三项工具、已有意图调用与对应结果、独立快照。已提交的本地调用仍会完成。重新开启后可通过 `intent_get` 访问原数据。普通对话或旧摘要中已提及的目的仍会保留。严谨对比建议从相同初始输入分别创建新 Agent，并保持模型、缓存设置和其他工具一致。
 
@@ -53,7 +53,7 @@ Worker 顶层的 `model_profile` 决定行为，`model` 仍为上游模型 ID。
 |---|---|---|
 | `read` | `read_file` | offset 从 1 开始，limit 默认 200，最多 500 行 |
 | `edit` | `edit_file` | 先读取版本，只替换唯一匹配的文字，冲突时重读 |
-| `bash` | `exec_command` | description 作为命令目的，timeoutMs 向上取整为秒，yieldMs 映射为 yield_ms，回放退出码 |
+| `bash` | `exec_command` | intent 作为命令目的（兼容旧 description），timeoutMs 向上取整为秒，yieldMs 映射为 yield_ms，回放退出码 |
 | `job_list`、`job_output`、`job_kill` | `jobs`、`read_job`、`cancel_job` | 保留原作业 ID 和输出游标 |
 | `send_message` | `send_to` | 用于已授权的 Agent 间消息 |
 
@@ -234,10 +234,11 @@ Center 根据 Worker 的 mTLS 身份和登记公钥检查任务签名。Executor
 mTLS 凭据走 CLI（或 Admin 下发的 PEM）；`worker.json` 的 `base_url` / `ca_file` 是**模型**信任，与 Center `-ca` 分开。
 
 - `base_url` 和 `model` 必填。`provider` 默认 `chat`，可选 `responses` 或配合 DeepSeek 使用 `messages`。Responses 不启用远端响应存储。模型必须支持对应 API 和函数工具调用。
-- Center 对话提供 `wait` 和 `send_to(id, message)`。模型用普通文本向用户说话，`send_to` 用于同一 Workspace 内的 Agent 通信。旧版 `send_to(id="user")` 仍可交付。发给 Agent 的消息进入 Workspace 的持久入站队列。
+- 每个工具调用都必须提供 `intent`。用用户的语言写一句不超过 160 个字符的单行说明，说明本次操作的目的。说明会显示在工具历史中，不要包含凭据、私有笔记或内部推理。这个字段不受 `intent_enabled` 开关影响。DeepSeek 的 `bash` 也使用 `intent`，仍可读取旧的 `description`。任务卡片保留创建任务时的说明，查询、取消操作单独显示。
+- Center 对话提供 `wait(intent)` 和 `send_to(id, message, intent)`。模型用普通文本向用户说话，`send_to` 用于同一 Workspace 内的 Agent 通信。旧版 `send_to(id="user")` 仍可交付。发给 Agent 的消息进入 Workspace 的持久入站队列。
 - 启用 `-sign-key` 后，模型可调用 `list_executors`、`read_file`、`edit_file`、`exec_command`、`jobs`、`read_job`、`query_job_output` 和 `cancel_job`。Executor 列表按当前用户和 Agent 的授权过滤，任务查询与取消按用户、Workspace、Agent 和 Executor 匹配。
 - Agent 自行安排命令。只有 `exec_command` 占用 8 个命令槽。新版连接上 `read_file` 和 `edit_file` 共享独立的 8 个文件槽。查询和取消各自独立，命令满载时仍可操作。对同一文件的多次编辑应分轮执行，每次使用最新版本。发消息和意图更新保留顺序。需要前一步结果时应分轮调用，先确认前置 Job 成功。工具返回只代表调用已结束，实际执行进度由 Job 单独报告。
-- `exec_command(executor_id, shell, intent, timeout_sec, preview_bytes, yield_ms)` 要求用一句不超过 160 字符的话描述命令的目的。工具历史从调用开始显示这句话。提交后默认最多等 2 秒，`yield_ms` 可选 0–15000 毫秒。设为 0 时读取一次当前状态后返回 `job_id`，不改变执行超时。Agent 可继续其他工作，或调用 `wait` 等待 `job_finished`。仅在需要实时输出时查询。`read_job(executor_id, job_id, offset, size, timeout_sec)` 按字节读取 stdout 和 stderr 的合并输出，返回 `next_offset`；`timeout_sec` 留空或传 `null` 时默认五秒，最大单次读取 8 KiB，保留前 64 KiB 输出。`cancel_job` 取消排队任务或请求 Executor 停止正在运行的任务。
+- `exec_command(executor_id, shell, intent, timeout_sec, preview_bytes, yield_ms)` 要求用一句不超过 160 字符的话描述命令的目的。工具历史从调用开始显示这句话。提交后默认最多等 2 秒，`yield_ms` 可选 0–15000 毫秒。设为 0 时读取一次当前状态后返回 `job_id`，不改变执行超时。Agent 可继续其他工作，或调用 `wait` 等待 `job_finished`。仅在需要实时输出时查询。`read_job(executor_id, job_id, offset, size, timeout_sec, intent)` 按字节读取 stdout 和 stderr 的合并输出，返回 `next_offset`；`timeout_sec` 留空或传 `null` 时默认五秒，最大单次读取 8 KiB，保留前 64 KiB 输出。`cancel_job` 取消排队任务或请求 Executor 停止正在运行的任务。
 - `preview_bytes` 只限制命令初次返回的输出正文，范围 256–8192 字节，传 `null` 或省略时为 4096。过长的终态输出分首尾展示，`omitted_bytes` 表示当前预览省略的字节数。先用 `query_job_output` 做搜索或统计，需要原文时从 `next_offset` 读到 `tail_offset` 之前。检查覆盖标记，存储达到上限时可能缺少真正的结尾。文件工具仍使用 8 KiB 预算，同机独立范围可合并读取，同文件兼容修改可合并提交。
 - `exec_command` 的 `shell` 支持多行 Bash 脚本，可用 `cat <<'EOF' > file` 写入文件。整个脚本（含 heredoc 内容）按 JSON 解码后的 UTF-8 字节计，最多 128 KiB。
 - `exec_command` 需要对应用户、Agent、Executor 的 `shell` 授权。Executor 在宿主机使用 Bash 执行，工作目录由 `-shell-dir` 指定，默认为进程启动目录，默认超时 600 秒。脚本适用 Executor 服务账号的文件和网络权限。Worker 签名并密封传输脚本，Executor 将输出密封后写入 Center Store。开发聊天和 Worker 会话文件会保留对话与工具调用结果。
@@ -351,3 +352,13 @@ ZEROLOOP_COMPACT_LIVE=1 go test -count=1 -run '^TestDeepSeekLiveCompactSnapshot$
 ```
 
 回放会产生模型费用，不执行工具，也不写回会话。设置 `ZEROLOOP_COMPACT_MEASURE=1` 会额外发送两次请求，分别测量压缩前后的输入用量，检查压缩后输入减少并低于 200000 Token。
+
+### 工具耗时
+
+打开 WebUI 的工具详情，点击默认折叠的 **Trace** 查看明细。时间按秒显示到三位小数。小于半毫秒的正数显示为 `<0.001s`。未记录的阶段不显示，历史调用不会补算。
+
+- LLM 统计本轮 Worker 生成请求的总时间，含输入准备和短期重试。同一轮并行调用共享这段时间。
+- Worker 排队从模型输出被接受算到开始投递。Tool 从开始处理算到结果写入本地队列。单独的 `wait` 不生成工具回执。
+- HTTP 往返包含请求、Center 处理和响应读取。展开后可见 Store 调用与等待 Job 事件的累计耗时。重复请求用次数标注。单向估算带 ≈，依赖两端时钟同步。遇到时间倒序，隐藏对应的单向拆分。
+- Job 记录排队、派发、Executor 准备与执行、输出封装、日志上传和结果回传。从 Store 领取 Job 到收到 ACK、最终结果的时长分别记录。后台任务可晚于 Tool 返回。查询和取消保留自己的耗时，原任务的执行信息只附在创建任务的调用上。
+- 各层计时存在包含和重叠关系，不能直接求和。Trace 使用固定字段，以纳秒存储耗时，不包含模型内容、命令或工具输出。旧 Executor 不提供的细分项会自动省略。

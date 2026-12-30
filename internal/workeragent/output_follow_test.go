@@ -64,7 +64,7 @@ func TestFollowJobOutput(t *testing.T) {
 	defer srv.Close()
 	tool := agentTools{jobs: &JobClient{KeyService: liveFixture{finalOutputFixture{data: []byte(completed)}}}, control: &toolClient{http: srv.Client(), base: srv.URL}}
 	read := func(cursor string, seconds int) (followResult, error) {
-		args := map[string]any{"mode": "follow", "executor_id": "node-a", "job_id": "job", "pattern": "^ERROR", "regex": true, "limit": 1, "cursor": cursor, "timeout_sec": seconds}
+		args := map[string]any{"intent": "Follow logs", "mode": "follow", "executor_id": "node-a", "job_id": "job", "pattern": "^ERROR", "regex": true, "limit": 1, "cursor": cursor, "timeout_sec": seconds}
 		payload, _ := json.Marshal(args)
 		d := engine.Delivery{ID: "delivery", SourceEventID: "source", Message: engine.Message{ToolName: centerprotocol.ToolQueryJobOutput, Payload: payload}}
 		value, err := tool.runTool(t.Context(), engine.AgentRef{WorkspaceID: "ws", AgentID: "agent"}, d)

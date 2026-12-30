@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/event"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
@@ -219,6 +220,9 @@ func (j *JSON) reply(ctx context.Context, session storeprotocol.Session, jobID, 
 	if result.Cancelled && !job.CancelRequested {
 		return job, storeprotocol.ErrConflict
 	}
+	// Timing is advisory and must never change result idempotency.
+	executorTrace := result.Trace
+	result.Trace = centerprotocol.ExecutorTrace{}
 	if job.State == state && job.Result == result {
 		return job, nil
 	}
@@ -236,6 +240,17 @@ func (j *JSON) reply(ctx context.Context, session storeprotocol.Session, jobID, 
 			return j.writeJob(job)
 		}
 	}
+	if !job.ClaimedAt.IsZero() {
+		elapsed := max(0, j.now().Sub(job.ClaimedAt))
+		switch state {
+		case storeprotocol.Accepted:
+			job.Trace.Ack = elapsed
+		case storeprotocol.Finished:
+			job.Trace.Finish = elapsed
+			job.Trace.Executor = executorTrace
+		}
+	}
+
 	job.State, job.Result = state, result
 	return j.writeJob(job)
 }

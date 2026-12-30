@@ -22,7 +22,7 @@ func (j *JSON) RecordToolCall(ctx context.Context, origin storeprotocol.ChatOrig
 	}
 	if q.Intent != "" {
 		intent, err := centerprotocol.NormalizeExecIntent(q.Intent)
-		if err != nil || !centerprotocol.IsJobTool(q.Name) {
+		if err != nil {
 			return struct{}{}, storeprotocol.ErrInvalid
 		}
 		q.Intent = intent
@@ -47,7 +47,7 @@ func (j *JSON) RecordToolCall(ctx context.Context, origin storeprotocol.ChatOrig
 	i := slices.IndexFunc(agent.ToolCalls, func(call storeprotocol.ToolCall) bool { return call.ID == q.ID })
 	if i < 0 {
 		agent.ToolCalls = append(agent.ToolCalls, storeprotocol.ToolCall{
-			ID: q.ID, Name: q.Name, Intent: q.Intent, State: q.State, At: now,
+			ID: q.ID, Trace: q.Trace, Name: q.Name, Intent: q.Intent, State: q.State, At: now,
 			ExecutorID: q.ExecutorID, JobID: q.JobID, Recipient: q.Recipient,
 		})
 		i = len(agent.ToolCalls) - 1
@@ -62,6 +62,9 @@ func (j *JSON) RecordToolCall(ctx context.Context, origin storeprotocol.ChatOrig
 	if q.State != storeprotocol.ToolRunning {
 		call := &agent.ToolCalls[i]
 		call.State, call.FinishedAt = q.State, now
+		if q.Trace != (centerprotocol.ToolTrace{}) {
+			call.Trace = q.Trace
+		}
 		if q.JobID != "" {
 			call.JobID = q.JobID
 		}
@@ -100,6 +103,9 @@ func (j *JSON) toolCalls(ws workspaceChat, agent agentChat) []storeprotocol.Tool
 	scope := storeprotocol.JobScope{User: ws.Owner, WorkspaceID: ws.ID, AgentID: agent.ID}
 	for i, call := range agent.ToolCalls {
 		if job, ok := j.state.Jobs[call.JobID]; ok && scope.Owns(job) {
+			if centerprotocol.IsJobTool(call.Name) {
+				call.JobTrace = job.Trace
+			}
 			call.JobState, call.JobExitCode = job.State, jobExitCode(job)
 			call.JobCancelRequested, call.JobCancelled = job.CancelRequested, job.Result.Cancelled
 			call.JobTimedOut = job.Result.TimedOut

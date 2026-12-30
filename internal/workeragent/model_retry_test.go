@@ -27,6 +27,13 @@ import (
 func TestModelRetryRecoversBeforeNotice(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/agent-tools/history" {
+			if calls.Load() != 2 {
+				t.Error("unexpected history before recovery")
+			}
+			io.WriteString(w, `{}`)
+			return
+		}
 		if r.URL.Path != "/v1/responses" {
 			t.Errorf("unexpected side effect: %s", r.URL.Path)
 			w.WriteHeader(400)
@@ -38,7 +45,7 @@ func TestModelRetryRecoversBeforeNotice(t *testing.T) {
 			io.WriteString(w, `{"error":{"message":"private detail"}}`)
 			return
 		}
-		io.WriteString(w, `{"id":"ok","status":"completed","output":[{"type":"function_call","call_id":"wait","name":"wait","arguments":"{}"}]}`)
+		io.WriteString(w, `{"id":"ok","status":"completed","output":[{"type":"function_call","call_id":"wait","name":"wait","arguments":"{\"intent\":\"Wait for input\"}"}]}`)
 	}))
 	defer server.Close()
 	ca := filepath.Join(t.TempDir(), "ca.pem")

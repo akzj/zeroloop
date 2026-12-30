@@ -97,10 +97,10 @@ func testCompact(t *testing.T, manual, dev bool) {
 		}
 		output := fmt.Sprintf(`{"type":"message","content":[{"type":"output_text","text":%q}]}`, text)
 		if n != 7 && n != 8 {
-			if len(body.Tools) != 1 || !body.Tools[0].Strict || string(body.Tools[0].Parameters.Required) != "[]" {
-				t.Error("strict wait tool must declare an empty required list")
+			if len(body.Tools) != 1 || !body.Tools[0].Strict || string(body.Tools[0].Parameters.Required) != `["intent"]` {
+				t.Error("strict wait tool must require intent")
 			}
-			output += fmt.Sprintf(`,{"type":"function_call","call_id":"call_%d","name":"wait","arguments":"{}"}`, n)
+			output += fmt.Sprintf(`,{"type":"function_call","call_id":"call_%d","name":"wait","arguments":"{\"intent\":\"Wait for input\"}"}`, n)
 		} else if len(body.Tools) != 0 {
 			t.Error("compaction must not expose tools")
 		}

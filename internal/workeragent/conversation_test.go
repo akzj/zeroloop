@@ -57,6 +57,10 @@ func testConversationInstructions(t *testing.T, waitAt int32) {
 							checkTextReply(t, w, r, "draft")
 							return
 						}
+						if r.URL.Path == "/v1/agent-tools/history" {
+							io.WriteString(w, `{}`)
+							return
+						}
 						turn := requests.Add(1)
 						body, err := io.ReadAll(r.Body)
 						if err != nil {
@@ -97,9 +101,9 @@ func testConversationInstructions(t *testing.T, waitAt int32) {
 							return
 						}
 						if provider == "chat" {
-							io.WriteString(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"type":"function","id":"call_wait","function":{"name":"wait","arguments":"{}"}}]}}]}`)
+							io.WriteString(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"type":"function","id":"call_wait","function":{"name":"wait","arguments":"{\"intent\":\"Wait for input\"}"}}]}}]}`)
 						} else {
-							io.WriteString(w, `{"id":"r","status":"completed","output":[{"type":"function_call","call_id":"call_wait","name":"wait","arguments":"{}"}]}`)
+							io.WriteString(w, `{"id":"r","status":"completed","output":[{"type":"function_call","call_id":"call_wait","name":"wait","arguments":"{\"intent\":\"Wait for input\"}"}]}`)
 						}
 					}))
 					defer model.Close()
@@ -140,8 +144,8 @@ func TestConversationDeliverySequence(t *testing.T) {
 	type turn struct {
 		name, args, after string
 	}
-	opening := turn{"send_to", `{"id":"user","message":"我会检查在线 Executor，并汇报名称。"}`, ""}
-	wait := turn{"wait", "{}", ""}
+	opening := turn{"send_to", `{"intent":"汇报结果","id":"user","message":"我会检查在线 Executor，并汇报名称。"}`, ""}
+	wait := turn{"wait", `{"intent":"等待下一条消息"}`, ""}
 	for _, scenario := range []struct {
 		name  string
 		turns []turn
@@ -150,20 +154,20 @@ func TestConversationDeliverySequence(t *testing.T) {
 		{"plain", []turn{{"", "42", ""}}, []string{"send:42"}},
 		{"progress", []turn{{"commentary", "正在核对", ""}, {"final_answer", "已完成", `"phase":"commentary"`}}, []string{"send:正在核对", "send:已完成"}},
 		{"large", []turn{{"final_answer", strings.Repeat("文", 12000), ""}}, []string{"send:" + strings.Repeat("文", 12000)}},
-		{"direct", []turn{{"send_to", `{"id":"user","message":"42"}`, ""}, wait}, []string{"send:42"}},
+		{"direct", []turn{{"send_to", `{"intent":"汇报结果","id":"user","message":"42"}`, ""}, wait}, []string{"send:42"}},
 		{"investigation", []turn{
-			{"list_executors", "{}", ""},
-			{"send_to", `{"id":"user","message":"已核对，在线节点是 fixture。"}`, "fixture"}, wait,
+			{"list_executors", `{"intent":"检查可用节点"}`, ""},
+			{"send_to", `{"intent":"汇报结果","id":"user","message":"已核对，在线节点是 fixture。"}`, "fixture"}, wait,
 		}, []string{"lookup", "send:已核对，在线节点是 fixture。"}},
 		{"tool failure", []turn{
-			opening, {"list_executors", "{}", "delivered"},
-			{"send_to", `{"id":"user","message":"查询被拒绝，在线节点无法确认。"}`, "403"}, wait,
+			opening, {"list_executors", `{"intent":"检查可用节点"}`, "delivered"},
+			{"send_to", `{"intent":"汇报结果","id":"user","message":"查询被拒绝，在线节点无法确认。"}`, "403"}, wait,
 		}, []string{"send:我会检查在线 Executor，并汇报名称。", "lookup", "send:查询被拒绝，在线节点无法确认。"}},
 		{"async completion", []turn{
-			{"send_to", `{"id":"user","message":"我会提交 hello 并汇报退出码。"}`, ""},
+			{"send_to", `{"intent":"汇报结果","id":"user","message":"我会提交 hello 并汇报退出码。"}`, ""},
 			{"exec_command", `{"executor_id":"fixture","intent":"Print hello.","shell":"echo hello"}`, "delivered"},
-			{"wait", "{}", "accepted"},
-			{"send_to", `{"id":"user","message":"hello 已结束，退出码 0。"}`, "job_finished"}, wait,
+			{"wait", `{"intent":"等待下一条消息"}`, "accepted"},
+			{"send_to", `{"intent":"汇报结果","id":"user","message":"hello 已结束，退出码 0。"}`, "job_finished"}, wait,
 		}, []string{"send:我会提交 hello 并汇报退出码。", "submit", "send:hello 已结束，退出码 0。"}},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
@@ -421,7 +425,7 @@ func TestSendToPeer(t *testing.T) {
 		results.Add(1)
 		return 1, nil
 	}}
-	d := engine.Delivery{ID: "11", SourceEventID: "event", Message: engine.Message{Kind: engine.ToolCall, ToolName: "send_to", CallID: "peer-call", Payload: json.RawMessage(`{"id":"peer","message":"hello"}`)}}
+	d := engine.Delivery{ID: "11", SourceEventID: "event", Message: engine.Message{Kind: engine.ToolCall, ToolName: "send_to", CallID: "peer-call", Payload: json.RawMessage(`{"intent":"联系协作者","id":"peer","message":"hello"}`)}}
 	if err := tools.Handle(t.Context(), engine.AgentRef{WorkspaceID: "ws", AgentID: "a"}, d); err != nil || sends.Load() != 1 || results.Load() != 1 {
 		t.Fatalf("peer delivery %v", err)
 	}

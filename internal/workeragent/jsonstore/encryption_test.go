@@ -219,14 +219,14 @@ func TestIntentEncryptedReplay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	call := protocol.Message{Kind: protocol.ToolCall, ToolName: "intent_set", CallID: "call", Payload: json.RawMessage(`{"purpose":"private-purpose"}`)}
+	call := protocol.Message{Kind: protocol.ToolCall, ToolName: "intent_set", CallID: "call", Payload: json.RawMessage(`{"purpose":"private-purpose","intent":"Record goal"}`)}
 	d := checkpoint.Delivery{ID: "1", Message: call}
 	cp := checkpoint.Checkpoint{State: checkpoint.Running, HistoryThrough: 1, ToolCalls: map[string]string{"call": ""}, Deliveries: []checkpoint.Delivery{d}}
 	if _, err := s.Commit(ctx, ref, 1, cp, []protocol.Message{call}); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if err := s.ApplyIntent(ctx, ref, d); err != nil {
+		if ok, err := s.ApplyIntent(ctx, ref, d); err != nil || !ok {
 			t.Fatal(err)
 		}
 		raw, err := os.ReadFile(s.agentPath(ref))
@@ -242,7 +242,7 @@ func TestIntentEncryptedReplay(t *testing.T) {
 	if err != nil || len(r.Pending) != 1 || len(r.Intents.Nodes) != 1 || r.Intents.Focus != "i1" || !bytes.Contains(r.Pending[0].Payload, []byte("private-purpose")) {
 		t.Fatal("lost or replayed intent", err)
 	}
-	if err := s.ApplyIntent(ctx, peer, d); !errors.Is(err, protocol.ErrConflict) {
+	if _, err := s.ApplyIntent(ctx, peer, d); !errors.Is(err, protocol.ErrConflict) {
 		t.Fatal(err)
 	}
 	if notes, err := s.IntentSnapshot(ctx, peer); err != nil || notes != "" {

@@ -66,6 +66,7 @@ func (c *JobClient) submitShell(ctx context.Context, ref engine.AgentRef, execut
 		return "", err
 	}
 	job := keyservice.Job{ID: jobID, Workspace: string(ref.WorkspaceID), Agent: string(ref.AgentID), Executor: executorID}
+	sealStart := time.Now()
 	pending, err := c.prepareInput(ctx, job, []byte(input))
 	contentRef, sealed := pending.Ref, pending.Envelope
 	if err != nil {
@@ -106,7 +107,12 @@ func (c *JobClient) submitShell(ctx context.Context, ref engine.AgentRef, execut
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Zeroloop-Source-Event", sourceID)
 	req.Header.Set("X-Zeroloop-Dispatch", "immediate")
+	if tr := traceFor(ctx); tr != nil {
+		tr.Seal += time.Since(sealStart)
+	}
+	sent := time.Now()
 	res, err := c.HTTP.Do(req)
+	defer traceRPC(ctx, "submit", sent, res)
 	if err != nil {
 		return jobID, errors.Join(errSubmissionUnknown, err)
 	}
@@ -141,7 +147,7 @@ func newJobID() (string, error) {
 }
 
 type agentTools struct {
-	applyIntent   func(context.Context, engine.AgentRef, engine.Delivery) error
+	applyIntent   func(context.Context, engine.AgentRef, engine.Delivery) (bool, error)
 	replyKeys     replyKeyIssuer
 	jobs          *JobClient
 	post          func(context.Context, engine.AgentRef, engine.Event) (engine.EventSeq, error)
@@ -156,7 +162,23 @@ func (t agentTools) Handle(ctx context.Context, ref engine.AgentRef, d engine.De
 	case engine.ToolCall:
 		// Only previously committed calls can reach here after disabling the tools.
 		if intent.IsTool(d.Message.ToolName) && t.applyIntent != nil {
-			return t.applyIntent(ctx, ref, d)
+			start := time.Now()
+			call := summarizeToolCall(d)
+			ctx = context.WithValue(ctx, toolTraceKey{}, &call.Trace)
+			t.recordToolCall(ctx, ref, d.SourceEventID, call)
+			before := time.Now()
+			ok, err := t.applyIntent(ctx, ref, d)
+			call.Trace.Local = time.Since(before)
+			call.Trace.Tool = time.Since(start)
+			if err != nil {
+				return err
+			}
+			call.State = centerprotocol.ToolCompleted
+			if !ok {
+				call.State = centerprotocol.ToolFailed
+			}
+			t.recordToolCall(ctx, ref, d.SourceEventID, call)
+			return nil
 		}
 		return t.handleTool(ctx, ref, d)
 	default:

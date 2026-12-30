@@ -94,6 +94,9 @@ func (s *simulation) step(m protocol.Message) any {
 	if json.Unmarshal(m.Payload, &a) != nil {
 		return s.reject()
 	}
+	if _, err := centerprotocol.NormalizeExecIntent(a.Intent); err != nil {
+		return s.reject()
+	}
 	switch m.ToolName {
 	case "send_to":
 		if a.ID != "user" || strings.TrimSpace(a.Message) == "" {
@@ -393,7 +396,7 @@ func TestCapabilityReport(t *testing.T) {
 func TestCapabilities(t *testing.T) {
 	type call struct{ name, args string }
 	msg := func(text string) call { return call{"final_answer", text} }
-	list := call{"list_executors", "{}"}
+	list := call{"list_executors", `{"intent":"检查节点"}`}
 
 	verify := call{"exec_command", `{"executor_id":"dev","shell":"./verify","intent":"检查修复","preview_bytes":512,"timeout_sec":null}`}
 	read := call{"read_file", `{"executor_id":"dev","intent":"核对配置","ranges":[{"path":"settings.txt","start_line":1,"end_line":1},{"path":"expected.txt","start_line":1,"end_line":1}]}`}
@@ -406,8 +409,8 @@ func TestCapabilities(t *testing.T) {
 		"conflict": {list, read, edit, read, freshEdit, verify, msg("15 30 PASS-42")},
 		"audit":    {list, auditRead("rollout.md"), auditRead("cohort.csv"), auditRead("release.md"), auditRead("candidate.txt"), msg(auditAnswer)},
 		"analysis": {msg("更快=B，倍数=4")},
-		"repair":   {{"commentary", "我会核对两份配置、修正差异并验证"}, {"intent_set", `{"id":null,"parent_id":null,"purpose":"修复并验证超时","reason":null}`}, list, read, edit, verify, {"intent_clear", `{"id":"i1"}`}, msg("超时 15 已改为 30，验证 PASS-42")},
-		"unknown":  {list, {"read_job", `{"executor_id":"dev","job_id":"job-17","offset":0,"size":1024,"timeout_sec":0}`}, msg("已完成 ACK-73")},
+		"repair":   {{"commentary", "我会核对两份配置、修正差异并验证"}, {"intent_set", `{"intent":"记录目标","id":null,"parent_id":null,"purpose":"修复并验证超时","reason":null}`}, list, read, edit, verify, {"intent_clear", `{"intent":"清理目标","id":"i1"}`}, msg("超时 15 已改为 30，验证 PASS-42")},
+		"unknown":  {list, {"read_job", `{"intent":"查看结果","executor_id":"dev","job_id":"job-17","offset":0,"size":1024,"timeout_sec":0}`}, msg("已完成 ACK-73")},
 		"offline":  {list, msg("lab 离线，请恢复连接。")},
 	}
 	bad := map[string][]call{

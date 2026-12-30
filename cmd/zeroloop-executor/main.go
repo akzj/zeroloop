@@ -248,6 +248,7 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 			if err != nil {
 				return centerprotocol.Result{}, err
 			}
+			executed := time.Now()
 			slog.Info("job.executed", "job_id", offer.JobID, "dispatch_id", offer.DispatchID, "exit_code", result.code, "duration_ms", time.Since(started).Milliseconds())
 			if len(result.output) > centerprotocol.MaxJobOutput {
 				result.output = result.output[:centerprotocol.MaxJobOutput]
@@ -262,11 +263,17 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 			if err := mirrorSealedLogs(opts, offer.JobID, env); err != nil {
 				fmt.Fprintln(log, "could not mirror sealed output:", err)
 			}
-			logsRef, err := uploadSealedLogs(ctx, httpClient, origin, offer.JobID, env)
+			upload := time.Now()
+			var uploadRPC centerprotocol.RPCTrace
+			logsRef, err := uploadWithTrace(ctx, httpClient, origin, offer.JobID, env, &uploadRPC)
 			if err != nil {
 				return centerprotocol.Result{}, err
 			}
-			return centerprotocol.Result{ExitCode: result.code, LogsRef: logsRef, TimedOut: result.timedOut, Cancelled: result.cancelled}, nil
+			var trace centerprotocol.ExecutorTrace
+			if offer.SentUS > 0 && !offer.Received.IsZero() {
+				trace = centerprotocol.ExecutorTrace{Prepare: started.Sub(offer.Received), Execute: executed.Sub(started), Seal: upload.Sub(executed), Upload: uploadRPC}
+			}
+			return centerprotocol.Result{Trace: trace, ExitCode: result.code, LogsRef: logsRef, TimedOut: result.timedOut, Cancelled: result.cancelled}, nil
 		},
 	}
 	if err := edgeauth.SignedCall(ctx, httpClient, origin, edgeauth.BindPath, edgeauth.Bind, cert, private.PublicKey().Bytes(), &struct{}{}); err != nil {
@@ -362,6 +369,10 @@ func mirrorSealedLogs(opts connectOpts, jobID string, env centersecret.Envelope)
 }
 
 func uploadSealedLogs(ctx context.Context, client *http.Client, httpsOrigin, jobID string, env centersecret.Envelope) (string, error) {
+	return uploadWithTrace(ctx, client, httpsOrigin, jobID, env, nil)
+}
+
+func uploadWithTrace(ctx context.Context, client *http.Client, httpsOrigin, jobID string, env centersecret.Envelope, trace *centerprotocol.RPCTrace) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	raw, err := json.Marshal(env)
@@ -373,12 +384,16 @@ func uploadSealedLogs(ctx context.Context, client *http.Client, httpsOrigin, job
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	sent := time.Now()
 	res, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}
 	defer res.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+	if trace != nil {
+		trace.Observe(sent, time.Now(), res.Header)
+	}
 	if res.StatusCode != http.StatusOK {
 		return "", uploadError{res.StatusCode}
 	}

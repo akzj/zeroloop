@@ -24,6 +24,10 @@ export function ownsJob(call: ToolCall) {
   return ['exec_command', 'read_file', 'edit_file'].includes(call.name)
 }
 
+export function jobIntent(calls: ToolCall[], id: string) {
+  return calls.find(call => call.job_id === id && ownsJob(call) && call.intent)?.intent
+}
+
 export function toolCallProgress(call: ToolCall) {
   if (ownsJob(call)) {
     const job = targetJobProgress(call)

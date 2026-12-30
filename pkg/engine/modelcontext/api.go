@@ -4,6 +4,7 @@ package modelcontext
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	"github.com/akzj/zeroloop/pkg/engine/history"
 	"github.com/akzj/zeroloop/protocol"
@@ -100,6 +101,8 @@ type Usage struct {
 // Output contains one completed response. If Wait is present it must be last.
 // ModelState replaces the previous adapter state in the same commit as the new history.
 type Output struct {
+	// ModelDuration is measured once per generation, shared by parallel tool calls.
+	ModelDuration time.Duration
 	// ParkIfIdle ends this response after durable delivery without synthesizing
 	// a tool call. Queued events still take precedence.
 	ParkIfIdle bool

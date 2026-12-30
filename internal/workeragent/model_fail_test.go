@@ -88,7 +88,7 @@ func TestSessionRejectsAmbientSDKRouting(t *testing.T) {
 		}
 		saw.Store(true)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"ok","tool_calls":[{"type":"function","id":"call_1","function":{"name":"wait","arguments":"{}"}}]}}]}`)
+		fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"ok","tool_calls":[{"type":"function","id":"call_1","function":{"name":"wait","arguments":"{\"intent\":\"Wait for input\"}"}}]}}]}`)
 	}))
 	defer s.Close()
 	ca := filepath.Join(t.TempDir(), "ca.pem")
@@ -125,9 +125,9 @@ func TestWaitWithoutTextParksAndNextEventRestarts(t *testing.T) {
 		if n == 2 && !strings.Contains(string(body.Input), "next-event") {
 			t.Error("the new event did not wake the Agent")
 		}
-		output := `{"type":"function_call","call_id":"early_wait","name":"wait","arguments":"{}"}`
+		output := `{"type":"function_call","call_id":"early_wait","name":"wait","arguments":"{\"intent\":\"Wait for input\"}"}`
 		if n == 2 {
-			output = `{"type":"message","content":[{"type":"output_text","text":"你好"}]},{"type":"function_call","call_id":"final_wait","name":"wait","arguments":"{}"}`
+			output = `{"type":"message","content":[{"type":"output_text","text":"你好"}]},{"type":"function_call","call_id":"final_wait","name":"wait","arguments":"{\"intent\":\"Wait for input\"}"}`
 		}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"id":"r%d","status":"completed","output":[%s]}`, n, output)

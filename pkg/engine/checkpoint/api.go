@@ -49,6 +49,7 @@ type Status struct {
 
 // Delivery.ID is stable across retries and unique within an agent.
 type Delivery struct {
+	ModelDuration time.Duration    `json:"model_duration,omitempty"`
 	ID            string           `json:"id"`
 	Message       protocol.Message `json:"message"`
 	SourceEventID string           `json:"source_event_id,omitempty"`

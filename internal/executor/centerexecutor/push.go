@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/pkg/transport"
@@ -29,6 +30,7 @@ func (w *serialWriter) Send(ctx context.Context, data []byte) error {
 // The session reader owns routing. Only the corresponding dispatch can
 // consume its result receipt or observe a cancellation.
 type dispatch struct {
+	received  time.Time
 	file      bool
 	reporting atomic.Bool
 	stop      chan struct{}

@@ -13,6 +13,8 @@ const (
 )
 
 type ToolCall struct {
+	Trace              ToolTrace     `json:"trace,omitzero"`
+	JobTrace           JobTrace      `json:"job_trace,omitzero"`
 	ID                 string        `json:"id"`
 	Name               string        `json:"name"`
 	Intent             string        `json:"intent,omitempty"`
@@ -31,6 +33,7 @@ type ToolCall struct {
 }
 
 type ToolCallUpdate struct {
+	Trace      ToolTrace     `json:"trace,omitzero"`
 	ID         string        `json:"id"`
 	Name       string        `json:"name"`
 	Intent     string        `json:"intent,omitempty"`

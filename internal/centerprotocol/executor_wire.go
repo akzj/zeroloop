@@ -41,6 +41,8 @@ func ExecutorCapacity(protocol string) int {
 }
 
 type ExecutorFrame struct {
+	// Only peers advertising a dispatch timestamp accept trace metadata in replies.
+	SentUS     int64           `json:"sent_us,omitempty"`
 	Type       string          `json:"type"`
 	JobID      string          `json:"job_id"`
 	DispatchID string          `json:"dispatch_id"`
@@ -59,10 +61,12 @@ type ExecutorReply struct {
 }
 
 type ExecutorResult struct {
-	TimedOut  bool   `json:"timed_out,omitempty"`
-	Cancelled bool   `json:"cancelled,omitempty"`
-	ExitCode  *int   `json:"exit_code"`
-	LogsRef   string `json:"logs_ref,omitempty"`
+	Trace     ExecutorTrace `json:"trace,omitzero"`
+	SentUS    int64         `json:"sent_us,omitempty"`
+	TimedOut  bool          `json:"timed_out,omitempty"`
+	Cancelled bool          `json:"cancelled,omitempty"`
+	ExitCode  *int          `json:"exit_code"`
+	LogsRef   string        `json:"logs_ref,omitempty"`
 }
 
 func DecodeExecutorReply(data []byte) (ExecutorReply, error) {

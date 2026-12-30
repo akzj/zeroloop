@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
@@ -44,7 +45,13 @@ func (c *Client) CloseIdleConnections() { c.http.CloseIdleConnections() }
 
 func call[R, Q any](ctx context.Context, c *Client, op string, q Q) (out R, err error) {
 	start := time.Now()
-	defer func() { c.metrics.observe(op, time.Since(start), err) }()
+	defer func() {
+		elapsed := time.Since(start)
+		c.metrics.observe(op, elapsed, err)
+		if total, _ := ctx.Value(requestElapsedKey{}).(*atomic.Int64); total != nil {
+			total.Add(int64(elapsed))
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return out, err
 	}

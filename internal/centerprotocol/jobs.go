@@ -40,13 +40,18 @@ type JobSpec struct {
 }
 
 type Result struct {
-	TimedOut  bool   `json:"timed_out,omitempty"`
-	Cancelled bool   `json:"cancelled,omitempty"`
-	ExitCode  int    `json:"exit_code"`
-	LogsRef   string `json:"logs_ref,omitempty"`
+	// Transport only. Store separates telemetry before comparing receipts.
+	Trace     ExecutorTrace `json:"trace,omitzero"`
+	TimedOut  bool          `json:"timed_out,omitempty"`
+	Cancelled bool          `json:"cancelled,omitempty"`
+	ExitCode  int           `json:"exit_code"`
+	LogsRef   string        `json:"logs_ref,omitempty"`
 }
 
 type Job struct {
+	QueuedAt            time.Time `json:"queued_at,omitzero"`
+	ClaimedAt           time.Time `json:"claimed_at,omitzero"`
+	Trace               JobTrace  `json:"trace,omitzero"`
 	ExecutorEnvironment string    `json:"executor_environment,omitempty"`
 	Spec                JobSpec   `json:"spec"`
 	State               JobState  `json:"state"`

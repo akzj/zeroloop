@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/event"
@@ -59,4 +60,12 @@ func (c *Client) EventStats(ctx context.Context) (event.Stats, error) {
 func (c *Client) Ready(ctx context.Context) error {
 	_, err := call[struct{}](ctx, c, "ready", struct{}{})
 	return err
+}
+
+type requestElapsedKey struct{}
+
+// TraceElapsed scopes cumulative Store round trips to a single parent request.
+func TraceElapsed(ctx context.Context) (context.Context, func() time.Duration) {
+	var total atomic.Int64
+	return context.WithValue(ctx, requestElapsedKey{}, &total), func() time.Duration { return time.Duration(total.Load()) }
 }

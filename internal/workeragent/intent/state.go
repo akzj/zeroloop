@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 )
 
 const (
@@ -77,10 +79,17 @@ func (s State) Apply(name, delivery string, raw []byte) (State, View, error) {
 	var target string
 	switch name {
 	case Set:
-		var n Node
-		if err := decode(raw, &n); err != nil {
+		var q struct {
+			Node
+			Intent string `json:"intent"`
+		}
+		if err := decode(raw, &q); err != nil {
 			return s, view, err
 		}
+		if _, err := centerprotocol.NormalizeExecIntent(q.Intent); err != nil {
+			return s, view, err
+		}
+		n := q.Node
 		n.Purpose = strings.TrimSpace(n.Purpose)
 		n.Reason = strings.TrimSpace(n.Reason)
 		if n.Purpose == "" || utf8.RuneCountInString(n.Purpose) > MaxText || utf8.RuneCountInString(n.Reason) > MaxText {
@@ -106,9 +115,13 @@ func (s State) Apply(name, delivery string, raw []byte) (State, View, error) {
 		s.Focus = n.ID
 	case Get, Clear:
 		var q struct {
-			ID string `json:"id"`
+			ID     string `json:"id"`
+			Intent string `json:"intent"`
 		}
 		if err := decode(raw, &q); err != nil {
+			return s, view, err
+		}
+		if _, err := centerprotocol.NormalizeExecIntent(q.Intent); err != nil {
 			return s, view, err
 		}
 		if name == Get {

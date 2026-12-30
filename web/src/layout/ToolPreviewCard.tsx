@@ -2,8 +2,14 @@ import { ownsJob, targetJobProgress } from './toolCallProgress'
 import { useEffect, useLayoutEffect, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { getOwnerJobDetails, type OwnerJobDetails, type ToolCall } from '../api'
+import { ToolTrace } from './ToolTrace'
 import { CancelJob } from './JobControls'
 import styles from './Workbench.module.css'
+
+const timestamp = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  second: '2-digit', fractionalSecondDigits: 3,
+})
 
 type Props = {
   id: string
@@ -94,14 +100,15 @@ export function ToolPreviewCard({ id, anchor, cardRef, call, workspace, agent, s
         id={jobId} state={call.job_state} requested={job?.cancel_requested} />}
       {call.intent && <p>{call.intent}</p>}
       <div className={styles.previewMeta}>
-        <span>Started <time dateTime={call.at}>{new Date(call.at).toLocaleString()}</time></span>
-        {call.finished_at && <span>Tool returned <time dateTime={call.finished_at}>{new Date(call.finished_at).toLocaleString()}</time></span>}
+        <span>Started <time dateTime={call.at}>{timestamp.format(new Date(call.at))}</time></span>
+        {call.finished_at && <span>Tool returned <time dateTime={call.finished_at}>{timestamp.format(new Date(call.finished_at))}</time></span>}
         {call.executor_id && <span>Executor <code>{call.executor_id}</code>{job?.executor_environment && ` · ${job.executor_environment}`}</span>}
         {call.recipient && <span>Recipient <code>{call.recipient}</code></span>}
         {job?.timeout_sec && <span>Execution limit {job.timeout_sec}s
-          {job.dispatched_at && call.job_state === 'accepted' && ` · ${Math.max(0, Math.floor((now - Date.parse(job.dispatched_at)) / 1000))}s since dispatch`}</span>}
+          {job.dispatched_at && call.job_state === 'accepted' && ` · ${Math.max(0, (now - Date.parse(job.dispatched_at)) / 1000).toFixed(3)}s since dispatch`}</span>}
         {jobId && <span>Job <code>{jobId}</code></span>}
       </div>
+      <ToolTrace key={call.id} call={call} />
       {call.job_state === 'result_unknown' && (
         <p role="status">No final result was confirmed for this execution.</p>
       )}

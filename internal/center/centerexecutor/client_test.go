@@ -104,7 +104,7 @@ func TestCenterExecutorClientLaunchAndFinish(t *testing.T) {
 				if offer.JobID == "job-0" || p.WorkerID != workers[offer.JobID] {
 					t.Error("unexpected job execution")
 				}
-				return centerprotocol.Result{ExitCode: 0, LogsRef: "logs-ref"}, nil
+				return centerprotocol.Result{Trace: centerprotocol.ExecutorTrace{Execute: time.Millisecond}, ExitCode: 0, LogsRef: "logs-ref"}, nil
 			},
 		}).Run(runCtx)
 	}()
@@ -112,6 +112,14 @@ func TestCenterExecutorClientLaunchAndFinish(t *testing.T) {
 	for {
 		job, err := s.Job(ctx, "job-2")
 		if err == nil && job.State == storeprotocol.Finished && job.Result.ExitCode == 0 {
+			if job.Trace.Executor.Execute != time.Millisecond || job.Trace.Executor.Dispatch <= 0 || job.Trace.Executor.Return <= 0 || job.Trace.Ack <= 0 || job.Trace.Finish < job.Trace.Ack {
+				t.Fatalf("missing trace: %+v", job.Trace)
+			}
+			// A persisted receipt replayed by a reconnecting Executor has no trace.
+			replay, err := s.Finish(ctx, job.IssuedTo, job.Spec.ID, job.DispatchID, storeprotocol.Result{LogsRef: "logs-ref"})
+			if err != nil || replay.Trace != job.Trace {
+				t.Fatalf("trace changed result replay: %+v %v", replay, err)
+			}
 			for id, code := range map[string]int{"job-0": 125, "job-1": 0} {
 				result, err := s.Job(ctx, id)
 				if err != nil || result.State != storeprotocol.Finished || result.Result.ExitCode != code {

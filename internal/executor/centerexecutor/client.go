@@ -31,6 +31,8 @@ type Client struct {
 }
 
 type Offer struct {
+	Received   time.Time `json:"-"`
+	SentUS     int64     `json:"-"`
 	JobID      string
 	DispatchID string
 	ContentRef string
@@ -119,6 +121,7 @@ func (c *Client) RunChannel(ctx context.Context, conn transport.Channel, changed
 	failure := make(chan error, 1)
 	for {
 		frame, err := centerprotocol.ReceiveExecutorFrame(ctx, conn)
+		received := time.Now()
 		if err != nil {
 			select {
 			case cause := <-failure:
@@ -183,7 +186,7 @@ func (c *Client) RunChannel(ctx context.Context, conn transport.Channel, changed
 					return errors.New("execution class at capacity")
 				}
 			}
-			job = &dispatch{file: file, stop: make(chan struct{}), ack: make(chan centerprotocol.ExecutorFrame), done: make(chan struct{})}
+			job = &dispatch{received: received, file: file, stop: make(chan struct{}), ack: make(chan centerprotocol.ExecutorFrame), done: make(chan struct{})}
 			active[id] = job
 			drain.Go(func() {
 				defer close(job.done)
@@ -207,7 +210,7 @@ func (c *Client) runOffer(ctx, executionCtx context.Context, conn transport.Chan
 		frame.StartBy.After(time.Now().Add(centerprotocol.ExecutorStartWindow+time.Second)) {
 		return errors.New("invalid Executor offer")
 	}
-	offer := Offer{
+	offer := Offer{Received: job.received, SentUS: frame.SentUS,
 		JobID: frame.JobID, DispatchID: frame.DispatchID, ContentRef: frame.ContentRef,
 		Sealed: frame.Sealed, StartBy: *frame.StartBy, Cancelled: job.stop,
 	}
@@ -286,6 +289,13 @@ func (c *Client) finish(ctx context.Context, conn transport.Channel, read readFr
 	reply := centerprotocol.ExecutorReply{Type: "result", JobID: offer.JobID, DispatchID: offer.DispatchID, Result: &centerprotocol.ExecutorResult{
 		TimedOut: result.TimedOut, Cancelled: result.Cancelled, ExitCode: &result.ExitCode, LogsRef: result.LogsRef,
 	}}
+	if offer.SentUS > 0 {
+		reply.Result.Trace = result.Trace
+		reply.Result.SentUS = time.Now().UnixMicro()
+		if offer.Received.UnixMicro() >= offer.SentUS {
+			reply.Result.Trace.Dispatch = max(1, offer.Received.Sub(time.UnixMicro(offer.SentUS)))
+		}
+	}
 	if err := centerprotocol.SendExecutorReply(ctx, conn, reply); err != nil {
 		return err
 	}

@@ -237,6 +237,20 @@ for path in ('/runtime/keys/service.sock', '/stack/enroll-key.pem', '/stack/secr
         content = request(stack.viewer, path)
         assert result["result"]["exit_code"] == 0 and expected in content, content[:300]
         assert outage not in json.dumps(result)
+
+        def completed_call():
+            calls = json.loads(request(stack.center, base + "/tool-calls"))
+            return next((item for item in calls if item.get("job_id") == file_id
+                         and item["state"] == "completed" and item.get("job_state") == "finished"), None)
+
+        call = wait_for(completed_call, "file tool trace")
+        trace, job_trace = call["trace"], call["job_trace"]
+        assert trace["model"] > 0 and trace["tool"] > 0 and trace["receipt"] > 0, trace
+        assert all(trace[key]["total"] > 0 for key in ("history", "lookup", "submit", "read")), trace
+        assert job_trace["finish"] >= job_trace["ack"] > 0, job_trace
+        assert all(job_trace["executor"][key] > 0 for key in ("prepare", "execute", "seal")), job_trace
+        assert trace["submit"]["store"] > 0 and job_trace["executor"]["upload"]["store"] > 0
+        print(action, "trace (ns)", trace, job_trace, flush=True)
     assert exec_edge("cat", f"/runtime/tasks/{outage}.count") == "edited\n"
     print("Encrypted read_file and edit_file passed", flush=True)
     # User controls are independent of model tools. Preserve captured output and

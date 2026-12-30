@@ -291,3 +291,49 @@ func TestCancelActiveJobsAcrossPages(t *testing.T) {
 		t.Fatalf("terminal %+v %v", summary, err)
 	}
 }
+
+func TestToolHistoryKeepsNonJobIntent(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "store.json")
+	st, err := OpenJSON(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := centerpolicy.Subject{Issuer: "https://fixture.test", ID: "owner"}
+	if _, err := st.CreateWorkspace(ctx, user, "ws"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateAgent(ctx, user, "ws", "agent", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.RegisterWorker(ctx, "worker", [32]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AppendMessage(ctx, user, storeprotocol.ChatMessage{ID: "first", WorkspaceID: "ws", AgentID: "agent", Kind: storeprotocol.ChatUser, Images: testChatRef(storeprotocol.ChatUser)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.NextInbox(ctx, storeprotocol.InboxRequest{WorkerID: "worker"}); err != nil {
+		t.Fatal(err)
+	}
+	origin := storeprotocol.ChatOrigin{ChatRef: storeprotocol.ChatRef{WorkspaceID: "ws", AgentID: "agent"}, WorkerID: "worker", EventID: "first"}
+	q := storeprotocol.ToolCallUpdate{ID: "1", Name: "list_executors", State: storeprotocol.ToolRunning, Intent: "bad\nvalue"}
+	if _, err := st.RecordToolCall(ctx, origin, q); !errors.Is(err, storeprotocol.ErrInvalid) {
+		t.Fatal(err)
+	}
+	q.Intent = "  检查节点  "
+	if _, err := st.RecordToolCall(ctx, origin, q); err != nil {
+		t.Fatal(err)
+	}
+	q.State, q.Intent = storeprotocol.ToolCompleted, ""
+	if _, err := st.RecordToolCall(ctx, origin, q); err != nil {
+		t.Fatal(err)
+	}
+	st, err = OpenJSON(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls, err := st.ListToolCalls(ctx, user, origin.ChatRef)
+	if err != nil || len(calls) != 1 || calls[0].Intent != "检查节点" || calls[0].State != storeprotocol.ToolCompleted {
+		t.Fatalf("%+v %v", calls, err)
+	}
+}

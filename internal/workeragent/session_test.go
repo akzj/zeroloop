@@ -54,7 +54,7 @@ func TestSessionTurnReusesAndIsolatesAgents(t *testing.T) {
 		}
 		id := fmt.Sprintf("call_%d", n)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":%q,"tool_calls":[{"type":"function","id":%q,"function":{"name":"wait","arguments":"{}"}}]}}]}`, text, id)
+		fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":%q,"tool_calls":[{"type":"function","id":%q,"function":{"name":"wait","arguments":"{\"intent\":\"Wait for input\"}"}}]}}]}`, text, id)
 	}))
 	defer s.Close()
 	ca := filepath.Join(t.TempDir(), "ca.pem")
@@ -118,7 +118,7 @@ func TestSessionPersistsAcrossOpen(t *testing.T) {
 		}
 		id := fmt.Sprintf("call_%d", n)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":%q,"tool_calls":[{"type":"function","id":%q,"function":{"name":"wait","arguments":"{}"}}]}}]}`, text, id)
+		fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":%q,"tool_calls":[{"type":"function","id":%q,"function":{"name":"wait","arguments":"{\"intent\":\"Wait for input\"}"}}]}}]}`, text, id)
 	}))
 	defer s.Close()
 	dir := t.TempDir()

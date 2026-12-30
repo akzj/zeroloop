@@ -3,6 +3,7 @@ package center
 import (
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
@@ -77,12 +78,14 @@ func agentToolsHandler(identity *centeridentity.Authenticator, st *storeclient.C
 			if err != nil || !q.Unchanged(read.Job) {
 				break
 			}
+			waitStart := time.Now()
 			select {
 			case <-ctx.Done():
 				return
 			case <-wake:
 			case <-time.After(time.Duration(q.WaitMS) * time.Millisecond):
 			}
+			w.Header().Set(centerprotocol.TraceWait, strconv.FormatInt(int64(time.Since(waitStart)), 10))
 			if identity.Recheck(ctx, p) != nil {
 				http.Error(w, "node not admitted", http.StatusForbidden)
 				return

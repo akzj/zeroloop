@@ -116,6 +116,10 @@ func (j *JSON) PrepareDispatch(ctx context.Context, q storeprotocol.DispatchRequ
 	}
 	now := j.now().UTC()
 	job.State, job.IssuedTo, job.DispatchID = storeprotocol.Claimed, q.Session, q.DispatchID
+	job.ClaimedAt = now
+	if !job.QueuedAt.IsZero() {
+		job.Trace.Queue = max(0, now.Sub(job.QueuedAt))
+	}
 	job.Deadline = now.Add(resultTimeout)
 	if job.Spec.TimeoutSec > 0 {
 		job.Deadline = now.Add(time.Minute)

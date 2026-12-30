@@ -136,7 +136,7 @@ func TestQueryToolUsesScopedReadOnly(t *testing.T) {
 	}))
 	defer srv.Close()
 	tool := agentTools{jobs: &JobClient{KeyService: finalOutputFixture{data: []byte("test\nFAIL something")}}, control: &toolClient{base: srv.URL, http: srv.Client()}}
-	d := engine.Delivery{ID: "d", SourceEventID: "source", Message: engine.Message{ToolName: centerprotocol.ToolQueryJobOutput, Payload: []byte(`{"job_id":"job","executor_id":"node-a","mode":"search","pattern":"FAIL","regex":null,"capture":null,"before":null,"after":null,"limit":null,"cursor":null}`)}}
+	d := engine.Delivery{ID: "d", SourceEventID: "source", Message: engine.Message{ToolName: centerprotocol.ToolQueryJobOutput, Payload: []byte(`{"intent":"Search logs","job_id":"job","executor_id":"node-a","mode":"search","pattern":"FAIL","regex":null,"capture":null,"before":null,"after":null,"limit":null,"cursor":null}`)}}
 	got, err := tool.runTool(t.Context(), engine.AgentRef{WorkspaceID: "ws", AgentID: "agent"}, d)
 	if err != nil {
 		t.Fatal(err)

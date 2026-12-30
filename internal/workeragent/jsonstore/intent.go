@@ -15,23 +15,34 @@ import (
 // ApplyIntent is only called while draining this agent's delivery queue.
 // Save the resulting state and the tool receipt in one encrypted record.
 // A crash before the separate delivery ACK can only replay that receipt.
-func (s *Store) ApplyIntent(ctx context.Context, ref protocol.AgentRef, d checkpoint.Delivery) error {
+func (s *Store) ApplyIntent(ctx context.Context, ref protocol.AgentRef, d checkpoint.Delivery) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
-		return err
+		return false, err
 	}
 	r, err := s.read(ctx, ref)
 	if err != nil {
-		return err
+		return false, err
 	}
 	cp := r.Checkpoint
 	if cp.State != checkpoint.Running || len(cp.Deliveries) == 0 || !reflect.DeepEqual(cp.Deliveries[0], d) || d.Message.Kind != protocol.ToolCall || !intent.IsTool(d.Message.ToolName) {
-		return protocol.ErrConflict
+		return false, protocol.ErrConflict
 	}
 	event := protocol.Event{ID: d.ID + ":result", Kind: protocol.ToolResult, CallID: d.Message.CallID}
 	if _, ok := r.Seen[event.ID]; ok {
-		return jsonfile.SyncDir(filepath.Dir(s.agentPath(ref)))
+		for _, pending := range r.Pending {
+			if pending.ID == event.ID {
+				var result struct {
+					Error string `json:"error"`
+				}
+				if err := json.Unmarshal(pending.Payload, &result); err != nil {
+					return false, err
+				}
+				return result.Error == "", jsonfile.SyncDir(filepath.Dir(s.agentPath(ref)))
+			}
+		}
+		return false, protocol.ErrConflict
 	}
 	next, view, invalid := r.Intents.Apply(d.Message.ToolName, d.ID, d.Message.Payload)
 	if invalid != nil {
@@ -41,14 +52,14 @@ func (s *Store) ApplyIntent(ctx context.Context, ref protocol.AgentRef, d checkp
 		event.Payload, err = json.Marshal(view)
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
 	fingerprint, err := eventFingerprint(event)
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, err = s.appendLocked(ctx, r, event, fingerprint)
-	return err
+	return invalid == nil, err
 }
 
 func (s *Store) IntentSnapshot(ctx context.Context, ref protocol.AgentRef) (string, error) {

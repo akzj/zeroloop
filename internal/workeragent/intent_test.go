@@ -68,9 +68,9 @@ func TestIntentToggleAndSnapshot(t *testing.T) {
 				} else if strings.Contains(body, "prompt_cache_") {
 					t.Error("cache flags sent to chat")
 				}
-				name, args := "wait", "{}"
+				name, args := "wait", `{"intent":"Wait for input"}`
 				if n == 1 {
-					name, args = "intent_set", `{"purpose":"private-purpose","id":null,"parent_id":null,"reason":"remember"}`
+					name, args = "intent_set", `{"intent":"Record goal","purpose":"private-purpose","id":null,"parent_id":null,"reason":"remember"}`
 				}
 				w.Header().Set("Content-Type", "application/json")
 				if provider == "responses" {

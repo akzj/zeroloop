@@ -75,7 +75,7 @@ func (e Environment) Instructions(agentInstructions string) string {
 	if e.Intent {
 		parts = append(parts, intentions)
 	}
-	parts = append(parts, waiting)
+	parts = append(parts, operationIntent, waiting)
 	if e.Communication && e.Jobs {
 		parts = append(parts, executors, toolChoice)
 		if !astra {

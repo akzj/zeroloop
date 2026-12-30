@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { cancelJob, getOwnerJobDetails, listOpenJobs, type OwnerJob, type ToolCall } from '../api'
-import { jobProgress } from './toolCallProgress'
+import { jobIntent, jobProgress } from './toolCallProgress'
 import styles from './JobControls.module.css'
 
 type Scope = { workspace: string; agent: string }
@@ -89,7 +89,7 @@ export function AgentJobs({ workspace, agent, calls }: Scope & { calls: ToolCall
       return jobs?.length ? <section key={String(unknown)}>
         <strong>{unknown ? 'Unknown results' : 'Active jobs'} ({jobs.length})</strong>
         {jobs.map(job => <JobRow key={job.id} workspace={workspace} agent={agent} job={job}
-          intent={calls.find(call => call.job_id === job.id && call.intent)?.intent} />)}
+          intent={jobIntent(calls, job.id)} />)}
       </section> : null
     })}
     {after && <button onClick={() => setAfter('')}>First page</button>}

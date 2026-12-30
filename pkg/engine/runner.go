@@ -241,7 +241,9 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 		}
 		input.ManualCompact = false
 		input.Turn = turn
+		generationStart := time.Now()
 		output, err := e.options.Model.Generate(ctx, input)
+		output.ModelDuration = time.Since(generationStart)
 		if BudgetPaused(ctx) {
 			return ErrInvalidState
 		}
@@ -258,6 +260,12 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 		// Deliver text/tool calls from this turn before parking on wait.
 		if err := e.deliver(ctx, ref, a, false); err != nil {
 			return fmt.Errorf("deliver output: %w", err)
+		}
+		if e.options.OnWait != nil && endsWithWait(output.Messages) {
+			e.options.OnWait(ctx, ref, Delivery{
+				ID:            strconv.FormatUint(uint64(input.History.Through())+uint64(len(output.Messages)), 10),
+				ModelDuration: output.ModelDuration, Message: output.Messages[len(output.Messages)-1], SourceEventID: prepared.Checkpoint.SourceEventID,
+			})
 		}
 		if hasWait {
 			parked, err := e.parkIfIdle(ctx, ref, a)
@@ -453,7 +461,7 @@ func (e *engine) accept(ctx context.Context, ref AgentRef, a *agent, inputThroug
 	acceptedAt := time.Now().UTC()
 	for i := range output.Messages {
 		output.Messages[i].At = acceptedAt
-		if err := appendOutput(&next, output.Messages[i]); err != nil {
+		if err := appendOutput(&next, output.Messages[i], output.ModelDuration); err != nil {
 			return false, err
 		}
 	}
@@ -527,7 +535,7 @@ func modelExchange(exchange modelcontext.Exchange) *ModelExchange {
 	return &ModelExchange{Request: exchange.Request, Response: exchange.Response}
 }
 
-func appendOutput(next *Checkpoint, message Message) error {
+func appendOutput(next *Checkpoint, message Message, elapsed time.Duration) error {
 	if !validPayload(message.Payload) || message.EventID != "" || message.EventSeq != 0 ||
 		message.WorkspaceSeq != 0 || message.AgentSeq != 0 {
 		return fmt.Errorf("%w: invalid output message", ErrModelProtocol)
@@ -553,7 +561,7 @@ func appendOutput(next *Checkpoint, message Message) error {
 	next.HistoryThrough++
 	if message.Kind != Wait {
 		next.Deliveries = append(next.Deliveries, Delivery{
-			ID: strconv.FormatUint(uint64(next.HistoryThrough), 10), Message: message, SourceEventID: next.SourceEventID,
+			ModelDuration: elapsed, ID: strconv.FormatUint(uint64(next.HistoryThrough), 10), Message: message, SourceEventID: next.SourceEventID,
 		})
 	}
 	return nil

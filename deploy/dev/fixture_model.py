@@ -53,13 +53,16 @@ class Fixture(BaseHTTPRequestHandler):
                               f"echo final-{value}")
                 else:
                     script = f"echo run >> {value}.count; echo snapshot-{value}; sleep 7; echo final-{value}"
-                output.append(tool(number, "exec_command", {"executor_id": "dev-executor", "shell": script,
+                # RUN verifies final decrypted output for a seven-second command.
+                # PROGRESS exercises background dispatch with the default wait.
+                options = {"yield_ms": 15000} if action == "RUN" else {}
+                output.append(tool(number, "exec_command", {"executor_id": "dev-executor", "shell": script, **options,
                                                             "intent": "verify encrypted output delivery"}))
             else:
-                output.append(tool(number, "read_job", {"executor_id": "dev-executor", "job_id": value,
+                output.append(tool(number, "read_job", {"intent": "check job output", "executor_id": "dev-executor", "job_id": value,
                                                        "offset": 0, "size": 4096, "timeout_sec": 0}))
             break
-        output.append(tool(number, "wait", {}))
+        output.append(tool(number, "wait", {"intent": "wait for the next event"}))
         raw = json.dumps({
             "id": f"fixture-{number}", "status": "completed", "output": output,
             "usage": {"input_tokens": 32, "output_tokens": 8, "total_tokens": 40},

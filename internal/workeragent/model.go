@@ -194,7 +194,7 @@ func (m *guardedModel) Generate(ctx context.Context, in engine.ModelInput) (engi
 }
 
 func (m *guardedModel) validate(out engine.ModelOutput) error {
-	ordinaryBytes, shellArgumentBytes := 0, 0
+	ordinaryBytes, shellArgumentBytes, messageBytes := 0, 0, 0
 	for _, msg := range out.Messages {
 		ordinaryBytes += len(msg.ToolName) + len(msg.CallID)
 		switch msg.Kind {
@@ -207,7 +207,12 @@ func (m *guardedModel) validate(out engine.ModelOutput) error {
 			if !m.allowed[msg.ToolName] {
 				return errors.New("model requested an unsupported action")
 			}
-			if msg.ToolName == centerprotocol.ToolExecCommand {
+			switch msg.ToolName {
+			case centerprotocol.ToolSendTo:
+				// A reply carries the full message, unlike ordinary tool arguments.
+				messageBytes += len(msg.Payload)
+				continue
+			case centerprotocol.ToolExecCommand:
 				shellArgumentBytes += len(msg.Payload)
 				continue
 			}
@@ -220,7 +225,7 @@ func (m *guardedModel) validate(out engine.ModelOutput) error {
 		ordinaryBytes += len(msg.Payload)
 	}
 	// ModelState may contain encrypted reasoning replayed across many turns.
-	if len(out.Messages) > 32 || ordinaryBytes > 32<<10 || shellArgumentBytes > maxShellArguments || len(out.ModelState) > 8<<20 {
+	if len(out.Messages) > 32 || ordinaryBytes > 32<<10 || messageBytes > maxProviderBody || shellArgumentBytes > maxShellArguments || len(out.ModelState) > 8<<20 {
 		return errors.New("model turn output too large")
 	}
 	return nil

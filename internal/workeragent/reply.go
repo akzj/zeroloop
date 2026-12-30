@@ -16,7 +16,7 @@ type replyKeyIssuer interface {
 }
 
 func (t agentTools) sendReply(ctx context.Context, source string, q toolRequest) (map[string]string, error) {
-	if strings.TrimSpace(q.Message) == "" || len(q.Message) > 8192 || q.DeliveryID == "" || len(q.DeliveryID) > 512 {
+	if strings.TrimSpace(q.Message) == "" || q.DeliveryID == "" || len(q.DeliveryID) > 512 {
 		return nil, errToolInput
 	}
 	if t.replyKeys == nil {

@@ -113,8 +113,8 @@ func TestEncryptedChatRoundTrip(t *testing.T) {
 	}
 	viewer, worker, next := client(0), client(1), client(2)
 	scope := centerprotocol.ImageScope{ChatRef: centerprotocol.ChatRef{WorkspaceID: "ws", AgentID: "a"}, ID: "msg"}
-	const userText = "private-test-question-4711"
-	const replyText = "private-test-answer-6733"
+	userText := strings.Repeat("长消息测试", 8192)
+	replyText := strings.Repeat("长回复测试", 8192)
 	const origin = "https://center.example"
 	request, _ := json.Marshal(keyservice.ImageRequest{Scope: scope, Format: centerprotocol.SealedMessageFormat})
 	r := httptest.NewRequest("POST", "/v1/image-keys", bytes.NewReader(request))

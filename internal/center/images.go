@@ -93,7 +93,7 @@ func imageUpload(web *centeroidc.Web, st *storeclient.Client, origin, viewer str
 			Ref    centerprotocol.ImageRef `json:"ref"`
 			Sealed []byte                  `json:"sealed"`
 		}
-		if servicehttp.Decode(r.Body, 17<<20, &body) != nil || !chatID.MatchString(body.ID) || len(body.Text) > 8<<10 || len(body.Sealed) > centerprotocol.MaxImageBundle || len(body.Sealed) <= centerprotocol.ImageNonceBytes+16 || strings.TrimSpace(body.Text) != body.Text {
+		if servicehttp.Decode(r.Body, centerprotocol.MaxMessageRequest, &body) != nil || !chatID.MatchString(body.ID) || len(body.Sealed) > centerprotocol.MaxImageBundle || len(body.Sealed) <= centerprotocol.ImageNonceBytes+16 || strings.TrimSpace(body.Text) != body.Text {
 			http.Error(w, "invalid image message", 400)
 			return
 		}

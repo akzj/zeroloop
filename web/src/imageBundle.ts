@@ -39,7 +39,6 @@ export async function sealImages(key: ImageKey, workspace: string, agent: string
   if (count > 4 || (!count && !text.trim())) throw new Error('Write a message or attach an image.')
   const encoder = new TextEncoder()
   const { version, wrapped } = key.ref
-  if (encoder.encode(text).length > 8192) throw new Error('Message exceeds 8192 bytes.')
   if (key.ref.format !== 4 || key.ref.direction !== 'user' || key.ref.count !== count || !/^[0-9a-f]{32}$/.test(version) || !wrapped) throw new Error('Invalid image grant.')
   const binding = encoder.encode(['zeroloop-message-v4', workspace, agent, id, 'user', version, count].join('\n'))
   const raw = Uint8Array.from(atob(key.key), c => c.charCodeAt(0))
@@ -49,7 +48,7 @@ export async function sealImages(key: ImageKey, workspace: string, agent: string
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const plain = encoder.encode(JSON.stringify({ text, images: images.map(base64) }))
   try {
-    if (plain.length + 28 > 12 * 1024 * 1024) throw new Error('Images are too large after conversion. Send fewer or smaller images.')
+    if (plain.length + 28 > 12 * 1024 * 1024) throw new Error('Encrypted message exceeds 12 MiB. Split the text or reduce attachments.')
     const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: binding }, dataKey, plain)
     const bytes = new Uint8Array(iv.length + encrypted.byteLength)
     bytes.set(iv)

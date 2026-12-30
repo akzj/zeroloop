@@ -36,7 +36,11 @@ func agentToolsHandler(identity *centeridentity.Authenticator, st *storeclient.C
 			Message    string `json:"message"`
 			DeliveryID string `json:"delivery_id"`
 		}
-		if err := servicehttp.Decode(r.Body, 80<<10, &q); err != nil {
+		limit := int64(80 << 10)
+		if r.PathValue("action") == centerprotocol.ToolSendTo {
+			limit = centerprotocol.MaxMessageRequest
+		}
+		if err := servicehttp.Decode(r.Body, limit, &q); err != nil {
 			http.Error(w, "invalid request", http.StatusBadRequest)
 			return
 		}

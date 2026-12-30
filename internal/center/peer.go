@@ -21,7 +21,7 @@ func sendAgentMessage(ctx context.Context, st *storeclient.Client, scope storepr
 	msg := storeprotocol.ChatMessage{ID: centerprotocol.ReplyID(scope.WorkspaceID, scope.AgentID, recipient, deliveryID), WorkspaceID: scope.WorkspaceID, AgentID: scope.AgentID, Kind: storeprotocol.ChatAssistant}
 	status := "delivered"
 	if recipient == "user" {
-		if text != "" || ref == nil || !ref.Valid() || ref.Direction != centerprotocol.ChatAssistant || len(blob) <= 28 || len(blob) > 52<<10 || ref.Digest != centerprotocol.ImageDigest(blob) {
+		if text != "" || ref == nil || !ref.Valid() || ref.Direction != centerprotocol.ChatAssistant || len(blob) <= 28 || len(blob) > centerprotocol.MaxImageBundle || ref.Digest != centerprotocol.ImageDigest(blob) {
 			return nil, storeprotocol.ErrInvalid
 		}
 		if _, err := archiveImage(imageDir(), blob); err != nil {

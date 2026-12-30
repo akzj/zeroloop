@@ -449,7 +449,11 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	if id, data := readSSE("chat-page"); id != "1:1" || !strings.Contains(data, `"messages":[]`) {
 		t.Fatalf("receipt-only chat event %s %s", id, data)
 	}
-	reply, _ := json.Marshal(map[string]any{"workspace_id": "ws1", "agent_id": "agent", "id": "user", "delivery_id": "1", "ref": testChatRef(storeprotocol.ChatAssistant), "sealed": make([]byte, 48)})
+	// Exercise encrypted replies larger than the ordinary tool request budget.
+	replyBlob := make([]byte, 96<<10)
+	replyRef := testChatRef(storeprotocol.ChatAssistant)
+	replyRef.Digest = centerprotocol.ImageDigest(replyBlob)
+	reply, _ := json.Marshal(map[string]any{"workspace_id": "ws1", "agent_id": "agent", "id": "user", "delivery_id": "1", "ref": replyRef, "sealed": replyBlob})
 	send, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+cfg.Worker.Address+"/v1/agent-tools/send_to",
 		bytes.NewReader(reply))
 	if err != nil {

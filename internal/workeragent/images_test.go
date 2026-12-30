@@ -177,7 +177,7 @@ func TestBrowserSealedText(t *testing.T) {
 	if err != nil || exec.Command(node, "--experimental-strip-types", "-e", "void crypto.subtle").Run() != nil {
 		t.Skip("requires Node with TypeScript support")
 	}
-	const text = "机密文字 <b>test</b> 🐾"
+	text := strings.Repeat("机密文字 <b>test</b> 🐾", 4096)
 	ref := centerprotocol.ImageRef{Direction: centerprotocol.ChatUser, Format: 4, Version: strings.Repeat("d", 32), Wrapped: "d3JhcHBlZA=="}
 	key := make([]byte, 32)
 	rand.Read(key)
@@ -185,7 +185,7 @@ func TestBrowserSealedText(t *testing.T) {
 	cmd := exec.CommandContext(t.Context(), node, "--experimental-strip-types", "--input-type=module", "-e", `
  import {sealImages} from '../../web/src/imageBundle.ts';import {readFileSync} from 'node:fs';
  const grant=JSON.parse(readFileSync(0,'utf8'));
- process.stdout.write(JSON.stringify(await sealImages(grant,'ws','a','msg','机密文字 <b>test</b> 🐾',[])))`)
+ process.stdout.write(JSON.stringify(await sealImages(grant,'ws','a','msg','机密文字 <b>test</b> 🐾'.repeat(4096),[])))`)
 	cmd.Stdin = bytes.NewReader(input)
 	cmd.Stderr = os.Stderr
 	raw, err := cmd.Output()

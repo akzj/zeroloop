@@ -46,7 +46,7 @@ func Open(scope centerprotocol.ImageScope, ref centerprotocol.ImageRef, text str
 		Text   string   `json:"text"`
 		Images [][]byte `json:"images"`
 	}
-	if json.Unmarshal(plain, &body) != nil || len(body.Text) > 8192 || len(body.Images) == 0 && strings.TrimSpace(body.Text) == "" {
+	if json.Unmarshal(plain, &body) != nil || len(body.Images) == 0 && strings.TrimSpace(body.Text) == "" {
 		return nil, errImage
 	}
 	images := body.Images
@@ -68,7 +68,7 @@ func Open(scope centerprotocol.ImageScope, ref centerprotocol.ImageRef, text str
 
 // SealReply is used only by the assigned Worker. The DEK never goes to Center.
 func SealReply(scope centerprotocol.ImageScope, ref centerprotocol.ImageRef, key []byte, text string) ([]byte, error) {
-	if !scope.Valid() || ref.Direction != centerprotocol.ChatAssistant || ref.Format != centerprotocol.SealedMessageFormat || ref.Count != 0 || len(key) != 32 || len(text) > 8192 || strings.TrimSpace(text) == "" {
+	if !scope.Valid() || ref.Direction != centerprotocol.ChatAssistant || ref.Format != centerprotocol.SealedMessageFormat || ref.Count != 0 || len(key) != 32 || strings.TrimSpace(text) == "" {
 		return nil, errImage
 	}
 	plain, err := json.Marshal(struct {
@@ -85,6 +85,9 @@ func SealReply(scope centerprotocol.ImageScope, ref centerprotocol.ImageRef, key
 	aead, err := cipher.NewGCM(block)
 	if err != nil {
 		return nil, err
+	}
+	if len(plain)+aead.NonceSize()+aead.Overhead() > centerprotocol.MaxImageBundle {
+		return nil, errImage
 	}
 	nonce := make([]byte, aead.NonceSize())
 	rand.Read(nonce)

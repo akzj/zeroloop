@@ -8,6 +8,9 @@ import (
 )
 
 const MaxImageBundle = 12 << 20
+
+// MaxMessageRequest includes the base64-encoded bundle and JSON metadata.
+const MaxMessageRequest = 17 << 20
 const ImageNonceBytes = 12
 
 // ImageScope is stable across worker changes. The immutable message owns one bundle.

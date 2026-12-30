@@ -146,7 +146,7 @@ func TestCompactHTTPIndependentTimeout(t *testing.T) {
 	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, update, closeClient, err := directModel(Config{Model: "fixture", Provider: "responses", CAFile: ca, BaseURL: server.URL, Timeout: 10 * time.Millisecond, AutoCompactLimit: 1, CompactTimeout: 5 * time.Second})
+	_, update, closeClient, err := directModel(Config{Model: "fixture", Provider: "responses", CAFile: ca, BaseURL: server.URL, Timeout: 10 * time.Millisecond, IdleTimeout: 10 * time.Millisecond, AutoCompactLimit: 1, CompactTimeout: 5 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}

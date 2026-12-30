@@ -41,6 +41,8 @@ prompt_cache_breakpoints = true
 
 `-config ~/.codex/config.toml` 可直接读取 Codex 的顶层模型配置。Worker 根据 `model_provider` 查找 `[model_providers.<id>]`，使用其中的 `base_url`、`wire_api = "responses"` 和可选的 `env_key`，并传递 `model_reasoning_effort`。该入口读取 LLM 字段，忽略 Codex 的项目、MCP、TUI 和其他非模型配置。凭据由选中 provider 指定的环境变量提供。
 
+TOML 配置使用所选 `[model_providers.<id>]` 下的 `stream_idle_timeout_ms`，单位为毫秒，必须是正整数。未设置时与 [Codex CLI 0.180.0](https://github.com/openai/codex/blob/rust-v0.180.0/codex-rs/model-provider-info/src/lib.rs) 一样默认 300000 毫秒。普通推理从发起 HTTP 请求开始计时，收到响应头或读到新的响应正文数据就重新计时。如果网关一次性返回整个回答，等待首个响应的时间也受此限制。每次重试独立计时，主动取消立即生效。压缩使用独立预算。
+
 开发环境也可以从 Codex 配置摘出同样的字段，保存为单独的 `llm.toml`。对 `gpt-6.2-sol` 设置 `model_context_window = 272000`，默认在 provider 报告的总 token 数达到 244,800 时触发自动压缩。可通过 `model_auto_compact_token_limit` 指定低于窗口的阈值。压缩复用同一 Responses endpoint 和模型，保留最近一轮及历史摘要。它依赖 provider 返回 token 用量和压缩请求成功。
 
 Compose 开发环境在上述两个 token 配置项都缺失时写入 `model_auto_compact_token_limit = 200000`。这是开发环境的触发阈值，不代表模型的上下文窗口大小。若模型窗口较小，请显式设置实际窗口或更低的阈值。直接运行 Worker 时沿用原有配置。
@@ -50,6 +52,23 @@ Compose 开发环境在上述两个 token 配置项都缺失时写入 `model_aut
 第二阶段按完整块选择要移出模型上下文的内容。Worker 仅按 `call_id` 将一次工具调用与它的全部结果合为一块。同一 `job_id` 的命令和每次读取都可单独选择。用户消息、助手消息、等待和外部事件（包括 `job_finished`、`job_result_unknown`）各自独立。只要块内有一条记录受保护，整块保留。
 
 每次压缩独立分配连续的 `B1`、`B2` 等编号，仅可移除的顶层块有编号。历史序号保存在本地映射中。Dev 快照的 `blocks_to_remove` 对应本轮 `before.json` 的块编号，`removed` 对应原始历史序号。两份快照中保留块的编号一致。原始历史不会物理删除。
+
+### Viewer 回答预览
+
+Worker 对普通 Responses 推理请求启用 `stream: true`。只取助手消息的 `response.output_text.delta` 作为草稿，排除推理和工具参数。收到 `response.completed` 后才按原流程校验完整响应、计量并加密交付。流中断会清除草稿，按原模型错误策略处理。网关直接返回 JSON 时仍可交付完整回复。Chat Completions 和压缩请求保持原有方式。
+
+每个助手输出项使用独立随机 `attempt`。增量帧的 `offset` 是新增文本之前的 UTF-8 字节数。示例省略会话标识。
+
+```json
+{"attempt":"a","offset":0,"delta":"你"}
+{"attempt":"a","offset":3,"delta":"好"}
+```
+
+Worker 每 300 毫秒合并一次更新，经 Unix socket 或 mTLS 只发送未确认的后缀。Key Service 只在偏移等于当前长度时追加，回执返回下一个需要的字节位置。重复或跳号的帧不会修改正文。丢失回执时 Worker 先用空增量查询位置，心跳也不携带正文。新输出项从零开始，清除帧只清理对应的输出项。
+
+单个 Key Service 实例在内存中暂存每个会话最新的明文草稿，最多 256 个，每个最多 128 KiB，超过时停止增长，最终回答仍使用原有上限。结束时清除，失联后 15 秒过期。预览不进入 Center、Store、聊天历史或模型上下文。多实例部署需保证 Worker 和 Viewer 连到同一个 Key Service 才能看见预览。
+
+聊天页仅在当前 Agent 运行时订阅 Viewer 的 `GET /v1/replies/{workspace}/{agent}/stream`。Viewer 每 350 毫秒检查会话并通过 Key Service 校验所有者和 Worker 归属，按游标读取新增文本并通过 SSE 转发。浏览器重连携带 `?attempt=a&offset=6` 续传，偏移不连续时从最后成功应用的位置重连。页面刷新、回答切换或游标失效时，服务端从零返回当前草稿。收到 `clear: true` 时丢弃草稿。预览失败不阻止正式消息交付。反向代理应关闭此路径的响应缓冲。升级时先更新 Key Service 和 Viewer，再更新 Worker 和 Web。
 
 ### 压缩超时和重试
 
@@ -195,7 +214,7 @@ mTLS 凭据走 CLI（或 Admin 下发的 PEM）；`worker.json` 的 `base_url` /
 - `exec_command` 的 `shell` 支持多行 Bash 脚本，可用 `cat <<'EOF' > file` 写入文件。整个脚本（含 heredoc 内容）按 JSON 解码后的 UTF-8 字节计，最多 128 KiB。
 - `exec_command` 需要对应用户、Agent、Executor 的 `shell` 授权。Executor 在宿主机使用 Bash 执行，工作目录由 `-shell-dir` 指定，默认为进程启动目录，默认超时 600 秒。脚本适用 Executor 服务账号的文件和网络权限。Worker 签名并密封传输脚本，Executor 将输出密封后写入 Center Store。开发聊天和 Worker 会话文件会保留对话与工具调用结果。
 - `base_url` 指向模型上游，通常包含 `/v1`。可选 `ca_file` 指定私有 CA（相对路径以配置文件所在目录为准）；仍校验主机名，不跟随重定向。`api_key_env` 是环境变量名，不是密钥；无认证的模型可省略。不会回退到 SDK 的默认地址、密钥或全局请求头。
-- `timeout_seconds` 默认 60，范围 1–240。Center Hub 回合超时为 60s，需与模型超时匹配。
+- Worker JSON 的 `timeout_seconds` 控制单次 HTTP 请求总时长，默认 60 秒，范围 1–240 秒。TOML 使用上述 provider 空闲超时。
 - Web 发送返回 `202 Accepted` 和已入队的消息。Center 为每个 Workspace 持久绑定一个 Worker。用户消息、Agent 间消息和任务完成事件在同一队列以 `workspace_seq` 排序，并按目标 Agent 独立分配 `agent_seq`。Center 批量推送，Worker 校验两层序号并持久写入目标邮箱后累计确认。断线重连从确认位置续传，同一事件重投沿用原 ID 和两个序号。模型和其他 Agent 的运行独立于投递序号。Worker 按交付 ID 加密发送普通助手消息，沿用 Center 的回复接口和幂等回执，不向模型注入工具结果。结果未知时通过同一邮箱发送 `job_result_unknown`，停止轮询、报告不确定性，禁止自动重复执行。迟到结果仍可送达。终态任务通过同一邮箱发送 `job_finished` 事件，包含任务 ID、状态及可用的退出码，读取输出仍用 `read_job`。
 
 **文件工具（Linux / macOS）**

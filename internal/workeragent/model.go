@@ -31,6 +31,7 @@ const (
 )
 
 type Config struct {
+	Previews                                    previewPublisher
 	IntentEnabled                               bool
 	PromptCacheBreakpoints                      bool
 	MeterUsage                                  bool
@@ -43,7 +44,8 @@ type Config struct {
 	ReasoningEffort                             string
 	ContextWindow                               int64
 	AutoCompactLimit                            int64
-	Timeout                                     time.Duration
+	Timeout                                     time.Duration // Total HTTP request budget (Worker JSON).
+	IdleTimeout                                 time.Duration // Codex provider inactivity budget.
 	StateDir                                    string
 	WorkspaceKeys                               jsonstore.WorkspaceKeys
 	MigrateWorkspaceState                       bool
@@ -68,8 +70,11 @@ func directModel(c Config) (engine.Model, engine.UpdateContext, func(), error) {
 
 func providerModel(c Config, instructions string) (engine.Model, engine.UpdateContext, func(), error) {
 	u, err := servicehttp.HTTPS(c.BaseURL)
-	if err != nil || u.RawPath != "" || strings.TrimSpace(c.Model) == "" || len(c.Model) > 256 || c.Timeout <= 0 || c.Timeout > 4*time.Minute {
-		return nil, nil, nil, errors.New("an explicit HTTPS model base URL, model name and timeout up to 4m are required")
+	if err != nil || u.RawPath != "" || strings.TrimSpace(c.Model) == "" || len(c.Model) > 256 {
+		return nil, nil, nil, errors.New("an explicit HTTPS model base URL and model name are required")
+	}
+	if c.Timeout < 0 || c.Timeout > 4*time.Minute || c.IdleTimeout < 0 || (c.Timeout == 0 && c.IdleTimeout == 0) {
+		return nil, nil, nil, errors.New("invalid model request or idle timeout")
 	}
 	if c.PromptCacheBreakpoints && c.Provider != "responses" {
 		return nil, nil, nil, errors.New("prompt cache breakpoints require Responses")
@@ -92,7 +97,11 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 		return nil, nil, nil, errors.New("could not configure model TLS trust")
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	client.Transport = boundedTransport{client.Transport, c.meter}
+	transport := boundedTransport{RoundTripper: client.Transport, meter: c.meter}
+	inference := transport
+	inference.idleTimeout = c.IdleTimeout
+	inference.previews = c.Previews
+	client.Transport = inference
 	// Construct individual services: the top-level SDK client would load
 	// ambient OPENAI_* endpoint, credential and header configuration.
 	opts := []option.RequestOption{option.WithBaseURL(u.String()), option.WithHTTPClient(client), option.WithMaxRetries(0)}
@@ -116,6 +125,9 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 		model, err = chatcompletions.New(&svc, chatcompletions.Options{Model: c.Model, Instructions: instructions, ContinuationInstruction: prompts.Continuation, WaitToolName: centerprotocol.ToolWait, Tools: chatTools})
 	} else {
 		svc := responses.NewResponseService(opts...)
+		if c.Previews != nil {
+			svc.Options = append(svc.Options, option.WithJSONSet("stream", true), option.WithHeader("Accept", "text/event-stream"))
+		}
 		effort := responses.ReasoningEffort(c.ReasoningEffort)
 		var agent *openairesponses.Model
 		agent, err = openairesponses.New(&svc, openairesponses.Options{
@@ -126,7 +138,7 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 		model = agent
 		// Share TLS and connection pooling, but let compaction phase contexts
 		// bound HTTP calls independently of the ordinary inference timeout.
-		compactHTTP := &http.Client{Transport: client.Transport, CheckRedirect: client.CheckRedirect}
+		compactHTTP := &http.Client{Transport: transport, CheckRedirect: client.CheckRedirect}
 		compactService := responses.NewResponseService(append(opts, option.WithHTTPClient(compactHTTP))...)
 		update = autoCompact(c, &compactService, agent)
 	}
@@ -141,8 +153,10 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 }
 
 type boundedTransport struct {
+	previews previewPublisher
 	http.RoundTripper
-	meter *usageMeter
+	meter       *usageMeter
+	idleTimeout time.Duration
 }
 
 func (t boundedTransport) CloseIdleConnections() {
@@ -165,13 +179,39 @@ func (t boundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		defer func() { finish(code, body) }()
 	}
+	var timer *time.Timer
+	if t.idleTimeout > 0 {
+		ctx, cancel := context.WithCancelCause(req.Context())
+		defer cancel(nil)
+		req = req.WithContext(ctx)
+		timer = time.AfterFunc(t.idleTimeout, func() { cancel(context.DeadlineExceeded) })
+		defer timer.Stop()
+	}
 	res, err := t.RoundTripper.RoundTrip(req)
 	if err != nil {
+		if cause := context.Cause(req.Context()); cause != nil {
+			return nil, cause
+		}
 		return nil, err
 	}
 	defer res.Body.Close()
 	code = res.StatusCode
-	body, err = io.ReadAll(io.LimitReader(res.Body, maxProviderBody+1))
+	var reader io.Reader = res.Body
+	if timer != nil {
+		timer.Reset(t.idleTimeout)
+		reader = idleReader{reader, timer, t.idleTimeout}
+	}
+	if t.previews != nil && code == http.StatusOK && strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
+		body, err = readResponseStream(req.Context(), reader, t.previews, timer)
+		res.Header.Set("Content-Type", "application/json")
+		res.Header.Del("Content-Length")
+		res.ContentLength = int64(len(body))
+	} else {
+		body, err = io.ReadAll(io.LimitReader(reader, maxProviderBody+1))
+	}
+	if cause := context.Cause(req.Context()); cause != nil {
+		return nil, cause
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -180,6 +220,22 @@ func (t boundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	res.Body = io.NopCloser(bytes.NewReader(body))
 	return res, nil
+}
+
+// The transport consumes the entire body before returning it to the SDK.
+// Only actual response bytes extend the deadline, never an empty read.
+type idleReader struct {
+	io.Reader
+	timer   *time.Timer
+	timeout time.Duration
+}
+
+func (r idleReader) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	if n > 0 {
+		r.timer.Reset(r.timeout)
+	}
+	return n, err
 }
 
 // guardedModel validates provider output without sharing state between Agent runs.

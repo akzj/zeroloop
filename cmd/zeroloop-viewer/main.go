@@ -85,6 +85,7 @@ func main() {
 		create := imageCreate(web, keyClient, imageOrigins)
 		mux.Handle("POST /v1/image-keys", create)
 		mux.Handle("OPTIONS /v1/image-keys", create)
+		mux.Handle("GET /v1/replies/{workspace}/{agent}/stream", replyStream(web, keyClient, messageOrigins))
 		mux.Handle("GET /images/{workspace}/{agent}/{message}", imageHistory(web, keyClient, root, messageOrigins...))
 	}
 	if keyClient != nil && len(ancestors) != 0 {

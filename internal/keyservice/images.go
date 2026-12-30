@@ -51,31 +51,13 @@ func (s *Service) imageKey(ctx context.Context, who Identity, user centerpolicy.
 	if !ValidImageKey(s.ImageKey, s.key, s.WorkspaceStateKey) || s.ImageAuthority == nil || s.vault == nil {
 		return nil, ErrUnavailable
 	}
-	record, err := s.ImageAuthority.ImageAccess(ctx, q.Scope)
-	if err != nil {
-		if errors.Is(err, storeprotocol.ErrNotFound) {
-			return nil, ErrDenied
-		}
-		return nil, ErrUnavailable
-	}
-	if who.Role == Viewer {
-		purpose = "history-view"
-		if user.ID == "" || user.Issuer == "" || user != record.Owner {
-			return nil, ErrDenied
-		}
-	} else {
+	purpose = "history-view"
+	if who.Role == Worker {
 		purpose = "agent-inference"
-		if who.Node == "" || record.Worker != who.Node || s.WorkspaceRegistry == nil {
-			return nil, ErrDenied
-		}
-		node := centeridentity.Node{Role: centeridentity.Worker, ID: who.Node}
-		current, e := s.WorkspaceRegistry.Binding(ctx, node)
-		if e != nil {
-			return nil, ErrUnavailable
-		}
-		if current.Node != node || !current.Enabled {
-			return nil, ErrDenied
-		}
+	}
+	record, err := s.messageAccess(ctx, who, user, q.Scope)
+	if err != nil {
+		return nil, err
 	}
 	ref, text := record.Ref, record.Text
 	create := op == "create-image-key" || op == "create-reply-key"
@@ -154,4 +136,35 @@ func (c *Client) imageGrant(ctx context.Context, user centerpolicy.Subject, op s
 
 func (c *Client) CreateReplyKey(ctx context.Context, scope centerprotocol.ImageScope) (*ImageGrant, error) {
 	return c.imageGrant(ctx, centerpolicy.Subject{}, "create-reply-key", ImageRequest{Scope: scope, Format: centerprotocol.SealedMessageFormat})
+}
+
+func (s *Service) messageAccess(ctx context.Context, who Identity, user centerpolicy.Subject, scope centerprotocol.ImageScope) (centerprotocol.ImageAccess, error) {
+	if !scope.Valid() || (who.Role != Viewer && who.Role != Worker) || s.ImageAuthority == nil {
+		return centerprotocol.ImageAccess{}, ErrDenied
+	}
+	record, err := s.ImageAuthority.ImageAccess(ctx, scope)
+	if err != nil {
+		if errors.Is(err, storeprotocol.ErrNotFound) {
+			return centerprotocol.ImageAccess{}, ErrDenied
+		}
+		return centerprotocol.ImageAccess{}, ErrUnavailable
+	}
+	if who.Role == Viewer {
+		if user.ID == "" || user.Issuer == "" || user != record.Owner {
+			return centerprotocol.ImageAccess{}, ErrDenied
+		}
+	} else {
+		if who.Node == "" || record.Worker != who.Node || s.WorkspaceRegistry == nil {
+			return centerprotocol.ImageAccess{}, ErrDenied
+		}
+		node := centeridentity.Node{Role: centeridentity.Worker, ID: who.Node}
+		current, e := s.WorkspaceRegistry.Binding(ctx, node)
+		if e != nil {
+			return centerprotocol.ImageAccess{}, ErrUnavailable
+		}
+		if current.Node != node || !current.Enabled {
+			return centerprotocol.ImageAccess{}, ErrDenied
+		}
+	}
+	return record, nil
 }

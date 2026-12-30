@@ -89,7 +89,7 @@ command = "unused"
 		c, err := readConfig(path)
 		if err != nil || c.Model != "gpt-6.2-sol" || c.Provider != "responses" ||
 			c.BaseURL != "https://model.example.test/v1" || c.APIKeyEnv != "FIXTURE_API_KEY" ||
-			c.ReasoningEffort != "medium" || c.AutoCompactLimit != tc.limit || c.ContextWindow != 272000 || c.CompactTimeout != 7*time.Minute || c.Timeout != time.Minute {
+			c.ReasoningEffort != "medium" || c.AutoCompactLimit != tc.limit || c.ContextWindow != 272000 || c.CompactTimeout != 7*time.Minute || c.Timeout != 0 || c.IdleTimeout != 5*time.Minute {
 			t.Fatalf("unexpected Codex config: %+v %v", c, err)
 		}
 	}
@@ -118,6 +118,36 @@ func TestIntentConfig(t *testing.T) {
 			if err != nil || cfg.IntentEnabled == custom || cfg.PromptCacheBreakpoints == custom {
 				t.Fatal(format, custom, cfg, err)
 			}
+		}
+	}
+}
+
+func TestCodexIdleTimeout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "worker.toml")
+	const base = `model="fixture"
+model_provider="selected"
+[model_providers.other]
+stream_idle_timeout_ms=42
+[model_providers.selected]
+wire_api="responses"
+base_url="https://example.test/v1"
+`
+	for _, tc := range []struct {
+		ms   string
+		want time.Duration
+	}{
+		{"", 300 * time.Second}, {"350123", 350123 * time.Millisecond}, {"1", time.Millisecond}, {"0", 0}, {"-1", 0}, {"9223372036855", 0},
+	} {
+		raw := base
+		if tc.ms != "" {
+			raw += "stream_idle_timeout_ms=" + tc.ms + "\n"
+		}
+		if err := os.WriteFile(path, []byte(raw), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := readConfig(path)
+		if (err != nil) != (tc.want == 0) || cfg.IdleTimeout != tc.want || cfg.Timeout != 0 {
+			t.Fatalf("ms=%q: idle=%v total=%v err=%v", tc.ms, cfg.IdleTimeout, cfg.Timeout, err)
 		}
 	}
 }

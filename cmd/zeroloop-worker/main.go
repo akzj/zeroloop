@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -84,6 +85,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		fmt.Fprintln(log, err)
 		return 2
 	}
+	slog.Info("worker.model_timeouts", "idle_ms", cfg.IdleTimeout.Milliseconds(), "total_ms", cfg.Timeout.Milliseconds())
 	cfg.StateDir, cfg.MaxActive = *stateDir, *maxActive
 	cfg.DevCompactDumps = *dev
 
@@ -148,6 +150,9 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		return 2
 	}
 	cfg.ReplyKeys = keyClient
+	if cfg.Provider == "responses" {
+		cfg.Previews = keyClient
+	}
 	cfg.Images, err = workeragent.NewImageReader(keyClient, httpClient, httpOrigin)
 	if err != nil {
 		fmt.Fprintln(log, err)

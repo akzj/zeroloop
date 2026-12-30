@@ -12,6 +12,7 @@ import { AgentStateBadge } from '../layout/AgentStateBadge'
 import { agentStateKey, type AgentState } from '../layout/useAgentStates'
 import styles from './Chat.module.css'
 import { checkViewerLogin } from '../viewerLogin'
+import { subscribeReply } from './subscribeReply'
 import { chatAction } from './chatAction'
 
 export function Chat() {
@@ -285,6 +286,10 @@ function Conversation({ workspace, agent, name, state, events, snapshot }: {
               </article>
             )
           })}
+          {state === 'running' && viewer && (
+            <StreamingReply key={messages.findLast(m => m.kind === 'assistant')?.id ?? ''}
+              url={`${viewer}/v1/replies/${[workspace, agent].map(encodeURIComponent).join('/')}/stream`} name={name} />
+          )}
         </div>
       </div>
 
@@ -410,4 +415,20 @@ function PrivateMessage({ url, user, eager }: { url: string; user: boolean; eage
         )}
       </>}
   </div>
+}
+
+function StreamingReply({ url, name }: { url: string; name: string }) {
+  const [draft, setDraft] = useState('')
+  useEffect(() => subscribeReply(url, setDraft), [url])
+  if (!draft) return null
+  return (
+    <article className={styles.assistant} aria-busy="true">
+      <header className={styles.kind}>
+        <span className={styles.avatar} aria-hidden="true">✦</span>
+        <strong>{name}</strong>
+        <span className={styles.queued}>Writing…</span>
+      </header>
+      <MessageMarkdown>{draft}</MessageMarkdown>
+    </article>
+  )
 }

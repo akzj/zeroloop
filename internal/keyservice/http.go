@@ -31,6 +31,7 @@ type Caller struct {
 }
 
 type apiRequest struct {
+	Preview    *ReplyPreview `json:",omitempty"`
 	Image      *ImageRequest `json:",omitempty"`
 	Workspace  string        `json:",omitempty"`
 	WrappedKey []byte        `json:",omitempty"`
@@ -46,6 +47,7 @@ type apiRequest struct {
 }
 
 type apiResponse struct {
+	Preview       *ReplyPreview `json:",omitempty"`
 	Image         *ImageGrant   `json:",omitempty"`
 	ReleaseStatus ReleaseStatus `json:",omitempty"`
 	OwnerOutput   *OwnerOutput  `json:",omitempty"`
@@ -111,7 +113,11 @@ func (s *Service) routes(authenticate func(*http.Request) Identity) http.Handler
 			return
 		}
 		var q apiRequest
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
+		limit := int64(256 << 10)
+		if principal.Role == Worker && r.PathValue("operation") == "publish-preview" {
+			limit = 6*MaxPreviewBytes + 4096
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 		dec.DisallowUnknownFields()
 		if dec.Decode(&q) != nil || dec.Decode(new(any)) != io.EOF {
 			http.Error(w, "invalid request", http.StatusBadRequest)
@@ -160,6 +166,8 @@ func (s *Service) handle(ctx context.Context, principal Identity, operation stri
 	var r apiResponse
 	var err error
 	switch {
+	case q.Preview != nil && ((principal.Role == Worker && operation == "publish-preview") || (principal.Role == Viewer && operation == "read-preview")):
+		r.Preview, err = s.replyPreview(ctx, principal, q.User, *q.Preview)
 	case operation == "create-image-key" || operation == "create-reply-key" || operation == "open-image-key":
 		var req ImageRequest
 		if q.Image != nil {

@@ -10,6 +10,9 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
+// Codex CLI 0.180.0, model-provider-info DEFAULT_STREAM_IDLE_TIMEOUT_MS.
+const defaultCodexIdleTimeout = 300 * time.Second
+
 type codexConfig struct {
 	IntentEnabled          *bool  `toml:"intent_enabled"`
 	PromptCacheBreakpoints *bool  `toml:"prompt_cache_breakpoints"`
@@ -20,9 +23,10 @@ type codexConfig struct {
 	ContextWindow          int64  `toml:"model_context_window"`
 	AutoCompactLimit       int64  `toml:"model_auto_compact_token_limit"`
 	Providers              map[string]struct {
-		BaseURL string `toml:"base_url"`
-		EnvKey  string `toml:"env_key"`
-		WireAPI string `toml:"wire_api"`
+		StreamIdleTimeoutMS *int64 `toml:"stream_idle_timeout_ms"`
+		BaseURL             string `toml:"base_url"`
+		EnvKey              string `toml:"env_key"`
+		WireAPI             string `toml:"wire_api"`
 	} `toml:"model_providers"`
 }
 
@@ -53,6 +57,13 @@ func readCodexConfig(path string) (workeragent.Config, error) {
 	if c.CompactSeconds < 0 || c.CompactSeconds > int64((1<<63-1)/time.Second) {
 		return cfg, errors.New("invalid model_compact_timeout_seconds")
 	}
+	idle := defaultCodexIdleTimeout
+	if ms := p.StreamIdleTimeoutMS; ms != nil {
+		if *ms <= 0 || *ms > int64((1<<63-1)/time.Millisecond) {
+			return cfg, errors.New("invalid provider stream_idle_timeout_ms: expected positive milliseconds")
+		}
+		idle = time.Duration(*ms) * time.Millisecond
+	}
 	limit := c.AutoCompactLimit
 	if limit == 0 && c.ContextWindow > 0 {
 		limit = c.ContextWindow - c.ContextWindow/10
@@ -62,6 +73,7 @@ func readCodexConfig(path string) (workeragent.Config, error) {
 		PromptCacheBreakpoints: cacheBreakpointsEnabled(p.WireAPI, c.PromptCacheBreakpoints),
 		CompactTimeout:         time.Duration(c.CompactSeconds) * time.Second,
 		Provider:               p.WireAPI, BaseURL: p.BaseURL, Model: c.Model, APIKeyEnv: p.EnvKey,
-		ReasoningEffort: c.ReasoningEffort, ContextWindow: c.ContextWindow, AutoCompactLimit: limit, Timeout: time.Minute,
+		ReasoningEffort: c.ReasoningEffort, ContextWindow: c.ContextWindow, AutoCompactLimit: limit,
+		IdleTimeout: idle,
 	}, nil
 }

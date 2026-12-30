@@ -85,6 +85,7 @@ type jobStore interface {
 }
 
 type Service struct {
+	previews          previewCache
 	ImageKey          string
 	ImageAuthority    ImageAuthority
 	mu                sync.Mutex

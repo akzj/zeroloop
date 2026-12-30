@@ -163,7 +163,7 @@ class Stack:
         if "model_context_window" not in model and "model_auto_compact_token_limit" not in model:
             lines.append("model_auto_compact_token_limit = 200000")
         lines += ['model_provider = "dev"', "", "[model_providers.dev]"]
-        lines += [f"{name} = {json.dumps(provider[name])}" for name in ("base_url", "wire_api", "env_key") if name in provider]
+        lines += [f"{name} = {json.dumps(provider[name])}" for name in ("base_url", "wire_api", "env_key", "stream_idle_timeout_ms") if name in provider]
         write(self.config / "model.toml", "\n".join(lines) + "\n")
         write_json(self.config / "secrets.json", credentials)
         key_service = read(self.config / "key-service.json")

@@ -92,6 +92,10 @@ Worker 与 Center 共用一条双向 `zeroloop.worker` 连接。协议层使用 
 | `agent.state` | event | 临时观察通知，允许丢失。页面重连后重新获取快照 |
 | `reply.preview` | stream / response | Worker 持有草稿和已确认偏移，Center 持有短期密文块。[预览协议](WORKER-INFERENCE.md#viewer-回答预览)负责续传 |
 
+Worker 读帧与 Inbox 持久化分开执行。Center 等待上一批回执再发下一批，Worker 串行写入，只确认成功的连续前缀。证书轮换允许正在写入的批次先回执，连接中断时取消写入并等待旧处理退出，再进行重连。慢写入期间仍可接收控制帧与预览回执。
+
+控制队列满时 Worker 返回 `busy: true`，表示请求未入队。Center 对单个 Agent 的状态、停止、恢复和压缩请求返回 HTTP 429。批量状态保留不可确认项为 `unknown`。组合停止和取消操作仍尝试取消已知作业，分别报告停止和取消结果。收到超时需要重新查询状态，不能根据超时推断操作未执行。
+
 ### Executor 调度通道
 
 Worker 与 Executor 共用 `transport.Channel` 的收发、消息边界和关闭语义。一次 Send 对应一次 Receive，单个读取者按顺序接收完整消息，多个发送者可以并发写入。Close 需要唤醒阻塞中的收发。写入成功只说明消息交给了传输层。
@@ -102,6 +106,8 @@ Worker 与 Executor 共用 `transport.Channel` 的收发、消息边界和关闭
 - 续证时支持 drain 的对端会停止领取后续任务，在当前结果确认后完成轮换。通道关闭时读写协程退出，调度会话由 Center 释放。
 
 此次 Worker 帧格式替换了 `zeroloop.worker.v4`，旧版 Center 与新版 Worker 无法互连。升级时在维护窗口成组切换 Center 和 Worker，同步更新 Viewer、Key Service 和 Web。回滚时恢复整组匹配版本。Executor 的线协议未变。
+
+升级前运行 `sh scripts/reliability.sh upgrade` 检查本地协议协商、控制、回执、轮换、预览和交付恢复。旧版握手由旧子协议名模拟。该检查不启动旧版二进制。部署演练中还需在隔离环境成组切换与回滚，确认节点重新连接、收件水位恢复、浏览器刷新后正式消息只出现一次。
 
 ## WebUI 聊天实时更新
 

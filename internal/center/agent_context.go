@@ -15,6 +15,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centeroidc"
 	"github.com/akzj/zeroloop/internal/storeclient"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
+	"github.com/akzj/zeroloop/pkg/rpc"
 	"github.com/akzj/zeroloop/protocol"
 )
 
@@ -80,6 +81,10 @@ func compactAgentHandler(web *centeroidc.Web, store *storeclient.Client, workers
 			return
 		}
 		status, err := workers.RequestCompact(ctx, route.WorkerID, protocol.AgentRef{WorkspaceID: protocol.WorkspaceID(ws), AgentID: agent})
+		if errors.Is(err, rpc.ErrBusy) {
+			http.Error(w, "Worker busy. Request was not queued.", http.StatusTooManyRequests)
+			return
+		}
 		if err != nil || (status != "accepted" && status != "empty") {
 			http.Error(w, "Context compaction unavailable. Check the Worker and Agent state.", 503)
 			return
@@ -138,6 +143,10 @@ func agentControl(web *centeroidc.Web, store *storeclient.Client, workers *cente
 		items := make([]protocol.AgentSnapshot, 0, len(ids))
 		for part := range slices.Chunk(ids, centerprotocol.MaxContextAgents) {
 			states, err := workers.Control(ctx, route.WorkerID, protocol.WorkspaceID(ws), part, command)
+			if !batch && !combined && errors.Is(err, rpc.ErrBusy) {
+				http.Error(w, "Worker busy. Request was not queued.", http.StatusTooManyRequests)
+				return
+			}
 			for i, id := range part {
 				ref := protocol.AgentRef{WorkspaceID: protocol.WorkspaceID(ws), AgentID: id}
 				item := protocol.AgentSnapshot{AgentStateChange: protocol.AgentStateChange{AgentRef: ref, State: protocol.AgentUnknown}}

@@ -43,6 +43,9 @@ func (h *Hub) contextRequest(ctx context.Context, worker string, workspace proto
 		defer stop()
 		return centerprotocol.SendWorker(writeCtx, s.conn, "request", centerprotocol.ContextMethod, id, centerprotocol.WorkerContextRequest{Action: action, Workspace: workspace, Agents: agents, Compact: compact})
 	})
+	if reply.Busy {
+		return centerprotocol.WorkerContextReply{}, rpc.ErrBusy
+	}
 	if errors.Is(err, rpc.ErrClosed) {
 		err = ErrNoWorker
 	}

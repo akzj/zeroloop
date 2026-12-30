@@ -1,7 +1,6 @@
 package centerexecutor
 
 import (
-	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -19,50 +18,9 @@ import (
 	"github.com/akzj/zeroloop/internal/store"
 	"github.com/akzj/zeroloop/internal/store/storetest"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
+	"github.com/akzj/zeroloop/internal/transporttest"
 	"github.com/akzj/zeroloop/pkg/transport"
 )
-
-// No HTTP, WebSocket, implicit retries or job identifiers in this channel.
-type memoryChannel struct {
-	in, out chan []byte
-	closed  <-chan struct{}
-	stop    context.CancelFunc
-}
-
-func memoryPair(ctx context.Context) (transport.Channel, transport.Channel) {
-	ctx, stop := context.WithCancel(ctx)
-	a, b := make(chan []byte), make(chan []byte)
-	return memoryChannel{a, b, ctx.Done(), stop}, memoryChannel{b, a, ctx.Done(), stop}
-}
-
-func (c memoryChannel) Send(ctx context.Context, data []byte) error {
-	select {
-	case <-c.closed:
-		return io.ErrClosedPipe
-	default:
-	}
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-c.closed:
-		return io.ErrClosedPipe
-	case c.out <- bytes.Clone(data):
-		return nil
-	}
-}
-
-func (c memoryChannel) Receive(ctx context.Context) ([]byte, error) {
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-c.closed:
-		return nil, io.EOF
-	case b := <-c.in:
-		return b, nil
-	}
-}
-
-func (c memoryChannel) Close() error { c.stop(); return nil }
 
 func TestExecutorChannelRecoveryWithoutWebSocket(t *testing.T) {
 	t.Run("disconnect", func(t *testing.T) { testChannelRecovery(t, false) })
@@ -91,7 +49,7 @@ func testChannelRecovery(t *testing.T, requestCancel bool) {
 	}
 	hint := make(chan struct{}, 1)
 	handler := Handler{Identity: identity, Scheduler: centerschedule.Scheduler{CenterID: "center", Store: s}, ReconcileInterval: time.Second, SubscribeCancel: func(string) (<-chan struct{}, func()) { return hint, func() {} }}
-	other, end := memoryPair(ctx)
+	other, end := transporttest.MemoryPair(ctx)
 	if err := handler.ServeChannel(ctx, centeridentity.Principal{}, other, true); !errors.Is(err, centeridentity.ErrDenied) {
 		t.Fatal(err)
 	}
@@ -116,7 +74,7 @@ func testChannelRecovery(t *testing.T, requestCancel bool) {
 		result.Cancelled = true
 	}
 	runs, recovered := 0, 0
-	server, client := memoryPair(ctx)
+	server, client := transporttest.MemoryPair(ctx)
 	exec := &executor.Client{
 		Verify: func(centertask.Payload, []byte) error { return nil },
 		Execute: func(ctx context.Context, offer executor.Offer, _ centertask.Payload) (centerprotocol.Result, error) {
@@ -173,7 +131,7 @@ func testChannelRecovery(t *testing.T, requestCancel bool) {
 	if err != nil || job.State != storeprotocol.ResultUnknown || job.DispatchID != pending.DispatchID {
 		t.Fatalf("after disconnect: %+v %v", job, err)
 	}
-	server, client = memoryPair(ctx)
+	server, client = transporttest.MemoryPair(ctx)
 	done = serve(server)
 	changed := make(chan struct{})
 	close(changed)

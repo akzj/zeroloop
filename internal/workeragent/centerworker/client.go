@@ -62,7 +62,7 @@ func (c *Client) RunUntilStopped(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (c *Client) Run(ctx context.Context) error {
+func (c *Client) Run(ctx context.Context) (result error) {
 	if c.HTTP == nil || c.BaseURL == "" || c.Post == nil {
 		return errors.New("incomplete worker client")
 	}
@@ -89,15 +89,21 @@ func (c *Client) Run(ctx context.Context) error {
 	// Interrupt only the read. A batch already being persisted can still be acknowledged.
 	readCtx, stopReading := context.WithCancel(ctx)
 	defer stopReading()
-	if changed != nil {
-		go func() {
-			select {
-			case <-changed:
-				stopReading()
-			case <-ctx.Done():
-			}
-		}()
-	}
+	// Center waits for each receipt before dispatching the next batch. One
+	// slot permits handoff while the previous Send returns. Never post from
+	// two generations concurrently, even on disconnect or certificate change.
+	inbox := make(chan inboxRequest, 1)
+	finished := make(chan error, 1)
+	go func() {
+		defer stopReading()
+		finished <- c.serveInbox(ctx, conn, inbox, changed)
+	}()
+	defer func() {
+		cancel()
+		if err := <-finished; err != nil {
+			result = err
+		}
+	}()
 	for {
 		data, err := conn.Receive(readCtx)
 		if err != nil {
@@ -126,6 +132,12 @@ func (c *Client) Run(ctx context.Context) error {
 			select {
 			case requests <- queryRequest{frame.ID, query}:
 			default:
+				write, stop := context.WithTimeout(ctx, time.Second)
+				err := centerprotocol.SendWorker(write, conn, "response", centerprotocol.ContextMethod, frame.ID, centerprotocol.WorkerContextReply{Busy: true})
+				stop()
+				if err != nil {
+					return &transportError{err}
+				}
 			}
 			continue
 		case frame.Kind == "request" && frame.Method == centerprotocol.InboxMethod:
@@ -136,6 +148,34 @@ func (c *Client) Run(ctx context.Context) error {
 		if json.Unmarshal(frame.Payload, &batch) != nil || !centerprotocol.ValidInboxBatch(batch) {
 			return errors.New("invalid worker inbox batch")
 		}
+		select {
+		case inbox <- inboxRequest{frame.ID, batch}:
+		default:
+			return errors.New("unexpected pipelined inbox delivery")
+		}
+	}
+}
+
+type inboxRequest struct {
+	id    uint64
+	batch []centerprotocol.InboxDelivery
+}
+
+func (c *Client) serveInbox(ctx context.Context, conn transport.Channel, inbox <-chan inboxRequest, changed <-chan struct{}) error {
+	for {
+		var req inboxRequest
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-changed:
+			return nil
+		case req = <-inbox:
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		batch := req.batch
+		var err error
 		ack := centerprotocol.WorkerReceipt{WorkspaceID: batch[0].WorkspaceID}
 		// Bound the entire write pass instead of waiting for Agent execution.
 		postCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -146,9 +186,12 @@ func (c *Client) Run(ctx context.Context) error {
 			ack.Through = msg.WorkspaceSeq
 		}
 		cancel()
+		if ctx.Err() != nil {
+			return nil
+		}
 		if ack.Through != 0 {
 			writeCtx, cancel := context.WithTimeout(ctx, time.Second)
-			writeErr := centerprotocol.SendWorker(writeCtx, conn, "response", centerprotocol.InboxMethod, frame.ID, ack)
+			writeErr := centerprotocol.SendWorker(writeCtx, conn, "response", centerprotocol.InboxMethod, req.id, ack)
 			cancel()
 			if writeErr != nil {
 				return &transportError{writeErr}

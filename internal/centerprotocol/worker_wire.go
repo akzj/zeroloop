@@ -12,6 +12,7 @@ type WorkerContextRequest struct {
 }
 
 type WorkerContextReply struct {
+	Busy          bool                     `json:"busy,omitempty"` // Rejected before execution.
 	States        []protocol.AgentSnapshot `json:"states,omitempty"`
 	CompactStatus string                   `json:"compact_status,omitempty"`
 	Usage         []protocol.AgentContext  `json:"usage"`

@@ -56,6 +56,16 @@ type Config struct {
 }
 
 func directModel(c Config) (engine.Model, engine.UpdateContext, func(), error) {
+	env := prompts.Environment{
+		Intent:        c.IntentEnabled,
+		Communication: c.ToolHTTP != nil,
+		Jobs:          c.Jobs != nil,
+		Images:        c.Images != nil,
+	}
+	return providerModel(c, env.Instructions(""))
+}
+
+func providerModel(c Config, instructions string) (engine.Model, engine.UpdateContext, func(), error) {
 	u, err := servicehttp.HTTPS(c.BaseURL)
 	if err != nil || u.RawPath != "" || strings.TrimSpace(c.Model) == "" || len(c.Model) > 256 || c.Timeout <= 0 || c.Timeout > 4*time.Minute {
 		return nil, nil, nil, errors.New("an explicit HTTPS model base URL, model name and timeout up to 4m are required")
@@ -92,14 +102,8 @@ func directModel(c Config) (engine.Model, engine.UpdateContext, func(), error) {
 		"type": "object", "properties": map[string]any{},
 		"required": []string{}, "additionalProperties": false,
 	}
-	env := prompts.Environment{
-		Communication: c.ToolHTTP != nil,
-		Jobs:          c.Jobs != nil,
-		Images:        c.Images != nil,
-	}
-	instructions := env.Instructions("")
-	chatTools := []chatcompletions.Tool{{Name: centerprotocol.ToolWait, Description: "Suspend activity until a new message or event arrives.", Parameters: waitSchema}}
-	respTools := []openairesponses.Tool{{Name: centerprotocol.ToolWait, Description: "Suspend activity until a new message or event arrives.", Parameters: waitSchema}}
+	chatTools := []chatcompletions.Tool{{Name: centerprotocol.ToolWait, Description: prompts.WaitDescription, Parameters: waitSchema}}
+	respTools := []openairesponses.Tool{{Name: centerprotocol.ToolWait, Description: prompts.WaitDescription, Parameters: waitSchema}}
 	for _, tool := range agentToolDefinitions(c) {
 		chatTools = append(chatTools, chatcompletions.Tool{Name: tool.name, Description: tool.description, Parameters: tool.schema})
 		respTools = append(respTools, openairesponses.Tool{Name: tool.name, Description: tool.description, Parameters: tool.schema})

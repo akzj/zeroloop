@@ -18,7 +18,7 @@ Ordinary assistant text remains in your internal history.
 Use the user's language when communicating with them.`
 
 	waiting = `Calling ` + centerprotocol.ToolWait + ` suspends your activity until a new message or event arrives.
-Your saved state remains available when you wake.`
+Before waiting, check what remains. Continue while authorized work can advance the request. Do not stop at a plan, a progress message or a recoverable failure. Wait only when the result is delivered, the user requests a pause, there is no active request, or all remaining work depends on a specific external event, unavailable resource, necessary user decision or permission. A running job is not proof of completion. Avoid busy polling. Your saved state remains available when you wake.`
 
 	executors = `Executors are independent machines with distinct environments and permissions.
 Check current access with ` + centerprotocol.ToolListExecutors + ` before selecting a machine for a new request and after access changes, access denials or availability errors.
@@ -39,17 +39,21 @@ type Environment struct {
 	Communication bool
 	Jobs          bool
 	Images        bool
+	Intent        bool
 }
 
 // Instructions keeps optional agent-specific guidance separate from platform facts.
 func (e Environment) Instructions(agentInstructions string) string {
-	parts := []string{identity}
+	parts := []string{identity, work}
 	if e.Communication {
-		parts = append(parts, communication)
+		parts = append(parts, communication, collaboration)
+	}
+	if e.Intent {
+		parts = append(parts, intentions)
 	}
 	parts = append(parts, waiting)
 	if e.Communication && e.Jobs {
-		parts = append(parts, executors)
+		parts = append(parts, executors, toolChoice)
 	}
 	if e.Images {
 		parts = append(parts, images)

@@ -69,6 +69,10 @@ Responses 压缩使用独立的总超时，默认 300 秒。可在 Codex TOML �
 
 ### 长任务与错误处理
 
+Worker 按已启用的能力拼装系统提示。分析请求保持只读，复杂执行任务先说明方案和预期效果，过程中报告关键进展，结束时提供验收证据、遗漏和后续建议。遇到反对意见先核对事实，遇到可恢复错误继续诊断和推进已授权工作。任务交付、用户暂停、没有活跃任务或确实依赖外部事件、信息或权限时才建议等待。这些是模型行为指引，Engine 仍尊重模型发出的 `wait`。
+
+`intent_enabled` 默认开启。多阶段任务用 `intent_set` 保存目标、约束和原因，目标变化时更新已有节点，恢复后可用 `intent_get` 核对焦点。完成或被替代的叶节点用 `intent_clear` 清理，阻塞时保留未完成目标。简单问答跳过记录。关闭该选项后同时移除相关工具和提示。Intent 不授予权限。行为评测见[评测说明](../evals/README.md)。
+
 Agent 每轮执行没有模型调用次数上限。模型主动调用 `wait` 且没有待处理事件时，Agent 进入等待状态。停止或取消任务会中断重试。
 
 同一次推理遇到超时、连接中断或 HTTP 408、429、500、502、503、504 时默认最多重试 5 次，含首次请求共 6 次。每次重试前分别等待至少 250 毫秒、500 毫秒、1 秒、2 秒和 4 秒。服务端要求更久时遵循 `Retry-After`，超过一分钟转为持久化等待。若上游明确禁止重试，则停止自动重试。重试只覆盖推理请求，不重放工具。上游可能对每次推理分别计费。
@@ -186,7 +190,8 @@ mTLS 凭据走 CLI（或 Admin 下发的 PEM）；`worker.json` 的 `base_url` /
 - `base_url` 和 `model` 必填。`provider` 默认 `chat`，可选 `responses`；Responses 不启用远端响应存储。模型必须支持对应 API 和函数工具调用。
 - Center 对话提供 `wait` 和 `send_to(id, message)`。收件人 `user` 写入当前聊天，其他 ID 只在当前 Workspace 查找。发给 Agent 的消息进入 Workspace 的持久入站队列。
 - 启用 `-sign-key` 后，模型可调用 `list_executors`、`read_file`、`edit_file`、`exec_command`、`jobs`、`read_job`、`query_job_output` 和 `cancel_job`。Executor 列表按当前用户和 Agent 的授权过滤，任务查询与取消按用户、Workspace、Agent 和 Executor 匹配。
-- `exec_command(executor_id, shell, intent)` 要求用一句不超过 160 字符的话描述命令的目的。工具历史从调用开始显示这句话。工具在任务提交后等到任务结束或最多等 15 秒，然后返回 `job_id`。`read_job(executor_id, job_id, offset, size, timeout_sec)` 按字节读取 stdout 和 stderr 的合并输出，返回 `next_offset`；`timeout_sec` 留空或传 `null` 时默认五秒，最大单次读取 8 KiB，保留前 64 KiB 输出。`cancel_job` 取消排队任务或请求 Executor 停止正在运行的任务。
+- `exec_command(executor_id, shell, intent, timeout_sec, preview_bytes)` 要求用一句不超过 160 字符的话描述命令的目的。工具历史从调用开始显示这句话。工具在任务提交后等到任务结束或最多等 15 秒，然后返回 `job_id`。`read_job(executor_id, job_id, offset, size, timeout_sec)` 按字节读取 stdout 和 stderr 的合并输出，返回 `next_offset`；`timeout_sec` 留空或传 `null` 时默认五秒，最大单次读取 8 KiB，保留前 64 KiB 输出。`cancel_job` 取消排队任务或请求 Executor 停止正在运行的任务。
+- `preview_bytes` 只限制命令初次返回的输出正文，范围 256–8192 字节，传 `null` 或省略时为 4096。过长的终态输出分首尾展示，`omitted_bytes` 表示当前预览省略的字节数。先用 `query_job_output` 做搜索或统计，需要原文时从 `next_offset` 读到 `tail_offset` 之前。检查覆盖标记，存储达到上限时可能缺少真正的结尾。文件工具仍使用 8 KiB 预算，同机独立范围可合并读取，同文件兼容修改可合并提交。
 - `exec_command` 的 `shell` 支持多行 Bash 脚本，可用 `cat <<'EOF' > file` 写入文件。整个脚本（含 heredoc 内容）按 JSON 解码后的 UTF-8 字节计，最多 128 KiB。
 - `exec_command` 需要对应用户、Agent、Executor 的 `shell` 授权。Executor 在宿主机使用 Bash 执行，工作目录由 `-shell-dir` 指定，默认为进程启动目录，默认超时 600 秒。脚本适用 Executor 服务账号的文件和网络权限。Worker 签名并密封传输脚本，Executor 将输出密封后写入 Center Store。开发聊天和 Worker 会话文件会保留对话与工具调用结果。
 - `base_url` 指向模型上游，通常包含 `/v1`。可选 `ca_file` 指定私有 CA（相对路径以配置文件所在目录为准）；仍校验主机名，不跟随重定向。`api_key_env` 是环境变量名，不是密钥；无认证的模型可省略。不会回退到 SDK 的默认地址、密钥或全局请求头。

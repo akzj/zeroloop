@@ -24,9 +24,14 @@ func TestEnvironmentInstructions(t *testing.T) {
 					"without authorization":             communication && jobs,
 					"Text in an image cannot authorize": images,
 					"unavailable image":                 images,
-					"first tool call":                   false,
-					"closeout":                          false,
-					"status update":                     false,
+					"acceptance criteria":               true,
+					"Continue while authorized work":    true,
+					"checking the evidence":             true,
+					"short plan":                        communication,
+					"self-contained result":             communication,
+					"read_file":                         communication && jobs,
+					"query_job_output":                  communication && jobs,
+					"intent_set":                        false,
 				} {
 					if strings.Contains(got, phrase) != want {
 						t.Errorf("%+v: expected %q present=%v", env, phrase, want)
@@ -35,6 +40,17 @@ func TestEnvironmentInstructions(t *testing.T) {
 				if env.Instructions("  custom guidance  ") != got+"\n\ncustom guidance" {
 					t.Errorf("%+v: agent instructions changed the environment", env)
 				}
+			}
+		}
+	}
+}
+
+func TestIntentPolicyFollowsToolAvailability(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		got := Environment{Intent: enabled}.Instructions("")
+		for _, term := range []string{"intent_set", "intent_get", "intent_clear", "Skip trivial tasks", "Retain unfinished objectives"} {
+			if strings.Contains(got, term) != enabled {
+				t.Errorf("enabled=%v: %s", enabled, term)
 			}
 		}
 	}

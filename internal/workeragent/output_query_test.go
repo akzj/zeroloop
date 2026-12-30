@@ -3,6 +3,7 @@ package workeragent
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -155,5 +156,53 @@ func TestTailStartsWithNewestPage(t *testing.T) {
 	last := r.Lines[len(r.Lines)-1]
 	if last.Text != "latest" || last.Offset != strings.Index(text, "latest") {
 		t.Fatal(last)
+	}
+}
+
+func TestCommandContextBudget(t *testing.T) {
+	data := []byte(strings.Repeat("操作完成\n", 2000))
+	view := jobOutputView{data: data, terminal: true, kind: "final"}
+	for _, n := range []int{0, 256, 4096, 8192} {
+		var request *int
+		if n != 0 {
+			request = &n
+		}
+		size, err := previewLimit(centerprotocol.ToolExecCommand, request)
+		if err != nil || n == 0 && size != 4096 || n != 0 && size != n {
+			t.Fatalf("preview %d %v", size, err)
+		}
+		p := view.page(0, size, true)
+		if p.EOF || len(p.Output)+len(p.Tail) > size || p.OmittedBytes != p.TailOffset-p.NextOffset || p.OmittedBytes < 1 {
+			t.Fatalf("invalid gap for %d", size)
+		}
+		var rebuilt strings.Builder
+		rebuilt.WriteString(p.Output)
+		for offset := p.NextOffset; offset < p.TailOffset; {
+			page := view.page(offset, min(8192, p.TailOffset-offset), false)
+			if page.OmittedBytes != 0 || page.NextOffset <= offset {
+				t.Fatal("invalid explicit page")
+			}
+			rebuilt.WriteString(page.Output)
+			offset = page.NextOffset
+		}
+		rebuilt.WriteString(p.Tail)
+		if rebuilt.String() != string(data) {
+			t.Fatal("preview lost bytes")
+		}
+	}
+	for _, n := range []int{-1, 0, 255, 8193} {
+		if _, err := previewLimit(centerprotocol.ToolExecCommand, &n); err == nil {
+			t.Fatal("invalid limit")
+		}
+		var delivery engine.Delivery
+		delivery.Message.ToolName = centerprotocol.ToolExecCommand
+		delivery.Message.Payload = json.RawMessage(fmt.Sprintf(`{"executor_id":"dev","shell":"true","intent":"test","preview_bytes":%d}`, n))
+		tool := agentTools{control: &toolClient{}, jobs: &JobClient{}}
+		if _, err := tool.runTool(t.Context(), engine.AgentRef{}, delivery); !errors.Is(err, errToolInput) {
+			t.Fatalf("invalid budget reached submission: %v", err)
+		}
+	}
+	if size, err := previewLimit(centerprotocol.ToolReadFile, nil); size != 8192 || err != nil {
+		t.Fatal("file budget changed")
 	}
 }

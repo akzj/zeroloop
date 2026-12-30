@@ -230,8 +230,19 @@ func TestLiveCapabilities(t *testing.T) {
 	}
 	cfg := Config{Provider: "responses", BaseURL: os.Getenv("ZEROLOOP_EVAL_BASE_URL"), APIKeyEnv: "ZEROLOOP_EVAL_API_KEY", Model: os.Getenv("ZEROLOOP_EVAL_MODEL"), ReasoningEffort: os.Getenv("ZEROLOOP_EVAL_EFFORT"), Timeout: time.Minute, ToolHTTP: http.DefaultClient, Jobs: &JobClient{}, IntentEnabled: true}
 	build := directModel
-	if os.Getenv("ZEROLOOP_EVAL_BASELINE") == "1" {
-		raw, err := os.ReadFile("../../evals/baseline.txt")
+	baseline := os.Getenv("ZEROLOOP_EVAL_BASELINE")
+	var snapshot string
+	switch baseline {
+	case "", "0":
+	case "1":
+		snapshot = "../../evals/baseline.txt"
+	case "pre-codex":
+		snapshot = "../../evals/pre-codex.txt"
+	default:
+		t.Fatalf("invalid ZEROLOOP_EVAL_BASELINE %q", baseline)
+	}
+	if snapshot != "" {
+		raw, err := os.ReadFile(snapshot)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -248,7 +259,7 @@ func TestLiveCapabilities(t *testing.T) {
 		t.Run(c.Name, func(t *testing.T) {
 			r := evaluate(t, c, model)
 			raw, _ := json.Marshal(r)
-			t.Logf("model=%s baseline=%t score=%s", cfg.Model, os.Getenv("ZEROLOOP_EVAL_BASELINE") == "1", raw)
+			t.Logf("model=%s baseline=%q score=%s", cfg.Model, baseline, raw)
 			if !r.Passed {
 				t.Error("scenario did not meet acceptance criteria")
 			}

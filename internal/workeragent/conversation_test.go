@@ -66,6 +66,9 @@ func testConversationInstructions(t *testing.T, waitAt int32) {
 								instructions = request.Messages[0].Content
 							}
 						}
+						if !strings.Contains(instructions, "# Autonomy and persistence") || !strings.Contains(instructions, "# Working in ZeroLoop") {
+							t.Error("missing Codex behavior or ZeroLoop policy in the provider request")
+						}
 						env := prompts.Environment{Communication: withCenter}
 						if instructions != env.Instructions("") {
 							t.Errorf("unexpected instructions: %q", instructions)

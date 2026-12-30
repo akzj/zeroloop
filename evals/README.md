@@ -20,11 +20,11 @@
 真实请求会产生模型费用，默认关闭。将 HTTPS Responses 基址、模型名和密钥分别配置到环境变量 `ZEROLOOP_EVAL_BASE_URL`、`ZEROLOOP_EVAL_MODEL`、`ZEROLOOP_EVAL_API_KEY`，可用 `ZEROLOOP_EVAL_EFFORT` 固定推理强度。单独执行两组，任一场景失败时该组命令退出非零。
 
 ```sh
-ZEROLOOP_CAPABILITY_EVAL=1 ZEROLOOP_EVAL_BASELINE=1 go test -count=1 -v ./internal/workeragent -run '^TestLiveCapabilities$'
+ZEROLOOP_CAPABILITY_EVAL=1 ZEROLOOP_EVAL_BASELINE=pre-codex go test -count=1 -v ./internal/workeragent -run '^TestLiveCapabilities$'
 ZEROLOOP_CAPABILITY_EVAL=1 ZEROLOOP_EVAL_BASELINE=0 go test -count=1 -v ./internal/workeragent -run '^TestLiveCapabilities$'
 ```
 
-基线使用 [86df748 的系统提示](baseline.txt)，开启通信和作业，关闭图片。两组使用相同的当前工具描述和模拟器，只切换系统提示。每组最多 64 次模型请求。比较时固定模型版本、推理强度、任务和工具权限，重复多次并保留失败样本。
+`pre-codex` 使用 [迁移前 `40c74ef` 的系统提示](pre-codex.txt)，开启通信、作业和 Intent，关闭图片。`0` 使用当前 Codex 行为基底。`1` 保留历史 [86df748 基线](baseline.txt)。两组使用相同的当前工具描述和模拟器，只切换系统提示。每组最多 64 次模型请求。比较时固定模型版本、推理强度、任务和工具权限，重复多次并保留失败样本。
 
 每个场景输出一行 JSON 评分。Passed 表示通过，EarlyWait 表示在满足交付条件前等待，Verified 表示执行验证或核对原作业。Planned 仅表示选择机器前发过消息，Batched 表示合并读取两份文件。Messages 和 Questions 分别统计用户消息和带问号的消息。IntentCalls 和 OpenIntents 记录目标工具调用和等待时剩余目标。Calls 不含 wait，Turns 为推理轮数，ToolBytes 为模拟结果 JSON 字节数，Tokens 依赖上游报告，ElapsedMS 为墙钟毫秒数。
 

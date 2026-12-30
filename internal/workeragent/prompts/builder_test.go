@@ -45,6 +45,20 @@ func TestEnvironmentInstructions(t *testing.T) {
 	}
 }
 
+func TestCodexBehaviorWithZeroLoopRules(t *testing.T) {
+	got := (Environment{Communication: true, Jobs: true, Intent: true}).Instructions("")
+	codex := strings.Index(got, "You are a curious, thoughtful collaborator")
+	platform := strings.Index(got, "# Working in ZeroLoop")
+	if codex < 0 || platform <= codex || !strings.Contains(got[platform:], "Obtain explicit permission before committing, pushing, deploying") {
+		t.Fatal("expected the Codex behavior followed by ZeroLoop's authorization rules")
+	}
+	for _, unavailable := range []string{"You are Codex", "`commentary`", "functions.exec", "update_plan", "apply_patch", "{{"} {
+		if strings.Contains(got, unavailable) {
+			t.Errorf("unexpected Codex-specific interface %q", unavailable)
+		}
+	}
+}
+
 func TestIntentPolicyFollowsToolAvailability(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
 		got := Environment{Intent: enabled}.Instructions("")

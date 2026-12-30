@@ -2,10 +2,16 @@
 package prompts
 
 import (
+	_ "embed"
 	"strings"
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 )
+
+// Adapted from OpenAI Codex; see CODEX-SOURCE.md for the pinned source and license.
+//
+//go:embed codex.md
+var codexBehavior string
 
 const (
 	identity = `You are an agent in ZeroLoop.
@@ -44,7 +50,7 @@ type Environment struct {
 
 // Instructions keeps optional agent-specific guidance separate from platform facts.
 func (e Environment) Instructions(agentInstructions string) string {
-	parts := []string{identity, work}
+	parts := []string{identity, strings.TrimSpace(codexBehavior), platformWork}
 	if e.Communication {
 		parts = append(parts, communication, collaboration)
 	}

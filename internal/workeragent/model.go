@@ -31,7 +31,7 @@ const (
 )
 
 type Config struct {
-	Previews                                    previewPublisher
+	Previews                                    *PreviewChannel
 	IntentEnabled                               bool
 	PromptCacheBreakpoints                      bool
 	MeterUsage                                  bool
@@ -153,7 +153,7 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 }
 
 type boundedTransport struct {
-	previews previewPublisher
+	previews *PreviewChannel
 	http.RoundTripper
 	meter       *usageMeter
 	idleTimeout time.Duration
@@ -202,7 +202,9 @@ func (t boundedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		reader = idleReader{reader, timer, t.idleTimeout}
 	}
 	if t.previews != nil && code == http.StatusOK && strings.HasPrefix(res.Header.Get("Content-Type"), "text/event-stream") {
-		body, err = readResponseStream(req.Context(), reader, t.previews, timer)
+		publisher := &encryptedPublisher{PreviewChannel: t.previews}
+		defer clear(publisher.key[:])
+		body, err = readResponseStream(req.Context(), reader, publisher, timer)
 		res.Header.Set("Content-Type", "application/json")
 		res.Header.Del("Content-Length")
 		res.ContentLength = int64(len(body))

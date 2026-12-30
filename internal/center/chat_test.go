@@ -225,6 +225,31 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	workerDone := make(chan error, 1)
 	startWorker := make(chan struct{})
 	inbox := make(chan storeprotocol.InboxDelivery, 1)
+	worker := &centerworker.Client{
+		HTTP: workerHTTP, BaseURL: "https://" + cfg.Worker.Address, Post: func(_ context.Context, msg storeprotocol.InboxDelivery) error { inbox <- msg; return nil },
+		Control: func(_ context.Context, ref protocol.AgentRef, action string) protocol.AgentSnapshot {
+			state := protocol.AgentWaiting
+			if action == "stop" {
+				state = protocol.AgentStopped
+			}
+			return protocol.AgentSnapshot{AgentStateChange: protocol.AgentStateChange{AgentRef: ref, State: state, Instance: "fixture", Sequence: 2}}
+		},
+		RequestCompact: func(_ context.Context, ref protocol.AgentRef) string {
+			if ref.WorkspaceID != "ws1" || ref.AgentID != "agent" {
+				t.Errorf("wrong agent: %+v", ref)
+			}
+			return "accepted"
+		},
+		InspectContext: func(_ context.Context, ws protocol.WorkspaceID, ids []protocol.AgentID) []protocol.AgentContext {
+			if ws != "ws1" || len(ids) != 1 || ids[0] != "agent" {
+				t.Errorf("context request: %q, %v", ws, ids)
+			}
+			return []protocol.AgentContext{
+				{AgentID: "agent", InputTokens: 500, OutputTokens: 40, TotalTokens: 540, ContextWindow: 272000},
+				{AgentID: "unrequested", TotalTokens: 99},
+			}
+		},
+	}
 	go func() {
 		select {
 		case <-startWorker:
@@ -232,31 +257,7 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 			workerDone <- ctx.Err()
 			return
 		}
-		workerDone <- (&centerworker.Client{
-			HTTP: workerHTTP, BaseURL: "https://" + cfg.Worker.Address, Post: func(_ context.Context, msg storeprotocol.InboxDelivery) error { inbox <- msg; return nil },
-			Control: func(_ context.Context, ref protocol.AgentRef, action string) protocol.AgentSnapshot {
-				state := protocol.AgentWaiting
-				if action == "stop" {
-					state = protocol.AgentStopped
-				}
-				return protocol.AgentSnapshot{AgentStateChange: protocol.AgentStateChange{AgentRef: ref, State: state, Instance: "fixture", Sequence: 2}}
-			},
-			RequestCompact: func(_ context.Context, ref protocol.AgentRef) string {
-				if ref.WorkspaceID != "ws1" || ref.AgentID != "agent" {
-					t.Errorf("wrong agent: %+v", ref)
-				}
-				return "accepted"
-			},
-			InspectContext: func(_ context.Context, ws protocol.WorkspaceID, ids []protocol.AgentID) []protocol.AgentContext {
-				if ws != "ws1" || len(ids) != 1 || ids[0] != "agent" {
-					t.Errorf("context request: %q, %v", ws, ids)
-				}
-				return []protocol.AgentContext{
-					{AgentID: "agent", InputTokens: 500, OutputTokens: 40, TotalTokens: 540, ContextWindow: 272000},
-					{AgentID: "unrequested", TotalTokens: 99},
-				}
-			},
-		}).Run(ctx)
+		workerDone <- worker.Run(ctx)
 	}()
 	defer func() { cancel(); <-workerDone }()
 
@@ -537,12 +538,15 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 
 	statusURL := cfg.WebOrigin + "/v1/agent-state"
 	doJSON(client, http.MethodGet, statusURL, "", http.StatusUnauthorized)
-	workerStatusURL := "https://" + cfg.Worker.Address + "/v1/agent-state"
+
 	statusBody := func(state string) string {
 		return fmt.Sprintf(`{"workspace_id":"ws1","agent_id":"agent","state":%q}`, state)
 	}
-	doJSON(workerHTTP, http.MethodPost, workerStatusURL, statusBody("waiting"), http.StatusNoContent)
-	doJSON(workerHTTP, http.MethodPost, workerStatusURL, statusBody("invalid"), http.StatusBadRequest)
+	previewURL := cfg.WebOrigin + "/v1/workspaces/ws1/agents/agent/reply-stream"
+	doJSON(otherClient, http.MethodGet, previewURL, "", http.StatusNotFound)
+	doJSON(client, http.MethodGet, previewURL, "", http.StatusUnauthorized)
+	doJSON(ownerClient, http.MethodGet, previewURL+"?attempt=test&offset=-1", "", http.StatusBadRequest)
+	testPreviewTransport(t, ownerClient, worker, previewURL)
 	streamCtx, stopStream := context.WithTimeout(ctx, 3*time.Second)
 	defer stopStream()
 	streamReq, err := http.NewRequestWithContext(streamCtx, http.MethodGet, statusURL, nil)
@@ -569,9 +573,13 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		}
 	}
 	readFrame(": connected")
-	for _, state := range []string{"running", "compacting", "waiting", "stopped"} {
-		doJSON(workerHTTP, http.MethodPost, workerStatusURL, statusBody(state), http.StatusNoContent)
-		readFrame("data: " + statusBody(state))
+	for _, state := range []string{"invalid", "running", "compacting", "waiting", "stopped"} {
+		if err := worker.PublishState(ctx, protocol.AgentStateChange{AgentRef: protocol.AgentRef{WorkspaceID: "ws1", AgentID: "agent"}, State: protocol.AgentState(state)}); err != nil {
+			t.Fatal(err)
+		}
+		if state != "invalid" {
+			readFrame("data: " + statusBody(state))
+		}
 	}
 
 	failureURL := "https://" + cfg.Worker.Address + "/v1/agent-failure"

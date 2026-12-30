@@ -1,6 +1,7 @@
 package keyservice
 
 import (
+	"bytes"
 	"errors"
 	"net/http/httptest"
 	"strings"
@@ -26,68 +27,34 @@ func TestReplyPreviewIsolation(t *testing.T) {
 	client := func(i int) *Client { return &Client{srv.URL, callers[i].Token, srv.Client()} }
 	worker, viewer, next := client(0), client(1), client(2)
 	ref := centerprotocol.ChatRef{WorkspaceID: "ws", AgentID: "agent"}
-	p := ReplyPreview{ChatRef: ref, PreviewCursor: PreviewCursor{Attempt: "first"}, Delta: "draft"}
-	if _, err := worker.PublishPreview(ctx, p); err != nil {
+	scope := centerprotocol.ImageScope{ChatRef: ref, ID: "attempt"}
+	key := bytes.Repeat([]byte{1}, 32)
+	if err := worker.RegisterPreviewKey(ctx, scope, key); err != nil {
 		t.Fatal(err)
 	}
-	if v, e := viewer.ReadPreview(ctx, owner, ref, PreviewCursor{}); e != nil || v == nil || *v != p {
-		t.Fatal(v, e)
+	if got, err := viewer.ReadPreviewKey(ctx, owner, scope); err != nil || !bytes.Equal(got, key) {
+		t.Fatal("key mismatch", err)
 	}
-	if _, e := viewer.ReadPreview(ctx, centerpolicy.Subject{Issuer: "issuer", ID: "other"}, ref, PreviewCursor{}); !errors.Is(e, ErrDenied) {
-		t.Fatal(e)
-	}
-	if _, e := worker.ReadPreview(ctx, owner, ref, PreviewCursor{}); !errors.Is(e, ErrDenied) {
-		t.Fatal(e)
-	}
-	for _, c := range []*Client{viewer, next} {
-		if _, err := c.PublishPreview(ctx, p); !errors.Is(err, ErrDenied) {
+	for _, c := range []*Client{next, viewer} {
+		if err := c.RegisterPreviewKey(ctx, scope, key); !errors.Is(err, ErrDenied) {
 			t.Fatal(err)
 		}
 	}
-	// Empty probes, duplicates and gaps acknowledge the prefix without
-	// replaying, truncating or inserting text.
-	for _, tc := range []struct {
-		offset int
-		delta  string
-		ack    int
-	}{
-		{0, "draft", 5}, {15, "gap", 5}, {5, "你", 8}, {5, "你", 8}, {5, "", 8}, {8, "🙂", 12},
-	} {
-		frame := p
-		frame.Offset, frame.Delta = tc.offset, tc.delta
-		if n, e := worker.PublishPreview(ctx, frame); e != nil || n != tc.ack {
-			t.Fatalf("%+v: %d %v", tc, n, e)
-		}
-	}
-	for _, tc := range []struct {
-		cursor PreviewCursor
-		start  int
-		delta  string
-	}{
-		{PreviewCursor{"first", 5}, 5, "你🙂"}, {PreviewCursor{"first", 8}, 8, "🙂"}, {PreviewCursor{"first", 12}, 12, ""},
-		{PreviewCursor{"first", 6}, 0, "draft你🙂"}, {PreviewCursor{"other", 5}, 0, "draft你🙂"}, {PreviewCursor{"first", 99}, 0, "draft你🙂"},
-	} {
-		v, e := viewer.ReadPreview(ctx, owner, ref, tc.cursor)
-		if e != nil || v == nil || v.Offset != tc.start || v.Delta != tc.delta {
-			t.Fatalf("%+v: %+v %v", tc, v, e)
-		}
-	}
-	p.Attempt = "retry"
-	if _, err := worker.PublishPreview(ctx, p); err != nil {
+	if _, err := worker.ReadPreviewKey(ctx, owner, scope); !errors.Is(err, ErrDenied) {
 		t.Fatal(err)
 	}
-	if _, err := worker.PublishPreview(ctx, ReplyPreview{ChatRef: ref, PreviewCursor: PreviewCursor{Attempt: "first"}, Clear: true}); err != nil {
+	if _, err := viewer.ReadPreviewKey(ctx, centerpolicy.Subject{Issuer: "issuer", ID: "other"}, scope); !errors.Is(err, ErrDenied) {
 		t.Fatal(err)
 	}
-	if v, e := viewer.ReadPreview(ctx, owner, ref, PreviewCursor{}); e != nil || v == nil || *v != p {
-		t.Fatal(v, e)
+	if err := worker.RegisterPreviewKey(ctx, scope, make([]byte, 32)); !errors.Is(err, ErrDenied) {
+		t.Fatal(err)
 	}
 	rec.Worker = "next"
 	auth.set(rec)
-	if v, e := viewer.ReadPreview(ctx, owner, ref, PreviewCursor{}); e != nil || v != nil {
-		t.Fatal(v, e)
+	if _, err := viewer.ReadPreviewKey(ctx, owner, scope); !errors.Is(err, ErrDenied) {
+		t.Fatal(err)
 	}
-	if _, e := worker.PublishPreview(ctx, p); !errors.Is(e, ErrDenied) {
-		t.Fatal(e)
+	if err := worker.RegisterPreviewKey(ctx, scope, key); !errors.Is(err, ErrDenied) {
+		t.Fatal(err)
 	}
 }

@@ -2,14 +2,12 @@ package centerworker
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
-
+	"github.com/akzj/zeroloop/pkg/rpc"
 	"github.com/akzj/zeroloop/protocol"
-	"github.com/coder/websocket"
 )
 
 // ContextUsage reads a bounded batch over the authenticated Worker connection.
@@ -39,53 +37,16 @@ func (h *Hub) contextRequest(ctx context.Context, worker string, workspace proto
 	if err := h.Identity.Recheck(ctx, s.principal); err != nil {
 		return centerprotocol.WorkerContextReply{}, ErrNoWorker
 	}
-	s.contextMu.Lock()
-	if len(s.contextPending) >= 16 {
-		s.contextMu.Unlock()
-		return centerprotocol.WorkerContextReply{}, errors.New("worker context queries are busy")
+	reply, err := s.pending.Call(ctx, func(id uint64) error {
+		// A caller abandoning its wait must not abort a shared WebSocket write.
+		writeCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer stop()
+		return centerprotocol.SendWorker(writeCtx, s.conn, "request", centerprotocol.ContextMethod, id, centerprotocol.WorkerContextRequest{Action: action, Workspace: workspace, Agents: agents, Compact: compact})
+	})
+	if errors.Is(err, rpc.ErrClosed) {
+		err = ErrNoWorker
 	}
-	s.contextID++
-	id := s.contextID
-	result := make(chan centerprotocol.WorkerContextReply, 1)
-	s.contextPending[id] = result
-	s.contextMu.Unlock()
-	defer func() {
-		s.contextMu.Lock()
-		delete(s.contextPending, id)
-		s.contextMu.Unlock()
-	}()
-
-	raw, err := json.Marshal(centerprotocol.WorkerContextRequest{RequestID: id, Action: action, Workspace: workspace, Agents: agents, Compact: compact})
-	if err != nil {
-		return centerprotocol.WorkerContextReply{}, err
-	}
-	if err := ctx.Err(); err != nil {
-		return centerprotocol.WorkerContextReply{}, err
-	}
-	// Browser cancellation stops waiting for the reply without canceling the shared socket write.
-	writeCtx, stopWrite := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
-	err = s.conn.Write(writeCtx, websocket.MessageText, raw)
-	stopWrite()
-	if err != nil {
-		return centerprotocol.WorkerContextReply{}, err
-	}
-	select {
-	case usage := <-result:
-		return usage, nil
-	case <-ctx.Done():
-		return centerprotocol.WorkerContextReply{}, ctx.Err()
-	case <-s.closed:
-		return centerprotocol.WorkerContextReply{}, ErrNoWorker
-	}
-}
-
-func (s *session) receiveContext(reply centerprotocol.WorkerContextReply) {
-	s.contextMu.Lock()
-	defer s.contextMu.Unlock()
-	if result := s.contextPending[reply.RequestID]; result != nil {
-		delete(s.contextPending, reply.RequestID)
-		result <- reply
-	}
+	return reply, err
 }
 
 func (h *Hub) Control(ctx context.Context, worker string, workspace protocol.WorkspaceID, agents []protocol.AgentID, action string) ([]protocol.AgentSnapshot, error) {

@@ -82,7 +82,7 @@ func TestPushedJobStartsWithoutAcknowledgmentAndReceivesCancellation(t *testing.
 	}))
 	defer server.Close()
 	client := &Client{
-		HTTP: server.Client(), BaseURL: server.URL,
+		Dial:    WebSocketDialer(server.Client(), server.URL),
 		Recover: func(context.Context, func(Offer, centerprotocol.Result) error) error { return nil },
 		Verify:  func(centertask.Payload, []byte) error { return nil },
 		Execute: func(ctx context.Context, offer Offer, _ centertask.Payload) (centerprotocol.Result, error) {

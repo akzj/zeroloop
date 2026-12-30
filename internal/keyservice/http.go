@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/centersecret"
 	"github.com/akzj/zeroloop/internal/centerservicetls"
 )
@@ -31,10 +32,10 @@ type Caller struct {
 }
 
 type apiRequest struct {
-	Preview    *ReplyPreview `json:",omitempty"`
-	Image      *ImageRequest `json:",omitempty"`
-	Workspace  string        `json:",omitempty"`
-	WrappedKey []byte        `json:",omitempty"`
+	Preview    *centerprotocol.ImageScope `json:",omitempty"`
+	Image      *ImageRequest              `json:",omitempty"`
+	Workspace  string                     `json:",omitempty"`
+	WrappedKey []byte                     `json:",omitempty"`
 	Node       string
 	User       centerpolicy.Subject
 	Job        Job
@@ -47,7 +48,6 @@ type apiRequest struct {
 }
 
 type apiResponse struct {
-	Preview       *ReplyPreview `json:",omitempty"`
 	Image         *ImageGrant   `json:",omitempty"`
 	ReleaseStatus ReleaseStatus `json:",omitempty"`
 	OwnerOutput   *OwnerOutput  `json:",omitempty"`
@@ -113,11 +113,7 @@ func (s *Service) routes(authenticate func(*http.Request) Identity) http.Handler
 			return
 		}
 		var q apiRequest
-		limit := int64(256 << 10)
-		if principal.Role == Worker && r.PathValue("operation") == "publish-preview" {
-			limit = 6*MaxPreviewBytes + 4096
-		}
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10))
 		dec.DisallowUnknownFields()
 		if dec.Decode(&q) != nil || dec.Decode(new(any)) != io.EOF {
 			http.Error(w, "invalid request", http.StatusBadRequest)
@@ -125,10 +121,18 @@ func (s *Service) routes(authenticate func(*http.Request) Identity) http.Handler
 		}
 		operation := r.PathValue("operation")
 		result, err := s.handle(r.Context(), principal, operation, q)
+		if q.Preview != nil {
+			defer clear(q.Output)
+			defer clear(result.Output)
+		}
 		if result.Image != nil {
 			defer clear(result.Image.Key)
 		}
 		switch operation {
+		case "read-preview-key", "register-preview-key":
+			if q.Preview != nil {
+				slog.InfoContext(r.Context(), "preview key access", "operation", operation, "role", principal.Role, "node", principal.Node, "issuer", q.User.Issuer, "subject", q.User.ID, "workspace", q.Preview.WorkspaceID, "agent", q.Preview.AgentID, "allowed", err == nil)
+			}
 		case "create-workspace-state-key", "open-workspace-state-key":
 			slog.InfoContext(r.Context(), "workspace state key access", "operation", operation,
 				"role", principal.Role, "node", principal.Node, "workspace", q.Workspace, "allowed", err == nil)
@@ -166,8 +170,8 @@ func (s *Service) handle(ctx context.Context, principal Identity, operation stri
 	var r apiResponse
 	var err error
 	switch {
-	case q.Preview != nil && ((principal.Role == Worker && operation == "publish-preview") || (principal.Role == Viewer && operation == "read-preview")):
-		r.Preview, err = s.replyPreview(ctx, principal, q.User, *q.Preview)
+	case q.Preview != nil && ((principal.Role == Worker && operation == "register-preview-key") || (principal.Role == Viewer && operation == "read-preview-key")):
+		r.Output, err = s.previewKey(ctx, principal, q.User, *q.Preview, q.Output)
 	case operation == "create-image-key" || operation == "create-reply-key" || operation == "open-image-key":
 		var req ImageRequest
 		if q.Image != nil {

@@ -166,7 +166,7 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- (&executorclient.Client{
-			HTTP: httpClient, BaseURL: "wss" + execSrv.URL[len("https"):],
+			Dial: executorclient.WebSocketDialer(httpClient, "wss"+execSrv.URL[len("https"):]),
 			Verify: func(p centertask.Payload, sig []byte) error {
 				return centertask.Verify(signPub, p, sig, time.Now(), nil)
 			},

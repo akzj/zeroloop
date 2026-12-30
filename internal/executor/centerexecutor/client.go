@@ -4,24 +4,24 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net/http"
+	"sync"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
-
 	"github.com/akzj/zeroloop/internal/centertask"
-	"github.com/coder/websocket"
+	"github.com/akzj/zeroloop/pkg/transport"
 )
 
 var ErrResultConflict = errors.New("Executor result conflicts with committed dispatch")
 
-// Client receives complete jobs over the Center Executor WebSocket.
+// Dialer opens an authenticated channel and reports whether the peer supports drain.
+type Dialer func(ctx context.Context, requestDrain bool) (conn transport.Channel, supportsDrain bool, err error)
+
+// Client retains the replay guard and outbox callbacks across channel replacements.
 type Client struct {
 	// Stopping prevents accepting new work while an active result drains.
 	Stopping <-chan struct{}
-	HTTP     *http.Client
-	BaseURL  string // https://loopback-or-private/host:port
+	Dial     Dialer
 	Verify   func(centertask.Payload, []byte) error
 	Execute  func(context.Context, Offer, centertask.Payload) (centerprotocol.Result, error)
 	// Replay rejects relaunch of the same job ID. Nil defaults to an in-memory guard.
@@ -39,38 +39,52 @@ type Offer struct {
 	Cancelled  <-chan struct{} `json:"-"`
 }
 
-func (c *Client) Run(ctx context.Context) error {
-	return c.RunWithDrain(ctx, nil)
+func (c *Client) Run(ctx context.Context) error { return c.RunWithDrain(ctx, nil) }
+
+func (c *Client) RunWithDrain(ctx context.Context, changed <-chan struct{}) error {
+	if c.Dial == nil || c.Verify == nil || c.Execute == nil {
+		return errors.New("incomplete executor client")
+	}
+	ch, drain, err := c.Dial(ctx, changed != nil)
+	if err != nil {
+		return err
+	}
+	if !drain {
+		changed = nil
+	}
+	return c.RunChannel(ctx, ch, changed)
 }
 
-// RunWithDrain requests a dispatch boundary after the credential used for this
-// connection changes. A legacy Center can continue until natural disconnect.
-func (c *Client) RunWithDrain(ctx context.Context, changed <-chan struct{}) error {
-	if c.HTTP == nil || c.BaseURL == "" || c.Verify == nil || c.Execute == nil {
+// RunChannel owns a single authenticated channel. A non-nil drain signal
+// means the peer supports graceful rotation. Use one channel at a time.
+func (c *Client) RunChannel(ctx context.Context, conn transport.Channel, changed <-chan struct{}) error {
+	if conn == nil {
+		return errors.New("missing executor channel")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	var received *offerReader
+	var drain sync.WaitGroup
+	var closeChannel sync.Once
+	closeConn := func() { closeChannel.Do(func() { _ = conn.Close() }) }
+	defer func() {
+		cancel()
+		closeConn()
+		if received != nil {
+			<-received.done
+		}
+		drain.Wait()
+	}()
+	if c.Verify == nil || c.Execute == nil {
 		return errors.New("incomplete executor client")
 	}
 	if c.Replay == nil {
 		c.Replay = centertask.NewMemoryReplay()
 	}
-	protocols := []string{centerprotocol.ExecutorSubprotocol}
-	if changed != nil {
-		protocols = []string{centerprotocol.ExecutorDrainSubprotocol, centerprotocol.ExecutorSubprotocol}
-	}
-	conn, _, err := websocket.Dial(ctx, c.BaseURL+centerprotocol.ExecutorPath, &websocket.DialOptions{
-		HTTPClient: c.HTTP, Subprotocols: protocols,
-	})
-	if err != nil {
-		return err
-	}
-	defer conn.CloseNow()
-	supportsDrain := changed != nil && conn.Subprotocol() == centerprotocol.ExecutorDrainSubprotocol
-	if !supportsDrain && conn.Subprotocol() != centerprotocol.ExecutorSubprotocol {
-		return errors.New("Executor protocol mismatch")
-	}
-	conn.SetReadLimit(centerprotocol.ExecutorFrameLimit)
 	if c.Recover != nil {
 		if err := c.Recover(ctx, func(offer Offer, result centerprotocol.Result) error {
-			return c.finish(ctx, conn, conn.Read, offer, result)
+			return c.finish(ctx, conn, func(ctx context.Context) (centerprotocol.ExecutorFrame, error) {
+				return centerprotocol.ReceiveExecutorFrame(ctx, conn)
+			}, offer, result)
 		}); err != nil {
 			return err
 		}
@@ -80,39 +94,30 @@ func (c *Client) RunWithDrain(ctx context.Context, changed <-chan struct{}) erro
 		return nil
 	default:
 	}
-	if err := c.write(ctx, conn, map[string]string{"type": "ready"}); err != nil {
+	if err := c.write(ctx, conn, centerprotocol.ExecutorReply{Type: "ready"}); err != nil {
 		return err
 	}
-	received := newOfferReader(ctx, conn)
-	defer received.close()
+	received = newOfferReader(ctx, conn)
 	read := received.read
 	draining := make(chan struct{})
-	if supportsDrain {
-		drainCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		go func() {
+	if changed != nil {
+		drain.Go(func() {
 			select {
-			case <-drainCtx.Done():
+			case <-ctx.Done():
 			case <-changed:
 				close(draining)
-				if err := c.write(drainCtx, conn, map[string]string{"type": "drain"}); err != nil {
-					_ = conn.CloseNow()
+				if err := c.write(ctx, conn, centerprotocol.ExecutorReply{Type: "drain"}); err != nil {
+					closeConn()
 				}
 			}
-		}()
+		})
 	}
 	for {
-		kind, data, err := read(ctx)
+		msg, err := received.next(ctx)
 		if err != nil {
 			return err
 		}
-		if kind != websocket.MessageText {
-			return errors.New("unexpected binary frame")
-		}
-		var frame centerprotocol.ExecutorFrame
-		if json.Unmarshal(data, &frame) != nil {
-			return errors.New("invalid Executor frame")
-		}
+		frame := msg.frame
 		if frame.Type == "drain_ack" && frame.JobID == "" && frame.DispatchID == "" {
 			select {
 			case <-draining:
@@ -130,7 +135,7 @@ func (c *Client) RunWithDrain(ctx context.Context, changed <-chan struct{}) erro
 		}
 		offer := Offer{
 			JobID: frame.JobID, DispatchID: frame.DispatchID, ContentRef: frame.ContentRef,
-			Sealed: frame.Sealed, StartBy: *frame.StartBy, Cancelled: received.cancellation(frame.JobID, frame.DispatchID),
+			Sealed: frame.Sealed, StartBy: *frame.StartBy, Cancelled: msg.cancelled,
 		}
 		select {
 		case <-c.Stopping:
@@ -166,7 +171,7 @@ func (c *Client) RunWithDrain(ctx context.Context, changed <-chan struct{}) erro
 		if err := c.Replay.Reserve(payload.JobID, payload.ExpiresAt); err != nil {
 			return err
 		}
-		if err := c.write(ctx, conn, map[string]string{"type": "received", "job_id": offer.JobID, "dispatch_id": offer.DispatchID}); err != nil {
+		if err := c.write(ctx, conn, centerprotocol.ExecutorReply{Type: "received", JobID: offer.JobID, DispatchID: offer.DispatchID}); err != nil {
 			return err
 		}
 		// Stop and join the heartbeat writer before sending a final result.
@@ -183,7 +188,7 @@ func (c *Client) RunWithDrain(ctx context.Context, changed <-chan struct{}) erro
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					if err := c.write(ctx, conn, map[string]string{"type": "heartbeat", "job_id": offer.JobID, "dispatch_id": offer.DispatchID}); err != nil {
+					if err := c.write(ctx, conn, centerprotocol.ExecutorReply{Type: "heartbeat", JobID: offer.JobID, DispatchID: offer.DispatchID}); err != nil {
 						return
 					}
 				}
@@ -206,45 +211,34 @@ func (c *Client) RunWithDrain(ctx context.Context, changed <-chan struct{}) erro
 	}
 }
 
-func (c *Client) finish(ctx context.Context, conn *websocket.Conn, read readMessage, offer Offer, result centerprotocol.Result) error {
-	body, err := json.Marshal(map[string]any{
-		"type": "result", "job_id": offer.JobID, "dispatch_id": offer.DispatchID,
-		"result": result,
-	})
-	if err != nil {
-		return err
-	}
+func (c *Client) finish(ctx context.Context, conn transport.Channel, read readFrame, offer Offer, result centerprotocol.Result) error {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	if err := conn.Write(ctx, websocket.MessageText, body); err != nil {
+	reply := centerprotocol.ExecutorReply{Type: "result", JobID: offer.JobID, DispatchID: offer.DispatchID, Result: &centerprotocol.ExecutorResult{
+		TimedOut: result.TimedOut, Cancelled: result.Cancelled, ExitCode: &result.ExitCode, LogsRef: result.LogsRef,
+	}}
+	if err := centerprotocol.SendExecutorReply(ctx, conn, reply); err != nil {
 		return err
 	}
-	_, err = c.readAck(ctx, read, "result_ack", offer)
-	return err
-}
-
-func (c *Client) write(ctx context.Context, conn *websocket.Conn, frame map[string]string) error {
-	body, err := json.Marshal(frame)
+	ack, err := read(ctx)
 	if err != nil {
 		return err
 	}
+	if ack.JobID != offer.JobID || ack.DispatchID != offer.DispatchID {
+		return errors.New("executor result receipt mismatch")
+	}
+	switch ack.Type {
+	case "result_conflict":
+		return ErrResultConflict
+	case "result_ack":
+		return nil
+	default:
+		return errors.New("unexpected executor result receipt")
+	}
+}
+
+func (c *Client) write(ctx context.Context, conn transport.Channel, frame centerprotocol.ExecutorReply) error {
 	writeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	return conn.Write(writeCtx, websocket.MessageText, body)
-}
-
-func (c *Client) readAck(ctx context.Context, read readMessage, want string, offer Offer) (centerprotocol.ExecutorFrame, error) {
-	kind, data, err := read(ctx)
-	if err != nil {
-		return centerprotocol.ExecutorFrame{}, err
-	}
-	var frame centerprotocol.ExecutorFrame
-	if kind == websocket.MessageText && json.Unmarshal(data, &frame) == nil &&
-		frame.Type == "result_conflict" && want == "result_ack" && frame.JobID == offer.JobID && frame.DispatchID == offer.DispatchID {
-		return centerprotocol.ExecutorFrame{}, ErrResultConflict
-	}
-	if kind != websocket.MessageText || json.Unmarshal(data, &frame) != nil || frame.Type != want || frame.JobID != offer.JobID || frame.DispatchID != offer.DispatchID {
-		return centerprotocol.ExecutorFrame{}, fmt.Errorf("unexpected ack %s", data)
-	}
-	return frame, nil
+	return centerprotocol.SendExecutorReply(writeCtx, conn, frame)
 }

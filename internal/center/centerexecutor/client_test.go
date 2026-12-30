@@ -96,8 +96,7 @@ func TestCenterExecutorClientLaunchAndFinish(t *testing.T) {
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- (&executorclient.Client{
-			HTTP:    &http.Client{Transport: tr},
-			BaseURL: "wss" + strings.TrimPrefix(server.URL, "https"),
+			Dial: executorclient.WebSocketDialer(&http.Client{Transport: tr}, "wss"+strings.TrimPrefix(server.URL, "https")),
 			Verify: func(p centertask.Payload, sig []byte) error {
 				return centertask.Verify(trusted[p.WorkerID], p, sig, time.Now(), nil)
 			},

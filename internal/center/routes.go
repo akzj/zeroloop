@@ -62,6 +62,7 @@ func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, even
 	agents.POST("/:agent/compact", serveHTTP(compactAgentHandler(web, store, workers, c.WebOrigin)))
 	getHTTP(agents, "/:agent/messages", chatListMessages(web, store))
 	agents.GET("/:agent/events", serveHTTP(chatEvents(web, events)))
+	agents.GET("/:agent/reply-stream", serveHTTP(events.previews.stream(web, store)))
 	getHTTP(agents, "/:agent/image-config", imageUpload(web, store, c.WebOrigin, c.ViewerOrigin, true))
 	agents.POST("/:agent/messages", serveHTTP(imageUpload(web, store, c.WebOrigin, c.ViewerOrigin, false)))
 	getHTTP(agents, "/:agent/tool-calls", chatListToolCalls(web, store))
@@ -111,14 +112,13 @@ func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, even
 	return router
 }
 
-func newWorkerRouter(identity *centeridentity.Authenticator, issuer *edgeauth.InternalClient, store *storeclient.Client, scheduler centerschedule.Scheduler, workers *centerworker.Hub, broker *agentStateBroker, hub *eventHub) *gin.Engine {
+func newWorkerRouter(identity *centeridentity.Authenticator, issuer *edgeauth.InternalClient, store *storeclient.Client, scheduler centerschedule.Scheduler, workers *centerworker.Hub, hub *eventHub) *gin.Engine {
 	router := newRouter()
 	router.GET(centerprotocol.WorkerPath, serveHTTP(workers))
 	api := router.Group("/v1")
 	api.POST("/budget", serveHTTP(workerBudget(identity, store)))
 	api.POST("/usage", serveHTTP(workerUsage(identity, store)))
 	api.POST("/image-read", serveHTTP(imageRead(identity, store)))
-	api.POST("/agent-state", serveHTTP(receiveAgentState(identity, store, broker)))
 	api.POST("/agent-failure", serveHTTP(receiveAgentFailure(identity, store)))
 	api.POST("/jobs", serveHTTP(jobSubmitHandler(identity, scheduler, store, store, store.ResolveAgentScope)))
 	tools := api.Group("/agent-tools")

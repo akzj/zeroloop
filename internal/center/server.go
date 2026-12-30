@@ -251,7 +251,9 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	}
 	stateBroker := &agentStateBroker{}
 	workers.ConnectionsChanged = stateBroker.invalidate
-	workerRoutes := newWorkerRouter(workerIdentity, issuer, st, scheduler, workers, stateBroker, hub)
+	workers.Preview = hub.previews.receiver(st)
+	workers.State = stateBroker.receiver(st)
+	workerRoutes := newWorkerRouter(workerIdentity, issuer, st, scheduler, workers, hub)
 	executorRoutes := newExecutorRouter(identity, issuer, st, executor)
 	stateDir := c.StateDirectory
 	if stateDir == "" {

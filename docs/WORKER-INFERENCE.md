@@ -57,18 +57,15 @@ Compose 开发环境在上述两个 token 配置项都缺失时写入 `model_aut
 
 Worker 对普通 Responses 推理请求启用 `stream: true`。只取助手消息的 `response.output_text.delta` 作为草稿，排除推理和工具参数。收到 `response.completed` 后才按原流程校验完整响应、计量并加密交付。流中断会清除草稿，按原模型错误策略处理。网关直接返回 JSON 时仍可交付完整回复。Chat Completions 和压缩请求保持原有方式。
 
-每个助手输出项使用独立随机 `attempt`。增量帧的 `offset` 是新增文本之前的 UTF-8 字节数。示例省略会话标识。
+每个助手输出项拥有独立随机的 `attempt` 和 AES-256 预览密钥。Worker 每 300 毫秒合并一次文本，使用 AES-GCM 和随机 nonce 加密未确认的后缀。附加认证数据绑定 Workspace、Agent、attempt 和增量起始 UTF-8 字节偏移。Worker 每 30 秒向 Key Service 续期一次临时密钥，登记有效期为 60 秒。Key Service 仅在内存中保留预览密钥，校验 Worker 的当前分配和 Viewer 请求中的所有者身份。临时密钥不能解密正式消息。
 
-```json
-{"attempt":"a","offset":0,"delta":"你"}
-{"attempt":"a","offset":3,"delta":"好"}
-```
+Worker 通过共享 WebSocket 发送 `reply.preview` 流。Center 按 Workspace、Agent、所有者、Worker 和 attempt 区分草稿，仅当起始偏移与当前长度相等时追加密文块。重复和跳号均返回下一字节位置。丢失回执后 Worker 先用空帧查询位置。Center 丢失缓存时返回零，Worker 从当前推理的本地草稿恢复。每个 Center 在内存中最多保留 256 个草稿，每个最多 4096 块和 128 KiB 原文对应的密文。结束时发送清除帧，失联 15 秒后自动过期。草稿不进入 Store、聊天记录或模型上下文。
 
-Worker 每 300 毫秒合并一次更新，经 Unix socket 或 mTLS 只发送未确认的后缀。Key Service 只在偏移等于当前长度时追加，回执返回下一个需要的字节位置。重复或跳号的帧不会修改正文。丢失回执时 Worker 先用空增量查询位置，心跳也不携带正文。新输出项从零开始，清除帧只清理对应的输出项。
+聊天页在 Agent 运行时订阅 Center 的 `GET /v1/workspaces/{ws}/agents/{agent}/reply-stream`。新增密文唤醒 SSE 订阅，空闲时每 8 秒复查登录会话、归属并发心跳。浏览器按 `?attempt=a&offset=6` 续传，只有解密验证成功才推进游标。页面刷新、回答切换或游标未对齐密文块时，从头接收当前草稿。收到 `clear: true` 后丢弃草稿。
 
-单个 Key Service 实例在内存中暂存每个会话最新的明文草稿，最多 256 个，每个最多 128 KiB，超过时停止增长，最终回答仍使用原有上限。结束时清除，失联后 15 秒过期。预览不进入 Center、Store、聊天历史或模型上下文。多实例部署需保证 Worker 和 Viewer 连到同一个 Key Service 才能看见预览。
+浏览器通过 Viewer 的 `GET /v1/replies/{workspace}/{agent}/keys/{attempt}` 直接获取当前预览密钥。仅允许配置的 `-message-origin` 和已登录的所有者。该来源的页面脚本能访问短期密钥和预览正文。浏览器将密钥导入 Web Crypto，仅允许解密，并定期重新获取授权。历史消息密钥仍只在 Viewer 内解封。不要经 Center 代理密钥响应。反向代理应关闭 SSE 缓冲。
 
-聊天页仅在当前 Agent 运行时订阅 Viewer 的 `GET /v1/replies/{workspace}/{agent}/stream`。Viewer 每 350 毫秒检查会话并通过 Key Service 校验所有者和 Worker 归属，按游标读取新增文本并通过 SSE 转发。浏览器重连携带 `?attempt=a&offset=6` 续传，偏移不连续时从最后成功应用的位置重连。页面刷新、回答切换或游标失效时，服务端从零返回当前草稿。收到 `clear: true` 时丢弃草稿。预览失败不阻止正式消息交付。反向代理应关闭此路径的响应缓冲。升级时先更新 Key Service 和 Viewer，再更新 Worker 和 Web。
+多实例环境中，浏览器的预览订阅与 Worker 需要路由到同一 Center，Worker 和 Viewer 需要使用同一 Key Service 实例。预览不可用不会阻止正式消息交付。升级时配套更新 Center、Worker、Key Service、Viewer 和 Web，详见[通信边界](CENTER-ARCHITECTURE.md#节点通信边界)。
 
 ### 压缩超时和重试
 

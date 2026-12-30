@@ -2,6 +2,8 @@ package workeragent
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
@@ -18,22 +20,49 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
-	"github.com/akzj/zeroloop/internal/keyservice"
 )
 
-type testPreviews chan keyservice.ReplyPreview
+type testPreviews chan draftFrame
 
-func (p testPreviews) PublishPreview(ctx context.Context, v keyservice.ReplyPreview) (int, error) {
+type testPeer struct {
+	key      []byte
+	previews testPreviews
+}
+
+func (p *testPeer) RegisterPreviewKey(_ context.Context, _ centerprotocol.ImageScope, key []byte) error {
+	p.key = append([]byte(nil), key...)
+	return nil
+}
+
+func (p *testPeer) SendPreview(ctx context.Context, b centerprotocol.PreviewBlock) (int, error) {
+	v := draftFrame{ChatRef: b.ChatRef, PreviewCursor: b.PreviewCursor, Clear: b.Clear}
+	if len(b.Sealed) > 0 {
+		block, err := aes.NewCipher(p.key)
+		if err != nil {
+			return 0, err
+		}
+		gcm, err := cipher.NewGCMWithRandomNonce(block)
+		if err != nil {
+			return 0, err
+		}
+		plain, err := gcm.Open(nil, nil, b.Sealed, b.AAD())
+		if err != nil {
+			return 0, err
+		}
+		v.Delta = string(plain)
+	}
 	select {
-	case p <- v:
+	case p.previews <- v:
 		return v.Offset + len(v.Delta), nil
 	case <-ctx.Done():
 		return 0, ctx.Err()
 	}
 }
+
 func TestStreamingConversation(t *testing.T) {
 	var calls, replies atomic.Int32
 	previews := make(testPreviews, 10)
+	peer := &testPeer{previews: previews}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/agent-tools/send_to" {
 			replies.Add(1)
@@ -81,7 +110,7 @@ func TestStreamingConversation(t *testing.T) {
 	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
 		t.Fatal(err)
 	}
-	sess, err := Open(t.Context(), Config{Provider: "responses", Model: "fixture", BaseURL: server.URL + "/v1", CAFile: ca, IdleTimeout: 850 * time.Millisecond, ToolHTTP: server.Client(), ToolBaseURL: server.URL, ReplyKeys: testReplyKeys{}, Previews: previews})
+	sess, err := Open(t.Context(), Config{Provider: "responses", Model: "fixture", BaseURL: server.URL + "/v1", CAFile: ca, IdleTimeout: 850 * time.Millisecond, ToolHTTP: server.Client(), ToolBaseURL: server.URL, ReplyKeys: testReplyKeys{}, Previews: &PreviewChannel{Keys: peer, Sender: peer}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,6 +122,7 @@ func TestStreamingConversation(t *testing.T) {
 		t.Fatal("expected one inference, one encrypted reply and cleared preview")
 	}
 }
+
 func TestStreamRequiresCompletion(t *testing.T) {
 	for _, raw := range []string{"", "data: [DONE]\n\n", "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n"} {
 		if b, e := readResponseStream(t.Context(), strings.NewReader(raw), nil, nil); e != io.ErrUnexpectedEOF || b != nil {
@@ -107,7 +137,7 @@ type lostPreviewAck struct {
 	probes   int
 }
 
-func (s *lostPreviewAck) PublishPreview(_ context.Context, p keyservice.ReplyPreview) (int, error) {
+func (s *lostPreviewAck) PublishPreview(_ context.Context, p draftFrame) (int, error) {
 	if p.Clear {
 		return 0, nil
 	}
@@ -123,6 +153,7 @@ func (s *lostPreviewAck) PublishPreview(_ context.Context, p keyservice.ReplyPre
 	}
 	return s.received, nil
 }
+
 func TestStreamDeltaLostAck(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		updates := make(chan draftUpdate)

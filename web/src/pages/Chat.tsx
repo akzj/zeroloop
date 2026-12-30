@@ -288,7 +288,7 @@ function Conversation({ workspace, agent, name, state, events, snapshot }: {
           })}
           {state === 'running' && viewer && (
             <StreamingReply key={messages.findLast(m => m.kind === 'assistant')?.id ?? ''}
-              url={`${viewer}/v1/replies/${[workspace, agent].map(encodeURIComponent).join('/')}/stream`} name={name} />
+              viewer={viewer} workspace={workspace} agent={agent} name={name} />
           )}
         </div>
       </div>
@@ -417,9 +417,9 @@ function PrivateMessage({ url, user, eager }: { url: string; user: boolean; eage
   </div>
 }
 
-function StreamingReply({ url, name }: { url: string; name: string }) {
+function StreamingReply({ viewer, workspace, agent, name }: { viewer: string; workspace: string; agent: string; name: string }) {
   const [draft, setDraft] = useState('')
-  useEffect(() => subscribeReply(url, setDraft), [url])
+  useEffect(() => subscribeReply(viewer, workspace, agent, setDraft), [viewer, workspace, agent])
   if (!draft) return null
   return (
     <article className={styles.assistant} aria-busy="true">

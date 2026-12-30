@@ -1,6 +1,7 @@
 package center
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -134,46 +135,6 @@ func (b *agentStateBroker) publish(user centerpolicy.Subject, event protocol.Age
 	}
 }
 
-func receiveAgentState(identity *centeridentity.Authenticator, store *storeclient.Client, broker *agentStateBroker) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
-			http.Error(w, "invalid request", http.StatusBadRequest)
-			return
-		}
-		worker, err := identity.Verify(r.Context(), *r.TLS)
-		if err != nil {
-			http.Error(w, "node not admitted", http.StatusForbidden)
-			return
-		}
-		var update protocol.AgentStateChange
-		if err := servicehttp.Decode(r.Body, 1024, &update); err != nil {
-			http.Error(w, "invalid update", http.StatusBadRequest)
-			return
-		}
-		switch update.CompactResult {
-		case "", "compacted", "empty", "failed":
-		default:
-			http.Error(w, "invalid compaction result", 400)
-			return
-		}
-		switch update.State {
-		case protocol.AgentFailed, protocol.AgentRecovering, protocol.AgentRunning, protocol.AgentWaiting, protocol.AgentStopped, protocol.AgentCompacting:
-		default:
-			http.Error(w, "invalid state", http.StatusBadRequest)
-			return
-		}
-		ref := storeprotocol.ChatRef{WorkspaceID: string(update.WorkspaceID), AgentID: string(update.AgentID)}
-		// Look up the existing binding and owner. The status itself stays in memory.
-		owner, err := store.ResolveAgentOwner(r.Context(), ref, worker.Node().ID)
-		if err != nil {
-			writeAgentToolError(w, err)
-			return
-		}
-		broker.publish(owner, update)
-		w.WriteHeader(http.StatusNoContent)
-	}
-}
-
 func streamAgentState(web *centeroidc.Web, broker *agentStateBroker) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		owner, ok := chatRequireUser(web, w, r)
@@ -224,6 +185,32 @@ func streamAgentState(web *centeroidc.Web, broker *agentStateBroker) http.Handle
 					return
 				}
 			}
+		}
+	}
+}
+
+func validState(update protocol.AgentStateChange) bool {
+	switch update.CompactResult {
+	case "", "compacted", "empty", "failed":
+	default:
+		return false
+	}
+	switch update.State {
+	case protocol.AgentFailed, protocol.AgentRecovering, protocol.AgentRunning, protocol.AgentWaiting, protocol.AgentStopped, protocol.AgentCompacting:
+	default:
+		return false
+	}
+	return true
+}
+
+func (b *agentStateBroker) receiver(store *storeclient.Client) func(context.Context, string, protocol.AgentStateChange) {
+	return func(ctx context.Context, worker string, update protocol.AgentStateChange) {
+		if !validState(update) {
+			return
+		}
+		owner, err := store.ResolveAgentOwner(ctx, storeprotocol.ChatRef{WorkspaceID: string(update.WorkspaceID), AgentID: string(update.AgentID)}, worker)
+		if err == nil {
+			b.publish(owner, update)
 		}
 	}
 }

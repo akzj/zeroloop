@@ -7,7 +7,6 @@ const MaxContextAgents = 64
 type WorkerContextRequest struct {
 	Action    string               `json:"action,omitempty"`
 	Compact   bool                 `json:"compact,omitempty"`
-	RequestID uint64               `json:"context_request_id"`
 	Workspace protocol.WorkspaceID `json:"workspace_id"`
 	Agents    []protocol.AgentID   `json:"agent_ids"`
 }
@@ -15,11 +14,10 @@ type WorkerContextRequest struct {
 type WorkerContextReply struct {
 	States        []protocol.AgentSnapshot `json:"states,omitempty"`
 	CompactStatus string                   `json:"compact_status,omitempty"`
-	RequestID     uint64                   `json:"context_request_id"`
 	Usage         []protocol.AgentContext  `json:"usage"`
 }
 
-const WorkerSubprotocol = "zeroloop.worker.v4"
+const WorkerSubprotocol = "zeroloop.worker"
 const WorkerPath = "/v1/worker"
 
 type WorkerReceipt struct {

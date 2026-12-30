@@ -196,8 +196,7 @@ func connect(ctx context.Context, opts connectOpts, log io.Writer) error {
 	outbox := resultOutbox{client: httpClient, origin: origin, dir: opts.outbox}
 	client := &centerexecutor.Client{
 		Stopping:    ctx.Done(),
-		HTTP:        httpClient,
-		BaseURL:     origin,
+		Dial:        centerexecutor.WebSocketDialer(httpClient, origin),
 		Replay:      replay,
 		Recover:     outbox.recover,
 		Acknowledge: outbox.ack,

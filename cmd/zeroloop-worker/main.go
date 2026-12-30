@@ -149,9 +149,10 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		fmt.Fprintln(log, "encrypted chat requires Key Service and an approved model and endpoint")
 		return 2
 	}
+	client := &centerworker.Client{HTTP: httpClient, BaseURL: centerBase}
 	cfg.ReplyKeys = keyClient
 	if cfg.Provider == "responses" {
-		cfg.Previews = keyClient
+		cfg.Previews = &workeragent.PreviewChannel{Keys: keyClient, Sender: client}
 	}
 	cfg.Images, err = workeragent.NewImageReader(keyClient, httpClient, httpOrigin)
 	if err != nil {
@@ -191,7 +192,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 
 	stateCtx, stopState := context.WithCancel(ctx)
 	defer stopState()
-	cfg.OnStateChange = observeAgentState(stateCtx, httpClient, httpOrigin)
+	cfg.OnStateChange = observeAgentState(stateCtx, client.PublishState)
 	sess, err := workeragent.Open(ctx, cfg)
 	if err != nil {
 		fmt.Fprintln(log, err)
@@ -203,13 +204,10 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		_ = sess.Close(closeCtx)
 	}()
 
-	client := &centerworker.Client{
-		HTTP:           httpClient,
-		BaseURL:        centerBase,
-		Post:           sess.Post,
-		InspectContext: sess.ContextUsage,
-		Control:        sess.Control, RequestCompact: sess.RequestCompact,
-	}
+	client.Post = sess.Post
+	client.InspectContext = sess.ContextUsage
+	client.Control = sess.Control
+	client.RequestCompact = sess.RequestCompact
 	if renewal != nil {
 		client.CertificateChanged = renewal.Changed
 		go renewal.Run(stateCtx)

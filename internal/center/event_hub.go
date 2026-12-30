@@ -14,6 +14,7 @@ import (
 
 // The hub only queues wakeups. Readers authorize and reconcile their own state.
 type eventHub struct {
+	previews      previewBroker
 	source        centerprotocol.AgentEventSource
 	monitor       *centeridentity.Monitor
 	workers       map[string]wakeGroup

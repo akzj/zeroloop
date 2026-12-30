@@ -13,11 +13,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
-	"github.com/akzj/zeroloop/internal/keyservice"
 )
 
 type previewPublisher interface {
-	PublishPreview(context.Context, keyservice.ReplyPreview) (int, error)
+	PublishPreview(context.Context, draftFrame) (int, error)
 }
 
 type draftUpdate struct{ attempt, text string }
@@ -27,13 +26,13 @@ type draftUpdate struct{ attempt, text string }
 func publishStream(ctx context.Context, sink previewPublisher, ref centerprotocol.ChatRef, updates <-chan draftUpdate, done chan<- struct{}) {
 	defer close(done)
 	var latest draftUpdate
-	var cursor keyservice.PreviewCursor
+	var cursor centerprotocol.PreviewCursor
 	var probe bool
 	var last time.Time
 	send := func(delta string, clear bool) (int, error) {
 		c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 400*time.Millisecond)
 		defer cancel()
-		return sink.PublishPreview(c, keyservice.ReplyPreview{ChatRef: ref, PreviewCursor: cursor, Delta: delta, Clear: clear})
+		return sink.PublishPreview(c, draftFrame{ChatRef: ref, PreviewCursor: cursor, Delta: delta, Clear: clear})
 	}
 	tick := time.NewTicker(300 * time.Millisecond)
 	defer tick.Stop()
@@ -52,7 +51,7 @@ func publishStream(ctx context.Context, sink previewPublisher, ref centerprotoco
 				continue
 			}
 			if latest.attempt != cursor.Attempt {
-				cursor = keyservice.PreviewCursor{Attempt: latest.attempt}
+				cursor = centerprotocol.PreviewCursor{Attempt: latest.attempt}
 				probe = false
 			}
 			delta := latest.text[cursor.Offset:]
@@ -145,7 +144,7 @@ func readResponseStream(ctx context.Context, reader io.Reader, sink previewPubli
 			if item == "" || event.ItemID != item || event.Index != index || updates == nil {
 				continue
 			}
-			if draft.Len()+len(event.Delta) > keyservice.MaxPreviewBytes {
+			if draft.Len()+len(event.Delta) > centerprotocol.MaxPreviewBytes {
 				item = ""
 				continue
 			}

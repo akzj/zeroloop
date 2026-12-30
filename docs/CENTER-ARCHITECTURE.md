@@ -79,6 +79,30 @@ Store 默认只开 Unix socket。显式提供 `-network-config` 才另外开 TLS
 - 审计记录注册、登录、来源变化、授权变化、派发拒绝、审批和发钥：操作者、对象、结果、原因、策略版本；不记录凭据、脚本或输出。关键状态变更与审计记录一起持久化，审计只能追加，攻击面需要时独立留存。审计持久化独立于事件提示。
 - 来源 IP 取实际对端或受信代理；默认记录变化，生产可配置允许出口。动作分「仅告警」「拒绝本次连接」「暂停派发」；确认泄露再撤销身份。无效外部认证不能触发自动撤销，防止恶意误封。暂停与撤销都以权威状态为准，不依赖通知到达。
 
+## 节点通信边界
+
+`pkg/transport.Channel` 只提供 Send、Receive 和 Close。WebSocket 适配器处理握手、子协议协商、文本帧和大小限制。每条通道允许一个读取者和多个发送者。底层不保存任务、邮箱进度或草稿，也不自动重放。节点身份验证和撤销复核仍由接入层负责。
+
+Worker 与 Center 共用一条双向 `zeroloop.worker` 连接。协议层使用 `kind`、`method`、`id` 和 `payload` 分派。请求 ID 的有效范围为当前连接、方向和方法。`pkg/rpc.Pending` 只匹配本轮连接上尚未结束的调用。断线清理等待者，旧连接的迟到响应不能完成新调用。
+
+| 方法 | 帧类型 | 事实和恢复依据 |
+| --- | --- | --- |
+| `inbox` | request / response | Worker 确认已持久化的连续前缀，Center 依 Store 水位继续投递 |
+| `context` | request / response | 状态、控制和压缩请求由 Agent 引擎处理。超时后查询状态，连接层不重试操作 |
+| `agent.state` | event | 临时观察通知，允许丢失。页面重连后重新获取快照 |
+| `reply.preview` | stream / response | Worker 持有草稿和已确认偏移，Center 持有短期密文块。[预览协议](WORKER-INFERENCE.md#viewer-回答预览)负责续传 |
+
+### Executor 调度通道
+
+Worker 与 Executor 共用 `transport.Channel` 的收发、消息边界和关闭语义。一次 Send 对应一次 Receive，单个读取者按顺序接收完整消息，多个发送者可以并发写入。Close 需要唤醒阻塞中的收发。写入成功只说明消息交给了传输层。
+
+- Executor 通过 `WebSocketDialer` 建立连接并协商平滑轮换能力，随后由 `Client.RunChannel` 接管。Center 在 HTTPS 入口验证客户端证书，`Handler.ServeChannel` 在建立调度会话前再次校验 Principal，收发时复核节点资格。替换传输实现需要提供同等的身份验证和保密性。
+- `centerprotocol/executor_wire.go` 定义派发帧和回执。Worker 的 RPC 使用连接内请求 ID，Executor 的结果确认使用跨连接稳定的 `job_id` 和 `dispatch_id`。Executor 保留现有消息格式。协议层在任何通道上都检查大小限制，任务派发上限为 2 MiB，回执上限为 2 KiB。
+- 只有匹配当前派发的 cancel 帧能触发该任务的远程取消信号。通道断开时，Center 将无法确认的派发标为结果未知。Executor 在下次连接上先补交已保存的结果，收到匹配的确认后再清理 outbox。重连本身不会触发重新执行。
+- 续证时支持 drain 的对端会停止领取后续任务，在当前结果确认后完成轮换。通道关闭时读写协程退出，调度会话由 Center 释放。
+
+此次 Worker 帧格式替换了 `zeroloop.worker.v4`，旧版 Center 与新版 Worker 无法互连。升级时在维护窗口成组切换 Center 和 Worker，同步更新 Viewer、Key Service 和 Web。回滚时恢复整组匹配版本。Executor 的线协议未变。
+
 ## WebUI 聊天实时更新
 
 聊天区和工具侧栏共用一条 `GET /v1/workspaces/{ws}/agents/{agent}/events` SSE 连接。浏览器接收完整消息、送达水位和工具进度。重连使用 `Last-Event-ID` 或 `after` 恢复消息位置与送达水位，并重新获取工具快照。工具明文仍由 Viewer 提供。

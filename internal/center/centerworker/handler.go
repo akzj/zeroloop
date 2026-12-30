@@ -12,12 +12,17 @@ import (
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
-	"github.com/coder/websocket"
+	"github.com/akzj/zeroloop/pkg/rpc"
+	"github.com/akzj/zeroloop/pkg/transport"
+	"github.com/akzj/zeroloop/pkg/transport/websocket"
+	"github.com/akzj/zeroloop/protocol"
 )
 
 var ErrNoWorker = errors.New("no worker attached")
 
 type Hub struct {
+	State              func(context.Context, string, protocol.AgentStateChange)
+	Preview            func(context.Context, string, centerprotocol.PreviewBlock) (int, error)
 	Monitor            *centeridentity.Monitor
 	Identity           *centeridentity.Authenticator
 	Relay              func(context.Context, string)
@@ -25,20 +30,20 @@ type Hub struct {
 	mu                 sync.Mutex
 	sessions           map[string]*session
 }
+
 type session struct {
 	principal centeridentity.Principal
-	conn      *websocket.Conn
+	conn      transport.Channel
 	send      chan delivery
 	closed    chan struct{}
-
-	contextMu      sync.Mutex
-	contextID      uint64
-	contextPending map[uint64]chan centerprotocol.WorkerContextReply
+	pending   *rpc.Pending[centerprotocol.WorkerContextReply]
 }
+
 type delivery struct {
 	batch  []centerprotocol.InboxDelivery
 	result chan deliveryResult
 }
+
 type deliveryResult struct {
 	through uint64
 	err     error
@@ -62,19 +67,15 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "node not admitted", http.StatusForbidden)
 		return
 	}
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{centerprotocol.WorkerSubprotocol}})
+	conn, _, err := websocket.Accept(w, r, 192<<10, centerprotocol.WorkerSubprotocol)
 	if err != nil {
 		return
 	}
-	defer conn.CloseNow()
-	if conn.Subprotocol() != centerprotocol.WorkerSubprotocol {
-		return
-	}
-	conn.SetReadLimit(64 << 10)
+	defer conn.Close()
 	id := principal.Node().ID
 	s := &session{
 		principal: principal, conn: conn, send: make(chan delivery), closed: make(chan struct{}),
-		contextPending: make(map[uint64]chan centerprotocol.WorkerContextReply),
+		pending: rpc.NewPending[centerprotocol.WorkerContextReply](16),
 	}
 	h.mu.Lock()
 	if h.sessions[id] != nil {
@@ -92,6 +93,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		h.mu.Lock()
 		delete(h.sessions, id)
+		s.pending.Close()
 		close(s.closed)
 		h.mu.Unlock()
 		if h.ConnectionsChanged != nil {
@@ -114,38 +116,51 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer tick.Stop()
 		recheck = tick.C
 	}
-	receipts := make(chan centerprotocol.WorkerReceipt)
+	receipts := make(chan receipt)
+	// Do not hold up inbox ACKs or RPC replies behind a Store lookup.
+	observations := make(chan centerprotocol.WorkerFrame, 64)
+	go h.observe(ctx, id, conn, observations)
 	go func() {
 		defer close(receipts)
 		for {
-			kind, data, err := conn.Read(ctx)
-			if err != nil || kind != websocket.MessageText {
+			data, err := conn.Receive(ctx)
+			if err != nil {
 				return
 			}
-			var frame struct {
-				centerprotocol.WorkerReceipt
-				centerprotocol.WorkerContextReply
-			}
-			if json.Unmarshal(data, &frame) != nil {
+			frame, err := centerprotocol.ParseWorker(data)
+			if err != nil || h.Identity.Recheck(ctx, principal) != nil {
 				return
 			}
-			if err := h.Identity.Recheck(ctx, principal); err != nil {
-				return
-			}
-			if frame.RequestID != 0 {
-				s.receiveContext(frame.WorkerContextReply)
-				continue
-			}
-			if frame.WorkspaceID == "" {
-				return
-			}
-			select {
-			case receipts <- frame.WorkerReceipt:
-			case <-ctx.Done():
+			switch {
+			case frame.Kind == "response" && frame.Method == centerprotocol.ContextMethod:
+				var reply centerprotocol.WorkerContextReply
+				if len(data) > 64<<10 || json.Unmarshal(frame.Payload, &reply) != nil {
+					return
+				}
+				s.pending.Resolve(frame.ID, reply)
+			case frame.Kind == "response" && frame.Method == centerprotocol.InboxMethod:
+				ack := receipt{id: frame.ID}
+				if json.Unmarshal(frame.Payload, &ack.value) != nil {
+					return
+				}
+				select {
+				case receipts <- ack:
+				case <-ctx.Done():
+					return
+				}
+			case frame.Kind == "event" && frame.Method == centerprotocol.StateMethod && len(data) <= 2048,
+				frame.Kind == "stream" && frame.Method == centerprotocol.PreviewMethod:
+				select {
+				case observations <- frame:
+				default:
+				}
+			default:
 				return
 			}
 		}
 	}()
+	var batchID uint64
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -163,7 +178,8 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				req.result <- deliveryResult{err: err}
 				return
 			}
-			through, err := deliver(ctx, conn, receipts, req.batch)
+			batchID++
+			through, err := deliver(ctx, conn, receipts, batchID, req.batch)
 			req.result <- deliveryResult{through: through, err: err}
 			if err != nil {
 				return
@@ -172,20 +188,22 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func deliver(ctx context.Context, conn *websocket.Conn, receipts <-chan centerprotocol.WorkerReceipt, batch []centerprotocol.InboxDelivery) (uint64, error) {
+type receipt struct {
+	id    uint64
+	value centerprotocol.WorkerReceipt
+}
+
+func deliver(ctx context.Context, conn transport.Channel, receipts <-chan receipt, id uint64, batch []centerprotocol.InboxDelivery) (uint64, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	data, err := json.Marshal(batch)
-	if err != nil {
-		return 0, err
-	}
-	if err := conn.Write(ctx, websocket.MessageText, data); err != nil {
+	if err := centerprotocol.SendWorker(ctx, conn, "request", centerprotocol.InboxMethod, id, batch); err != nil {
 		return 0, err
 	}
 	select {
-	case ack, ok := <-receipts:
+	case response, ok := <-receipts:
+		ack := response.value
 		first, last := batch[0], batch[len(batch)-1]
-		if !ok || ack.WorkspaceID != first.WorkspaceID || ack.Through < first.WorkspaceSeq || ack.Through > last.WorkspaceSeq {
+		if !ok || response.id != id || ack.WorkspaceID != first.WorkspaceID || ack.Through < first.WorkspaceSeq || ack.Through > last.WorkspaceSeq {
 			return 0, errors.New("worker inbox did not acknowledge delivery")
 		}
 		return ack.Through, nil
@@ -233,5 +251,37 @@ func (h *Hub) Deliver(ctx context.Context, worker string, batch []centerprotocol
 			return 0, err
 		}
 		return 0, ErrNoWorker
+	}
+}
+
+func (h *Hub) observe(ctx context.Context, worker string, conn transport.Channel, frames <-chan centerprotocol.WorkerFrame) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case f := <-frames:
+			switch f.Method {
+			case centerprotocol.StateMethod:
+				var update protocol.AgentStateChange
+				if h.State != nil && json.Unmarshal(f.Payload, &update) == nil {
+					h.State(ctx, worker, update)
+				}
+			case centerprotocol.PreviewMethod:
+				var block centerprotocol.PreviewBlock
+				if h.Preview == nil || json.Unmarshal(f.Payload, &block) != nil || !block.Valid() {
+					continue
+				}
+				offset, err := h.Preview(ctx, worker, block)
+				if err != nil {
+					continue
+				}
+				write, stop := context.WithTimeout(ctx, time.Second)
+				err = centerprotocol.SendWorker(write, conn, "response", centerprotocol.PreviewMethod, f.ID, offset)
+				stop()
+				if err != nil {
+					return
+				}
+			}
+		}
 	}
 }

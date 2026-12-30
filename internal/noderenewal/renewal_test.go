@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -150,13 +151,23 @@ func TestWorkerRenewalDuringInboxDelivery(t *testing.T) {
 		}
 		msg := centerprotocol.InboxDelivery{ChatRef: centerprotocol.ChatRef{WorkspaceID: "ws", AgentID: "a"},
 			Event: protocol.Event{ID: strconv.FormatUint(seq, 10), WorkspaceSeq: seq, AgentSeq: seq}}
-		if err := wsjson.Write(ctx, conn, []centerprotocol.InboxDelivery{msg}); err != nil {
+		frame, err := centerprotocol.WorkerMessage("request", centerprotocol.InboxMethod, seq, []centerprotocol.InboxDelivery{msg})
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if err := wsjson.Write(ctx, conn, frame); err != nil {
 			t.Error(err)
 			return
 		}
 		var ack centerprotocol.WorkerReceipt
-		if err := wsjson.Read(ctx, conn, &ack); err != nil {
+		var reply centerprotocol.WorkerFrame
+		if err := wsjson.Read(ctx, conn, &reply); err != nil {
 			t.Error(err)
+			return
+		}
+		if reply.ID != seq || reply.Kind != "response" || reply.Method != centerprotocol.InboxMethod || json.Unmarshal(reply.Payload, &ack) != nil {
+			t.Error("invalid receipt")
 			return
 		}
 		receipts <- ack.Through
@@ -342,7 +353,7 @@ func TestCertificateRenewalAndDrainOverMTLS(t *testing.T) {
 
 	started, release := make(chan struct{}), make(chan struct{})
 	var executions atomic.Int64
-	client := &centerexecutor.Client{HTTP: &http.Client{Transport: transport}, BaseURL: center.URL,
+	client := &centerexecutor.Client{Dial: centerexecutor.WebSocketDialer(&http.Client{Transport: transport}, center.URL),
 		Verify: func(centertask.Payload, []byte) error { return nil },
 		Execute: func(ctx context.Context, offer centerexecutor.Offer, _ centertask.Payload) (centerprotocol.Result, error) {
 			executions.Add(1)

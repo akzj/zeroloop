@@ -1,21 +1,29 @@
 package centerworker
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/retry"
+	"github.com/akzj/zeroloop/pkg/rpc"
+	"github.com/akzj/zeroloop/pkg/transport"
+	"github.com/akzj/zeroloop/pkg/transport/websocket"
 	"github.com/akzj/zeroloop/protocol"
-	"github.com/coder/websocket"
 )
 
+type peer struct {
+	conn    transport.Channel
+	pending *rpc.Pending[int]
+}
+
 type Client struct {
+	active             atomic.Pointer[peer]
 	HTTP               *http.Client
 	BaseURL            string
 	Post               func(context.Context, centerprotocol.InboxDelivery) error
@@ -63,23 +71,20 @@ func (c *Client) Run(ctx context.Context) error {
 		changed = c.CertificateChanged()
 		c.HTTP.CloseIdleConnections()
 	}
-	conn, response, err := websocket.Dial(ctx, c.BaseURL+centerprotocol.WorkerPath, &websocket.DialOptions{
-		HTTPClient: c.HTTP, Subprotocols: []string{centerprotocol.WorkerSubprotocol},
-	})
+	conn, _, err := websocket.Dial(ctx, c.HTTP, c.BaseURL+centerprotocol.WorkerPath, (64<<10)*centerprotocol.MaxInboxBatch+1024, centerprotocol.WorkerSubprotocol)
 	if err != nil {
-		if response != nil && response.StatusCode >= 400 && response.StatusCode < 500 {
+		if errors.Is(err, websocket.ErrProtocol) {
 			return err
 		}
 		return &transportError{err}
 	}
-	defer conn.CloseNow()
+	defer conn.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	if conn.Subprotocol() != centerprotocol.WorkerSubprotocol {
-		return errors.New("invalid worker protocol")
-	}
-	conn.SetReadLimit((64 << 10) * centerprotocol.MaxInboxBatch)
-	requests := make(chan centerprotocol.WorkerContextRequest, 8)
+	current := &peer{conn: conn, pending: rpc.NewPending[int](64)}
+	c.active.Store(current)
+	defer func() { c.active.CompareAndSwap(current, nil); current.pending.Close() }()
+	requests := make(chan queryRequest, 8)
 	go c.serveContext(ctx, conn, requests)
 	// Interrupt only the read. A batch already being persisted can still be acknowledged.
 	readCtx, stopReading := context.WithCancel(ctx)
@@ -94,27 +99,41 @@ func (c *Client) Run(ctx context.Context) error {
 		}()
 	}
 	for {
-		kind, data, err := conn.Read(readCtx)
+		data, err := conn.Receive(readCtx)
 		if err != nil {
+			if errors.Is(err, websocket.ErrProtocol) {
+				return err
+			}
 			return &transportError{err}
 		}
-		data = bytes.TrimSpace(data)
-		if kind != websocket.MessageText || len(data) == 0 {
-			return errors.New("invalid worker frame")
+		frame, err := centerprotocol.ParseWorker(data)
+		if err != nil {
+			return err
 		}
-		if data[0] == '{' {
+		switch {
+		case frame.Kind == "response" && frame.Method == centerprotocol.PreviewMethod:
+			var offset int
+			if json.Unmarshal(frame.Payload, &offset) != nil || offset < 0 || offset > centerprotocol.MaxPreviewBytes {
+				return errors.New("invalid preview receipt")
+			}
+			current.pending.Resolve(frame.ID, offset)
+			continue
+		case frame.Kind == "request" && frame.Method == centerprotocol.ContextMethod:
 			var query centerprotocol.WorkerContextRequest
-			if json.Unmarshal(data, &query) != nil || query.RequestID == 0 || query.Workspace == "" || len(query.Agents) == 0 || len(query.Agents) > centerprotocol.MaxContextAgents {
+			if json.Unmarshal(frame.Payload, &query) != nil || query.Workspace == "" || len(query.Agents) == 0 || len(query.Agents) > centerprotocol.MaxContextAgents {
 				return errors.New("invalid worker context request")
 			}
 			select {
-			case requests <- query:
+			case requests <- queryRequest{frame.ID, query}:
 			default:
 			}
 			continue
+		case frame.Kind == "request" && frame.Method == centerprotocol.InboxMethod:
+		default:
+			return errors.New("unexpected worker method")
 		}
 		var batch []centerprotocol.InboxDelivery
-		if json.Unmarshal(data, &batch) != nil || !centerprotocol.ValidInboxBatch(batch) {
+		if json.Unmarshal(frame.Payload, &batch) != nil || !centerprotocol.ValidInboxBatch(batch) {
 			return errors.New("invalid worker inbox batch")
 		}
 		ack := centerprotocol.WorkerReceipt{WorkspaceID: batch[0].WorkspaceID}
@@ -128,9 +147,8 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 		cancel()
 		if ack.Through != 0 {
-			raw, _ := json.Marshal(ack)
 			writeCtx, cancel := context.WithTimeout(ctx, time.Second)
-			writeErr := conn.Write(writeCtx, websocket.MessageText, raw)
+			writeErr := centerprotocol.SendWorker(writeCtx, conn, "response", centerprotocol.InboxMethod, frame.ID, ack)
 			cancel()
 			if writeErr != nil {
 				return &transportError{writeErr}
@@ -142,14 +160,19 @@ func (c *Client) Run(ctx context.Context) error {
 	}
 }
 
-func (c *Client) serveContext(ctx context.Context, conn *websocket.Conn, requests <-chan centerprotocol.WorkerContextRequest) {
+type queryRequest struct {
+	id uint64
+	centerprotocol.WorkerContextRequest
+}
+
+func (c *Client) serveContext(ctx context.Context, conn transport.Channel, requests <-chan queryRequest) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case query := <-requests:
 			readCtx, cancel := context.WithTimeout(ctx, time.Second)
-			reply := centerprotocol.WorkerContextReply{RequestID: query.RequestID}
+			reply := centerprotocol.WorkerContextReply{}
 			if query.Action != "" {
 				if c.Control != nil && !query.Compact && (query.Action == "status" || len(query.Agents) == 1) {
 					for _, id := range query.Agents {
@@ -167,12 +190,29 @@ func (c *Client) serveContext(ctx context.Context, conn *websocket.Conn, request
 				reply.Usage = c.InspectContext(readCtx, query.Workspace, query.Agents)
 			}
 			cancel()
-			message, err := json.Marshal(reply)
-			if err == nil {
-				writeCtx, cancel := context.WithTimeout(ctx, time.Second)
-				_ = conn.Write(writeCtx, websocket.MessageText, message)
-				cancel()
-			}
+			writeCtx, cancel := context.WithTimeout(ctx, time.Second)
+			_ = centerprotocol.SendWorker(writeCtx, conn, "response", centerprotocol.ContextMethod, query.id, reply)
+			cancel()
 		}
 	}
+}
+
+func (c *Client) PublishState(ctx context.Context, state protocol.AgentStateChange) error {
+	peer := c.active.Load()
+	if peer == nil {
+		return rpc.ErrClosed
+	}
+	return centerprotocol.SendWorker(ctx, peer.conn, "event", centerprotocol.StateMethod, 0, state)
+}
+
+func (c *Client) SendPreview(ctx context.Context, block centerprotocol.PreviewBlock) (int, error) {
+	peer := c.active.Load()
+	if peer == nil {
+		return 0, rpc.ErrClosed
+	}
+	return peer.pending.Call(ctx, func(id uint64) error {
+		write, stop := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer stop()
+		return centerprotocol.SendWorker(write, peer.conn, "stream", centerprotocol.PreviewMethod, id, block)
+	})
 }

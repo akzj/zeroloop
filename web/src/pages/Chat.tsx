@@ -3,7 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { MessageMarkdown } from './MessageMarkdown'
 import { Usage } from './Usage'
 import { AgentJobs } from '../layout/JobControls'
-import { stopAndCancel, agentControl, type AgentSnapshot, compactAgent, getImageKey, getImageViewer, postMessage, readViewerMessage, type MessageContent } from '../api'
+import { stopAndCancel, agentControl, type AgentSnapshot, type ChatMessage, compactAgent, getImageKey, getImageViewer, postMessage, readViewerMessage, type MessageContent } from '../api'
 import { prepareImages, type SealedImages } from '../imageBundle'
 import type { AgentEvents } from '../layout/useAgentEvents'
 import { useCatalog } from '../layout/catalog'
@@ -12,6 +12,7 @@ import { AgentStateBadge } from '../layout/AgentStateBadge'
 import { agentStateKey, type AgentState } from '../layout/useAgentStates'
 import styles from './Chat.module.css'
 import { checkViewerLogin } from '../viewerLogin'
+import { replyRows } from './transcript'
 import { subscribeReply } from './subscribeReply'
 import { chatAction } from './chatAction'
 
@@ -262,34 +263,11 @@ function Conversation({ workspace, agent, name, state, events, snapshot }: {
           </div>
         )}
         <div className={styles.messages} role="log" aria-label="Messages">
-          {messages.map((message, index) => {
-            const [sender, avatar] = {
-              user: [message.from_agent ?? 'You', message.from_agent ? '↳' : 'Y'],
-              assistant: [name, '✦'],
-              system: ['System', '!'],
-            }[message.kind]
-            return (
-              <article key={message.id} className={styles[message.kind]}>
-                <header className={styles.kind}>
-                  <span className={styles.avatar} aria-hidden="true">{avatar}</span>
-                  <strong>{sender}</strong>
-                  {message.delivery === 'pending' && <span className={styles.queued}>Queued</span>}
-                  <time dateTime={message.at} title={new Date(message.at).toLocaleString()}>
-                    {new Date(message.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
-                  </time>
-                </header>
-                {message.kind === 'system' || message.from_agent ? (
-                  <MessageMarkdown preserveLineBreaks={message.kind === 'user'}>{message.text}</MessageMarkdown>
-                ) : message.images?.format === 4 && viewer ? (
-                  <PrivateMessage eager={index >= messages.length - 4} user={message.kind === 'user'} url={`${viewer}/images/${[workspace, agent, message.id].map(encodeURIComponent).join('/')}`} />
-                ) : <span className={styles.messageStatus}>{sendError ? 'Message unavailable' : 'Loading message…'}</span>}
-              </article>
-            )
-          })}
-          {state === 'running' && viewer && (
-            <StreamingReply key={messages.findLast(m => m.kind === 'assistant')?.id ?? ''}
-              viewer={viewer} workspace={workspace} agent={agent} name={name} />
-          )}
+          {replyRows(messages, !loading && !!viewer).map(({ message, key }, index) => (
+            <MessageRow key={key} message={message} eager={index >= messages.length - 4}
+              viewer={viewer} workspace={workspace} agent={agent} name={name}
+              state={message ? undefined : state} unavailable={!!sendError} />
+          ))}
         </div>
       </div>
 
@@ -357,12 +335,15 @@ function LocalImage({ file, disabled, remove }: { file: File; disabled: boolean;
   </button>
 }
 
-function PrivateMessage({ url, user, eager }: { url: string; user: boolean; eager: boolean }) {
+function PrivateMessage({ url, user, eager, draft }: {
+  url: string; user: boolean; eager: boolean; draft: string
+}) {
   const immediate = useRef(eager)
   const container = useRef<HTMLDivElement>(null)
   const [content, setContent] = useState<MessageContent | 'login' | 'failed' | null>(null)
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
+    if (!url) return
     const controller = new AbortController()
     function load() {
       void readViewerMessage(url, controller.signal).then(data => {
@@ -394,19 +375,21 @@ function PrivateMessage({ url, user, eager }: { url: string; user: boolean; eage
     return () => window.removeEventListener('focus', retry)
   }, [content])
 
+  // Keep the same Markdown subtree while the Viewer fetch is pending.
+  const body = content ?? (draft && attempt === 0 ? { text: draft, images: [] } : null)
   return <div ref={container} className={styles.messageBody}>
-    {!content ? <span className={styles.messageStatus} role="status">Loading message…</span>
-      : typeof content === 'string' ? (
+    {!body ? <span className={styles.messageStatus} role="status">Loading message…</span>
+      : typeof body === 'string' ? (
         <div className={styles.messageStatus}>
-          {content === 'login' ? 'Sign in to read this message.' : 'Could not load this message.'}
+          {body === 'login' ? 'Sign in to read this message.' : 'Could not load this message.'}
           <a href={url} target="_blank" rel="noopener noreferrer">Open in Viewer</a>
           <button type="button" onClick={retry}>Retry</button>
         </div>
       ) : <>
-        {content.text && <MessageMarkdown preserveLineBreaks={user}>{content.text}</MessageMarkdown>}
-        {content.images.length > 0 && (
+        {body.text && <MessageMarkdown preserveLineBreaks={user}>{body.text}</MessageMarkdown>}
+        {body.images.length > 0 && (
           <div className={styles.gallery}>
-            {content.images.map((src, index) => (
+            {body.images.map((src, index) => (
               <a key={index} href={url} target="_blank" rel="noopener noreferrer" title="Open in Viewer">
                 <img src={src} alt={`Attachment ${index + 1}`} loading="lazy" />
               </a>
@@ -417,18 +400,52 @@ function PrivateMessage({ url, user, eager }: { url: string; user: boolean; eage
   </div>
 }
 
-function StreamingReply({ viewer, workspace, agent, name }: { viewer: string; workspace: string; agent: string; name: string }) {
+function MessageRow({ message, eager, viewer, workspace, agent, name, state, unavailable }: {
+  message?: ChatMessage; eager: boolean; viewer: string; workspace: string; agent: string
+  name: string; state?: AgentState; unavailable: boolean
+}) {
   const [draft, setDraft] = useState('')
-  useEffect(() => subscribeReply(viewer, workspace, agent, setDraft), [viewer, workspace, agent])
-  if (!draft) return null
+  const [complete, setComplete] = useState(false)
+  const live = !message && state === 'running'
+  useEffect(() => {
+    if (!live) return
+    return subscribeReply(viewer, workspace, agent, text => {
+      setComplete(false)
+      setDraft(text)
+    }, () => setComplete(true))
+  }, [live, viewer, workspace, agent])
+
+  // Clear and the transcript travel over independent streams. Bound the
+  // handoff in case a generation ends without producing a durable message.
+  const finishing = !!draft && (complete || !live)
+  useEffect(() => {
+    if (!finishing) return
+    const timer = window.setTimeout(() => setDraft(''), 3000)
+    return () => window.clearTimeout(timer)
+  }, [finishing])
+  if (!message && (!draft || (!live && state !== 'waiting'))) return null
+  const kind = message?.kind ?? 'assistant'
+  const [sender, avatar] = {
+    user: [message?.from_agent ?? 'You', message?.from_agent ? '↳' : 'Y'],
+    assistant: [name, '✦'],
+    system: ['System', '!'],
+  }[kind]
   return (
-    <article className={styles.assistant} aria-busy="true">
+    <article className={styles[kind]} aria-busy={message ? undefined : true}>
       <header className={styles.kind}>
-        <span className={styles.avatar} aria-hidden="true">✦</span>
-        <strong>{name}</strong>
-        <span className={styles.queued}>Writing…</span>
+        <span className={styles.avatar} aria-hidden="true">{avatar}</span>
+        <strong>{sender}</strong>
+        {message?.delivery === 'pending' && <span className={styles.queued}>Queued</span>}
+        {message ? <time dateTime={message.at} title={new Date(message.at).toLocaleString()}>
+          {new Date(message.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}
+        </time> : <span className={styles.queued}>{finishing ? 'Finishing…' : 'Writing…'}</span>}
       </header>
-      <MessageMarkdown>{draft}</MessageMarkdown>
+      {message && (kind === 'system' || message.from_agent) ? (
+        <MessageMarkdown preserveLineBreaks={kind === 'user'}>{message.text}</MessageMarkdown>
+      ) : (!message || message.images?.format === 4) && viewer ? (
+        <PrivateMessage eager={eager} user={kind === 'user'} draft={draft}
+          url={message ? `${viewer}/images/${[workspace, agent, message.id].map(encodeURIComponent).join('/')}` : ''} />
+      ) : <span className={styles.messageStatus}>{unavailable ? 'Message unavailable' : 'Loading message…'}</span>}
     </article>
   )
 }

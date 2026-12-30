@@ -21,11 +21,15 @@ type previewPublisher interface {
 
 type draftUpdate struct{ attempt, text string }
 
+const previewInterval = time.Second / 30
+
 // Keep the local prefix for recovery, but only send unacknowledged bytes.
-// A lost HTTP response triggers an empty probe before retransmission.
+// A lost receipt triggers an empty probe before retransmission.
 func publishStream(ctx context.Context, sink previewPublisher, ref centerprotocol.ChatRef, updates <-chan draftUpdate, done chan<- struct{}) {
 	defer close(done)
 	var latest draftUpdate
+	var source string
+	var blocks int
 	var cursor centerprotocol.PreviewCursor
 	var probe bool
 	var last time.Time
@@ -34,7 +38,7 @@ func publishStream(ctx context.Context, sink previewPublisher, ref centerprotoco
 		defer cancel()
 		return sink.PublishPreview(c, draftFrame{ChatRef: ref, PreviewCursor: cursor, Delta: delta, Clear: clear})
 	}
-	tick := time.NewTicker(300 * time.Millisecond)
+	tick := time.NewTicker(previewInterval)
 	defer tick.Stop()
 	for {
 		select {
@@ -50,12 +54,22 @@ func publishStream(ctx context.Context, sink previewPublisher, ref centerprotoco
 			if latest.text == "" {
 				continue
 			}
-			if latest.attempt != cursor.Attempt {
+			if latest.attempt != source {
+				source, blocks = latest.attempt, 0
 				cursor = centerprotocol.PreviewCursor{Attempt: latest.attempt}
 				probe = false
 			}
+			// A sustained 30 Hz stream fills the bounded draft in ~137s.
+			// Start the next preview with a complete snapshot, then resume deltas.
+			if blocks >= centerprotocol.MaxPreviewBlocks && cursor.Offset < len(latest.text) {
+				cursor = centerprotocol.PreviewCursor{Attempt: rand.Text()}
+				blocks = 0
+			}
 			delta := latest.text[cursor.Offset:]
 			if probe {
+				if time.Since(last) < 300*time.Millisecond {
+					continue
+				}
 				delta = ""
 			} else if delta == "" && time.Since(last) < 5*time.Second {
 				continue
@@ -64,6 +78,9 @@ func publishStream(ctx context.Context, sink previewPublisher, ref centerprotoco
 			last = time.Now()
 			probe = err != nil
 			if !probe && n >= 0 && n <= len(latest.text) && (n == len(latest.text) || utf8.RuneStart(latest.text[n])) {
+				if n > cursor.Offset {
+					blocks++
+				}
 				cursor.Offset = n
 			}
 		}

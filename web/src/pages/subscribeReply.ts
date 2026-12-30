@@ -17,7 +17,8 @@ async function previewKey(url: string, signal: AbortSignal) {
 
 // A cursor advances only after successful authentication of a complete block.
 // The Center carries ciphertext. Only the trusted Viewer can grant its draft key.
-export function subscribeReply(viewer: string, workspace: string, agent: string, update: (text: string) => void) {
+export function subscribeReply(viewer: string, workspace: string, agent: string, update: (text: string) => void,
+  onComplete: () => void = () => update('')) {
   const ws = encodeURIComponent(workspace)
   const id = encodeURIComponent(agent)
   const url = `/v1/workspaces/${ws}/agents/${id}/reply-stream`
@@ -51,9 +52,10 @@ export function subscribeReply(viewer: string, workspace: string, agent: string,
       if (active !== stream) return
       const frame = JSON.parse(data)
       if (frame.clear === true) {
+        const hadDraft = !!text
         reset()
         key = undefined
-        update('')
+        if (hadDraft) onComplete()
         return
       }
       if (typeof frame.attempt !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(frame.attempt)

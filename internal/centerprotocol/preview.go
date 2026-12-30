@@ -2,7 +2,10 @@ package centerprotocol
 
 import "fmt"
 
-const MaxPreviewBytes = 128 << 10
+const (
+	MaxPreviewBytes  = 128 << 10
+	MaxPreviewBlocks = 4096
+)
 
 type PreviewCursor struct {
 	Attempt string `json:"attempt"`

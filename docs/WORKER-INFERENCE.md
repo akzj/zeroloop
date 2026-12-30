@@ -57,11 +57,11 @@ Compose 开发环境在上述两个 token 配置项都缺失时写入 `model_aut
 
 Worker 对普通 Responses 推理请求启用 `stream: true`。只取助手消息的 `response.output_text.delta` 作为草稿，排除推理和工具参数。收到 `response.completed` 后才按原流程校验完整响应、计量并加密交付。流中断会清除草稿，按原模型错误策略处理。网关直接返回 JSON 时仍可交付完整回复。Chat Completions 和压缩请求保持原有方式。
 
-每个助手输出项拥有独立随机的 `attempt` 和 AES-256 预览密钥。Worker 每 300 毫秒合并一次文本，使用 AES-GCM 和随机 nonce 加密未确认的后缀。附加认证数据绑定 Workspace、Agent、attempt 和增量起始 UTF-8 字节偏移。Worker 每 30 秒向 Key Service 续期一次临时密钥，登记有效期为 60 秒。Key Service 仅在内存中保留预览密钥，校验 Worker 的当前分配和 Viewer 请求中的所有者身份。临时密钥不能解密正式消息。
+每个助手输出项拥有独立随机的 `attempt` 和 AES-256 预览密钥。Worker 以 30 Hz（约 33 毫秒一次）合并新增文本。没有新增文本时仅按需保活，慢回执期间累积后续文本，回执失败后至少等待 300 毫秒再探测。达到 4096 块后若仍有新增内容，Worker 用新 `attempt` 从完整草稿重新开始，再继续发送增量。实际刷新速度受上游输出、回执延迟和浏览器渲染限制。Worker 使用 AES-GCM 和随机 nonce 加密未确认的后缀。附加认证数据绑定 Workspace、Agent、attempt 和增量起始 UTF-8 字节偏移。Worker 每 30 秒向 Key Service 续期一次临时密钥，登记有效期为 60 秒。Key Service 仅在内存中保留预览密钥，校验 Worker 的当前分配和 Viewer 请求中的所有者身份。临时密钥不能解密正式消息。
 
 Worker 通过共享 WebSocket 发送 `reply.preview` 流。Center 按 Workspace、Agent、所有者、Worker 和 attempt 区分草稿，仅当起始偏移与当前长度相等时追加密文块。重复和跳号均返回下一字节位置。丢失回执后 Worker 先用空帧查询位置。Center 丢失缓存时返回零，Worker 从当前推理的本地草稿恢复。每个 Center 在内存中最多保留 256 个草稿，每个最多 4096 块和 128 KiB 原文对应的密文。结束时发送清除帧，失联 15 秒后自动过期。草稿不进入 Store、聊天记录或模型上下文。
 
-聊天页在 Agent 运行时订阅 Center 的 `GET /v1/workspaces/{ws}/agents/{agent}/reply-stream`。新增密文唤醒 SSE 订阅，空闲时每 8 秒复查登录会话、归属并发心跳。浏览器按 `?attempt=a&offset=6` 续传，只有解密验证成功才推进游标。页面刷新、回答切换或游标未对齐密文块时，从头接收当前草稿。收到 `clear: true` 后丢弃草稿。
+聊天页在 Agent 运行时订阅 Center 的 `GET /v1/workspaces/{ws}/agents/{agent}/reply-stream`。新增密文唤醒 SSE 订阅，空闲时每 8 秒复查登录会话、归属并发心跳。浏览器按 `?attempt=a&offset=6` 续传，只有解密验证成功才推进游标。页面刷新、回答切换或游标未对齐密文块时，从头接收当前草稿。收到 `clear: true` 后立即重置预览游标和密钥。界面在同一消息行保留已显示的 Markdown 最多 3 秒，等待正式正文加载，避免预览消失后出现空白。正式正文优先，连接错误时清空实时预览。
 
 浏览器通过 Viewer 的 `GET /v1/replies/{workspace}/{agent}/keys/{attempt}` 直接获取当前预览密钥。仅允许配置的 `-message-origin` 和已登录的所有者。该来源的页面脚本能访问短期密钥和预览正文。浏览器将密钥导入 Web Crypto，仅允许解密，并定期重新获取授权。历史消息密钥仍只在 Viewer 内解封。不要经 Center 代理密钥响应。反向代理应关闭 SSE 缓冲。
 

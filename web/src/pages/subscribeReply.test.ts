@@ -16,7 +16,7 @@ const sealed = [
   'mEOCyCX0TSiKxnDcyba6lioXL7MO39qPMUZXW+/nz0eP',
 ]
 
-function fixture() {
+function fixture(onComplete?: () => void) {
   vi.useFakeTimers()
   vi.stubGlobal('window', globalThis)
   const streams: Source[] = []
@@ -37,7 +37,7 @@ function fixture() {
   const fetchKey = vi.fn(async () => new Response(new Uint8Array(32)))
   vi.stubGlobal('fetch', fetchKey)
   const drafts: string[] = []
-  const close = subscribeReply('https://viewer.test', 'ws', 'a', text => drafts.push(text))
+  const close = subscribeReply('https://viewer.test', 'ws', 'a', text => drafts.push(text), onComplete)
   return { close, drafts, streams, fetchKey }
 }
 
@@ -77,5 +77,18 @@ it('rejects ciphertext bound to a different attempt', async () => {
   streams[0].send('b', 0, 0)
   await vi.waitFor(() => expect(streams[0].close).toHaveBeenCalled())
   expect(drafts).toEqual([''])
+  close()
+})
+
+it('hands off a finished draft without blanking the Markdown, but clears on disconnect', async () => {
+  const complete = vi.fn()
+  const { streams, drafts, close } = fixture(complete)
+  const stream = streams[0]
+  stream.send('a', 0, 0)
+  stream.onmessage({ data: '{"clear":true}' })
+  await vi.waitFor(() => expect(complete).toHaveBeenCalledTimes(1))
+  expect(drafts).toEqual(['你'])
+  stream.onerror()
+  expect(drafts).toEqual(['你', ''])
   close()
 })

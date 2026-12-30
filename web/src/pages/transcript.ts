@@ -27,3 +27,17 @@ export function unseenPage(next: number | undefined, page: ChatPage): ChatPage |
   if (start > next) return null
   return start < next ? { ...page, messages: page.messages.slice(next - start) } : page
 }
+
+// The next local assistant message inherits the live row's key. User receipts
+// may be reordered around it, so a transcript index is not a stable identity.
+export function replyRows(messages: ChatMessage[], includeLive: boolean) {
+  let previous = ''
+  const rows: { key: string; message?: ChatMessage }[] = messages.map(message => {
+    if (message.kind !== 'assistant' || message.from_agent) return { key: `message:${message.id}`, message }
+    const key = `reply:${previous}`
+    previous = message.id
+    return { key, message }
+  })
+  if (includeLive) rows.push({ key: `reply:${previous}` })
+  return rows
+}

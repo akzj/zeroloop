@@ -172,3 +172,89 @@ func TestStreamDeltaLostAck(t *testing.T) {
 		}
 	})
 }
+
+func (p testPreviews) PublishPreview(ctx context.Context, f draftFrame) (int, error) {
+	select {
+	case p <- f:
+		return f.Offset + len(f.Delta), nil
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	}
+}
+
+func TestPreviewThirtyHz(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		updates := make(chan draftUpdate)
+		done := make(chan struct{})
+		frames := make(testPreviews, 64)
+		go publishStream(t.Context(), frames, centerprotocol.ChatRef{}, updates, done)
+		synctest.Wait()
+		// 120 input updates during one second, with no arrivals on tick boundaries.
+		for i := 1; i <= 120; i++ {
+			updates <- draftUpdate{"a", strings.Repeat("x", i)}
+			time.Sleep(time.Second/120 + time.Nanosecond)
+			synctest.Wait()
+		}
+		if len(frames) != 30 {
+			t.Fatalf("got %d frames per second", len(frames))
+		}
+		offset := 0
+		for len(frames) > 0 {
+			f := <-frames
+			if f.Offset != offset || f.Delta == "" {
+				t.Fatal(f)
+			}
+			offset += len(f.Delta)
+		}
+		if offset != 120 {
+			t.Fatal(offset)
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if len(frames) != 0 {
+			t.Fatal("idle stream sent frames")
+		}
+		close(updates)
+		<-done
+	})
+}
+
+func TestPreviewLongAnswer(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		updates := make(chan draftUpdate)
+		done := make(chan struct{})
+		frames := make(testPreviews, 2)
+		go publishStream(t.Context(), frames, centerprotocol.ChatRef{}, updates, done)
+		text := strings.Repeat("你", centerprotocol.MaxPreviewBlocks+2)
+		var next string
+		for n := 1; n <= centerprotocol.MaxPreviewBlocks+2; n++ {
+			updates <- draftUpdate{"a", text[:n*3]}
+			time.Sleep(previewInterval)
+			synctest.Wait()
+			if len(frames) != 1 {
+				t.Fatalf("missing frame %d", n)
+			}
+			f := <-frames
+			switch n {
+			case centerprotocol.MaxPreviewBlocks + 1:
+				next = f.Attempt
+				if next == "" || next == "a" || f.Offset != 0 || f.Delta != text[:n*3] {
+					t.Fatal("wrong rollover snapshot")
+				}
+			case centerprotocol.MaxPreviewBlocks + 2:
+				if f.Attempt != next || f.Offset != (n-1)*3 || f.Delta != "你" {
+					t.Fatal("delta did not resume")
+				}
+			default:
+				if f.Attempt != "a" || f.Offset != (n-1)*3 || f.Delta != "你" {
+					t.Fatal(n)
+				}
+			}
+		}
+		close(updates)
+		<-done
+		if f := <-frames; !f.Clear || f.Attempt != next {
+			t.Fatal("wrong attempt cleared")
+		}
+	})
+}

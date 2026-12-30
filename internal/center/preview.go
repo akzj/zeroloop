@@ -81,7 +81,7 @@ func (b *previewBroker) append(owner centerpolicy.Subject, worker string, p cent
 		b.drafts[ref] = d
 	}
 	if p.Offset == d.length && p.Size() > 0 {
-		if len(d.blocks) >= 4096 {
+		if len(d.blocks) >= centerprotocol.MaxPreviewBlocks {
 			return d.length, errors.New("draft block limit reached")
 		}
 		d.blocks = append(d.blocks, p)

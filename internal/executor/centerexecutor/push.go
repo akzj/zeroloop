@@ -2,77 +2,47 @@ package centerexecutor
 
 import (
 	"context"
-	"errors"
+	"sync"
+	"sync/atomic"
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/pkg/transport"
 )
 
 type readFrame func(context.Context) (centerprotocol.ExecutorFrame, error)
+type parallelChannel struct {
+	transport.Channel
+	slots int
+}
 
-type dispatchMessage struct {
-	frame     centerprotocol.ExecutorFrame
-	cancelled <-chan struct{}
+type serialWriter struct {
+	transport.Channel
+	mu sync.Mutex
+}
+
+func (w *serialWriter) Send(ctx context.Context, data []byte) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.Channel.Send(ctx, data)
+}
+
+// The session reader owns routing. Only the corresponding dispatch can
+// consume its result receipt or observe a cancellation.
+type dispatch struct {
+	file      bool
+	reporting atomic.Bool
+	stop      chan struct{}
+	once      sync.Once
+	ack       chan centerprotocol.ExecutorFrame
+	done      chan struct{}
 	err       error
 }
 
-type offerReader struct {
-	messages chan dispatchMessage
-	done     chan struct{}
-}
-
-// One reader routes cancellation while Execute runs or waits for its ACK.
-// Closing the channel never implies that the active job was cancelled.
-func newOfferReader(ctx context.Context, conn transport.Channel) *offerReader {
-	p := &offerReader{messages: make(chan dispatchMessage, 1), done: make(chan struct{})}
-	go func() {
-		defer close(p.done)
-		defer close(p.messages)
-		var job, dispatch string
-		var stop chan struct{}
-		for {
-			frame, err := centerprotocol.ReceiveExecutorFrame(ctx, conn)
-			msg := dispatchMessage{frame: frame, err: err}
-			if err == nil {
-				switch frame.Type {
-				case "offer":
-					job, dispatch = frame.JobID, frame.DispatchID
-					stop = make(chan struct{})
-					msg.cancelled = stop
-				case "cancel":
-					if stop != nil && job == frame.JobID && dispatch == frame.DispatchID {
-						close(stop)
-						stop = nil
-					}
-					continue
-				}
-			}
-			select {
-			case p.messages <- msg:
-			case <-ctx.Done():
-				return
-			}
-			if err != nil {
-				return
-			}
-		}
-	}()
-	return p
-}
-
-func (p *offerReader) next(ctx context.Context) (dispatchMessage, error) {
+func (d *dispatch) read(ctx context.Context) (centerprotocol.ExecutorFrame, error) {
 	select {
 	case <-ctx.Done():
-		return dispatchMessage{}, ctx.Err()
-	case msg, ok := <-p.messages:
-		if !ok {
-			return dispatchMessage{}, errors.New("executor channel closed")
-		}
-		return msg, msg.err
+		return centerprotocol.ExecutorFrame{}, ctx.Err()
+	case ack := <-d.ack:
+		return ack, nil
 	}
-}
-
-func (p *offerReader) read(ctx context.Context) (centerprotocol.ExecutorFrame, error) {
-	msg, err := p.next(ctx)
-	return msg.frame, err
 }

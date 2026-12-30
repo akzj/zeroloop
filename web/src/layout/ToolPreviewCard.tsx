@@ -1,3 +1,4 @@
+import { ownsJob, targetJobProgress } from './toolCallProgress'
 import { useEffect, useLayoutEffect, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { getOwnerJobDetails, type OwnerJobDetails, type ToolCall } from '../api'
@@ -86,7 +87,7 @@ export function ToolPreviewCard({ id, anchor, cardRef, call, workspace, agent, s
     >
       <div className={styles.previewTitle}>
         <strong>{call.name}</strong>
-        <span>{state}{exitCode !== undefined ? ` · Exit ${exitCode}` : ''}</span>
+        <span>{state}{!ownsJob(call) && targetJobProgress(call) && ` · Job: ${targetJobProgress(call)?.state}`}{exitCode !== undefined ? ` · Exit ${exitCode}` : ''}</span>
         <button type="button" aria-label="Close tool preview" onClick={onClose}>×</button>
       </div>
       {jobId && !call.job_cancel_requested && <CancelJob key={jobId} workspace={workspace} agent={agent}

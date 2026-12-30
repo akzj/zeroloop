@@ -105,3 +105,44 @@ func TestPushedJobStartsWithoutAcknowledgmentAndReceivesCancellation(t *testing.
 		t.Fatal(err)
 	}
 }
+
+func TestExecutorCapacityNegotiation(t *testing.T) {
+	for _, tc := range []struct {
+		protocol string
+		slots    int
+		drain    bool
+	}{
+		{"zeroloop.executor.parallel.v3", 16, true},
+		{"zeroloop.executor.parallel.v2", 8, true},
+		{"zeroloop.executor.parallel.v1", 4, true},
+		{"zeroloop.executor.drain.v1", 1, true},
+		{"zeroloop.executor", 1, false},
+	} {
+		t.Run(tc.protocol, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{tc.protocol}})
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer ws.CloseNow()
+				_, _, _ = ws.Read(r.Context())
+			}))
+			defer srv.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			ch, drain, err := WebSocketDialer(srv.Client(), srv.URL)(ctx, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ch.Close()
+			slots := 1
+			if parallel, ok := ch.(parallelChannel); ok {
+				slots = parallel.slots
+			}
+			if slots != tc.slots || drain != tc.drain {
+				t.Fatalf("slots=%d drain=%v", slots, drain)
+			}
+		})
+	}
+}

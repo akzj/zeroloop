@@ -12,13 +12,33 @@ import (
 )
 
 const (
-	ExecutorPath             = "/v1/executor"
-	ExecutorSubprotocol      = "zeroloop.executor"
-	ExecutorDrainSubprotocol = "zeroloop.executor.drain.v1"
-	ExecutorStartWindow      = 3 * time.Second
-	ExecutorFrameLimit       = 2 << 20
-	ExecutorReplyLimit       = 2048
+	ExecutorParallelSubprotocol = "zeroloop.executor.parallel.v3"
+	ExecutorParallelV2          = "zeroloop.executor.parallel.v2"
+	ExecutorFileSlots           = 8
+	ExecutorCombinedSlots       = ExecutorSlots + ExecutorFileSlots
+	ExecutorParallelV1          = "zeroloop.executor.parallel.v1"
+	ExecutorSlots               = 8
+	ExecutorPath                = "/v1/executor"
+	ExecutorSubprotocol         = "zeroloop.executor"
+	ExecutorDrainSubprotocol    = "zeroloop.executor.drain.v1"
+	ExecutorStartWindow         = 3 * time.Second
+	ExecutorFrameLimit          = 2 << 20
+	ExecutorReplyLimit          = 2048
 )
+
+// ExecutorCapacity must match the negotiated peer, including during rolling upgrades.
+func ExecutorCapacity(protocol string) int {
+	switch protocol {
+	case ExecutorParallelSubprotocol:
+		return ExecutorCombinedSlots
+	case ExecutorParallelV2:
+		return ExecutorSlots
+	case ExecutorParallelV1:
+		return 4
+	default:
+		return 1
+	}
+}
 
 type ExecutorFrame struct {
 	Type       string          `json:"type"`

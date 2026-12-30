@@ -57,6 +57,10 @@ Center、Store、Worker 和 Executor 使用标准库 slog 向标准错误输出 
 
 `exec_command.timeout_sec` 默认 600 秒，范围 1–7200 秒。该值由 Worker 签名。Executor 的 `-max-job-timeout` 默认 2 小时，超出本地限制的命令拒绝执行。旧版未指定超时的签名保留原先的 120 秒执行限制和 5 分钟回报期限。
 
+Center 与 Executor 协商 `zeroloop.executor.parallel.v3` 时，单连接支持 8 个命令和独立的 8 个文件操作。只有命令计入 Workspace 的 MaxJobs。文件类型由 Worker 签名，Executor 解密后校验文件请求，禁止普通命令借用文件槽。旧协议仍共享容量，`parallel.v2` 为 8 个，`parallel.v1` 为 4 个，串行协议为 1 个。每个任务按 Job ID 与 Dispatch ID 独立处理取消、心跳和结果确认。连接轮换前等待所有在途结果确认。
+
+新版 Worker 请求即时投递。Store 在提交时原子检查可用容量，满载时返回 HTTP 429 和 `X-Zeroloop-Dispatch: busy`，离线时返回 HTTP 424。两种情况均未接收新命令，由 Agent 决定后续安排。已接收的任务继续按原 ID 核对。断线期间仍未派发且签名过期的任务由 Store 扫描取消，禁止续签重放。
+
 新任务派发后租约为 60 秒。执行期间每 15 秒发送心跳，只有当前连接和当前派发可续租，最晚到允许启动的最后时间加执行超时再加 60 秒。进程超时和正常退出码 124 分开记录。无法确认的任务显示结果未知，保留最后有效快照，不自动重跑。安装用户服务见 [Executor 接入](EXECUTOR-JOIN.md#可选的用户服务)。
 
 本地短回归使用 `scripts/reliability.sh`，覆盖模拟计费、虚拟时钟恢复、任务租约和结果补交。长回归要求显式传入 long 且设置 ZEROLOOP_LONG_EVAL=1，默认不执行。

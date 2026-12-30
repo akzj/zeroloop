@@ -18,6 +18,10 @@ func (c *Connection) SendNext(ctx context.Context, wake <-chan struct{}, write f
 }
 
 func (c *Connection) SendNextUntilDrain(ctx context.Context, wake <-chan struct{}, drain <-chan struct{}, write func(centerprotocol.ExecutorFrame) error) error {
+	return c.SendWithCapacity(ctx, wake, drain, nil, 1, write)
+}
+
+func (c *Connection) SendWithCapacity(ctx context.Context, wake, drain, released <-chan struct{}, slots int, write func(centerprotocol.ExecutorFrame) error) error {
 	for {
 		// Once a claim starts, finish sending it even if drain arrives during the RPC.
 		select {
@@ -30,7 +34,7 @@ func (c *Connection) SendNextUntilDrain(ctx context.Context, wake <-chan struct{
 			return err
 		}
 		dispatchID := hex.EncodeToString(random[:])
-		prepared, err := c.store.PrepareDispatch(ctx, storeprotocol.DispatchRequest{Session: c.session, DispatchID: dispatchID})
+		prepared, err := c.store.PrepareDispatch(ctx, storeprotocol.DispatchRequest{Session: c.session, Slots: slots, DispatchID: dispatchID})
 		if err == nil {
 			job := prepared.Job
 			frame := centerprotocol.ExecutorFrame{
@@ -50,6 +54,7 @@ func (c *Connection) SendNextUntilDrain(ctx context.Context, wake <-chan struct{
 			return ctx.Err()
 		case <-drain:
 			return ErrDraining
+		case <-released:
 		case _, ok := <-wake:
 			if !ok {
 				return context.Canceled

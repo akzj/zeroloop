@@ -190,6 +190,7 @@ func deepSeekLiveConfig() Config {
 
 func TestDeepSeekToolMapping(t *testing.T) {
 	for _, tc := range []struct{ name, raw, tool, expected string }{
+		{"bash", `{"executor_id":"dev","command":"test","description":"test","yieldMs":0}`, "exec_command", `{"executor_id":"dev","shell":"test","intent":"test","yield_ms":0}`},
 		{"bash", `{"executor_id":"dev","command":"printf ok","description":"test","timeoutMs":1001}`, "exec_command", `{"executor_id":"dev","shell":"printf ok","intent":"test","timeout_sec":2}`},
 		{"read", `{"executor_id":"dev","file_path":"a","offset":5,"limit":2}`, "read_file", `{"executor_id":"dev","ranges":[{"path":"a","start_line":5,"end_line":6}],"intent":"Read file"}`},
 		{"edit", `{"executor_id":"dev","file_path":"a","old_string":"a","new_string":"b","version":"v"}`, "edit_file", `{"executor_id":"dev","path":"a","edits":[{"old_text":"a","new_text":"b"}],"version":"v","intent":"Edit file"}`},

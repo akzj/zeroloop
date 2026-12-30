@@ -80,6 +80,7 @@ func (j *JSON) Attach(ctx context.Context, executorID, centerID string) (storepr
 	next := j.state
 	next.Sessions = cloneMap(next.Sessions)
 	next.Sessions[executorID] = current
+	delete(j.dispatchSlots, executorID)
 	changes := j.retireOffers(&next, prior)
 	if err := j.publish(next, changes...); err != nil {
 		return storeprotocol.Session{}, err
@@ -120,7 +121,7 @@ func (j *JSON) Expire(ctx context.Context) (int, error) {
 	for _, ids := range j.active {
 		for id := range ids {
 			job := j.state.Jobs[id]
-			if job.State == storeprotocol.Pending && expiredAccess(j.state, job.Spec.Authorization, now) {
+			if job.State == storeprotocol.Pending && (expiredAccess(j.state, job.Spec.Authorization, now) || j.signatureExpired(id, now)) {
 				changes = cancelQueued(&next, job, changes)
 				continue
 			}

@@ -28,6 +28,7 @@ const (
 // JobSpec contains routing metadata and an opaque immutable content reference,
 // not a script. The same job ID may be submitted again only with the same spec.
 type JobSpec struct {
+	FileOperation bool                 `json:"file_operation,omitempty"`
 	TimeoutSec    int                  `json:"timeout_sec,omitempty"`
 	ID            string               `json:"id"`
 	ExecutorID    string               `json:"executor_id"`

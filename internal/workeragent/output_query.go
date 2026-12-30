@@ -53,8 +53,15 @@ func (q outputQuery) compile() (*regexp.Regexp, error) {
 	if !idPattern.MatchString(q.JobID) || !idPattern.MatchString(q.ExecutorID) {
 		return nil, errToolInput
 	}
-	if q.Mode != "follow" && (q.Offset != nil || q.Timeout != nil) || q.Timeout != nil && (*q.Timeout < 0 || *q.Timeout > 5) || q.Offset != nil && (*q.Offset < 0 || *q.Offset > centerprotocol.MaxJobOutput || q.Cursor != "") {
-		return nil, fmt.Errorf("%w: follow requires timeout 0-5 and either offset or cursor", errToolInput)
+	switch {
+	case q.Mode != "follow" && (q.Offset != nil || q.Timeout != nil):
+		return nil, fmt.Errorf("%w: set offset and timeout_sec to null outside follow mode", errToolInput)
+	case q.Timeout != nil && (*q.Timeout < 0 || *q.Timeout > 5):
+		return nil, fmt.Errorf("%w: follow timeout_sec must be 0–5 seconds", errToolInput)
+	case q.Offset != nil && q.Cursor != "":
+		return nil, fmt.Errorf("%w: set offset to null when continuing with cursor", errToolInput)
+	case q.Offset != nil && (*q.Offset < 0 || *q.Offset > centerprotocol.MaxJobOutput):
+		return nil, fmt.Errorf("%w: follow offset must be 0–%d bytes", errToolInput, centerprotocol.MaxJobOutput)
 	}
 	if q.Mode != "follow" && q.Mode != "search" && q.Mode != "tail" && q.Mode != "group" && q.Mode != "count" {
 		return nil, fmt.Errorf("%w: unknown query mode", errToolInput)

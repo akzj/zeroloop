@@ -18,6 +18,7 @@ type AuditPageRequest struct {
 }
 type AttachRequest struct{ Executor, Center string }
 type DispatchRequest struct {
+	Slots             int
 	Session           Session
 	JobID, DispatchID string
 	Result            Result

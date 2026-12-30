@@ -403,7 +403,13 @@ func openSealedCommand(offer centerexecutor.Offer, p centertask.Payload, keys ma
 	if err != nil {
 		return "", err
 	}
-	return string(plain), nil
+	input := string(plain)
+	if p.ParamsHash == centertask.FileParamsHash() {
+		if _, _, err := centerprotocol.DecodeFileJob(input); err != nil {
+			return "", centertask.ErrInvalid
+		}
+	}
+	return input, nil
 }
 
 // A signal requests the same dispatch boundary as certificate renewal. Only

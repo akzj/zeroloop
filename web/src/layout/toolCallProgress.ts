@@ -15,10 +15,20 @@ export function jobProgress(state?: string, requested?: boolean, cancelled?: boo
   }
 }
 
-export function toolCallProgress(call: ToolCall) {
+export function targetJobProgress(call: ToolCall) {
   if (call.job_timed_out) return { state: 'Timed out', active: false, failed: true }
-  const job = jobProgress(call.job_state, call.job_cancel_requested, call.job_cancelled, call.job_exit_code)
-  if (job) return job
+  return jobProgress(call.job_state, call.job_cancel_requested, call.job_cancelled, call.job_exit_code)
+}
+
+export function ownsJob(call: ToolCall) {
+  return ['exec_command', 'read_file', 'edit_file'].includes(call.name)
+}
+
+export function toolCallProgress(call: ToolCall) {
+  if (ownsJob(call)) {
+    const job = targetJobProgress(call)
+    if (job) return job
+  }
   if (call.state === 'running') return { state: 'Calling tool', active: true, failed: false }
   if (call.state === 'failed') return { state: 'Failed', active: false, failed: true }
   return { state: 'Completed', active: false, failed: false }

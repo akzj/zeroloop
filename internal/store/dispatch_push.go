@@ -3,11 +3,55 @@ package store
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
+
+// Refuse to offer stale pending work after a disconnect or certificate
+// rotation. Only the Executor verifies the signature at execution time.
+// Legacy fixtures without an expiry still go through that verification.
+func (j *JSON) signatureExpired(id string, now time.Time) bool {
+	var meta struct {
+		Expiry time.Time `json:"expires_at"`
+	}
+	return json.Unmarshal(j.state.Envelopes[id], &meta) == nil && !meta.Expiry.IsZero() && !now.Before(meta.Expiry)
+}
+
+type availableCapacity struct {
+	commands, files int
+	split           bool
+}
+
+func (c availableCapacity) full(file bool) bool {
+	if c.split && file {
+		return c.files <= 0
+	}
+	return c.commands <= 0
+}
+
+// Admission reserves capacity for pending work too. Claiming only counts
+// in-flight offers so an admitted job can take its own reserved slot.
+func (j *JSON) availableSlots(executor string, slots int, includePending bool) availableCapacity {
+	c := availableCapacity{commands: slots}
+	if slots == centerprotocol.ExecutorCombinedSlots {
+		c = availableCapacity{commands: centerprotocol.ExecutorSlots, files: centerprotocol.ExecutorFileSlots, split: true}
+	}
+	for id := range j.active[executor] {
+		job := j.state.Jobs[id]
+		if !includePending && job.State == storeprotocol.Pending {
+			continue
+		}
+		if c.split && job.Spec.FileOperation {
+			c.files--
+		} else {
+			c.commands--
+		}
+	}
+	return c
+}
 
 // PrepareDispatch is the authorization point for a pushed job. The snapshot
 // used to select and authorize the job also supplies its immutable contents.
@@ -21,11 +65,29 @@ func (j *JSON) PrepareDispatch(ctx context.Context, q storeprotocol.DispatchRequ
 		return storeprotocol.PreparedDispatch{}, err
 	}
 
+	// Only a fenced, authenticated session may advertise dispatch capacity.
+	if q.Slots != 0 {
+		if q.Slots < 1 || (q.Slots > centerprotocol.ExecutorSlots && q.Slots != centerprotocol.ExecutorCombinedSlots) {
+			return storeprotocol.PreparedDispatch{}, storeprotocol.ErrInvalid
+		}
+		if j.dispatchSlots == nil {
+			j.dispatchSlots = make(map[string]int)
+		}
+		j.dispatchSlots[q.Session.ExecutorID] = q.Slots
+	}
+
+	capacity := j.availableSlots(q.Session.ExecutorID, q.Slots, false)
 	var job storeprotocol.Job
 	for id := range j.active[q.Session.ExecutorID] {
 		candidate := j.state.Jobs[id]
 		if candidate.Spec.ExecutorID != q.Session.ExecutorID || candidate.State != storeprotocol.Pending || candidate.CancelRequested ||
 			job.Spec.ID != "" && id >= job.Spec.ID {
+			continue
+		}
+		if q.Slots > 0 && capacity.full(candidate.Spec.FileOperation) {
+			continue
+		}
+		if j.signatureExpired(id, j.now()) {
 			continue
 		}
 		auth := candidate.Spec.Authorization

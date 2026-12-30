@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centeridentity"
@@ -64,6 +65,10 @@ func (p Payload) Canonical() ([]byte, error) {
 	return b, nil
 }
 
+// FileParamsHash binds the execution class to the signed envelope without
+// exposing the encrypted path or changing the canonical shell-v1 encoding.
+func FileParamsHash() [32]byte { return HashContent([]byte("zeroloop/file-operation/v1")) }
+
 func HashContent(raw []byte) [32]byte { return sha256.Sum256(raw) }
 
 func Sign(key ed25519.PrivateKey, p Payload) ([]byte, error) {
@@ -105,12 +110,15 @@ type ReplayGuard interface {
 }
 
 type MemoryReplay struct {
+	mu   sync.Mutex
 	seen map[string]time.Time
 }
 
 func NewMemoryReplay() *MemoryReplay { return &MemoryReplay{seen: map[string]time.Time{}} }
 
 func (m *MemoryReplay) Reserve(jobID string, until time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if jobID == "" || until.IsZero() {
 		return ErrInvalid
 	}

@@ -104,6 +104,10 @@ func SetCompacting(ctx context.Context, active bool) {
 }
 
 type Options struct {
+	// DeliveryGroup assigns independent per-turn concurrency budgets.
+	// An empty group is an ordering barrier. Zero limit preserves serial delivery.
+	DeliveryGroup func(Delivery) string
+	DeliveryLimit int
 	// MaxActive bounds resident runs. Zero uses 32.
 	MaxActive      int
 	WorkspaceLimit func(context.Context, AgentRef) (int, error)

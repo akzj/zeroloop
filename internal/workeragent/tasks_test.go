@@ -467,3 +467,21 @@ func TestFinishedOutputPages(t *testing.T) {
 		t.Fatal("lost output across pages")
 	}
 }
+
+func TestControlToolsHaveIndependentCapacity(t *testing.T) {
+	group := func(name string) string {
+		return toolDeliveryGroup(engine.Delivery{Message: engine.Message{Kind: engine.ToolCall, ToolName: name}})
+	}
+	run, read, cancel := group("exec_command"), group("read_job"), group("cancel_job")
+	if run == "" || read == "" || cancel == "" || run == read || run == cancel || read == cancel {
+		t.Fatal("shared job control capacity")
+	}
+	for _, name := range []string{"jobs", "query_job_output", "list_executors"} {
+		if group(name) != read {
+			t.Errorf("%s should use query capacity", name)
+		}
+	}
+	if file := group("read_file"); file == "" || file == run || file == read || file == cancel || group("edit_file") != file {
+		t.Fatal("file operation grouping")
+	}
+}

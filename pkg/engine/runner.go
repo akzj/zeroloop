@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	jitter "math/rand/v2"
+	"slices"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/akzj/zeroloop/pkg/engine/checkpoint"
@@ -176,7 +178,7 @@ func (e *engine) deferDelivery(ctx context.Context, ref AgentRef) error {
 
 func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 	for turn := uint64(1); ctx.Err() == nil; turn++ {
-		if err := e.deliver(ctx, ref, a); err != nil {
+		if err := e.deliver(ctx, ref, a, true); err != nil {
 			return fmt.Errorf("deliver output: %w", err)
 		}
 		prepared, err := e.prepare(ctx, ref, a)
@@ -226,7 +228,7 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 			return fmt.Errorf("commit model response: %w", err)
 		}
 		// Deliver text/tool calls from this turn before parking on wait.
-		if err := e.deliver(ctx, ref, a); err != nil {
+		if err := e.deliver(ctx, ref, a, false); err != nil {
 			return fmt.Errorf("deliver output: %w", err)
 		}
 		if hasWait {
@@ -542,7 +544,7 @@ func (e *engine) running(ctx context.Context, ref AgentRef) (AgentRecord, error)
 	return record, err
 }
 
-func (e *engine) deliver(ctx context.Context, ref AgentRef, a *agent) error {
+func (e *engine) deliver(ctx context.Context, ref AgentRef, a *agent, replay bool) error {
 	for {
 		a.mu.Lock()
 		record, err := e.running(ctx, ref)
@@ -559,17 +561,102 @@ func (e *engine) deliver(ctx context.Context, ref AgentRef, a *agent) error {
 		if err != nil || len(record.Checkpoint.Deliveries) == 0 {
 			return err
 		}
-		delivery := record.Checkpoint.Deliveries[0]
-		if err := e.options.Handler.Handle(ctx, ref, delivery); err != nil {
-			return err
+		// On restart, a result can already be durable even though the handler
+		// never got to acknowledge its delivery. A second read might now return
+		// a different snapshot, or a rejected submission might now be accepted.
+		if replay {
+			replay = false
+			changed, err := e.reconcileReceipts(ctx, ref, a)
+			if err != nil {
+				return err
+			}
+			if changed {
+				continue
+			}
 		}
-		if err := e.acknowledge(ctx, ref, a); err != nil {
+		queue := e.deliveryBatch(record.Checkpoint.Deliveries)
+		if len(queue) == 1 {
+			if err := e.dispatchDelivery(ctx, ref, a, queue[0]); err != nil {
+				return err
+			}
+			continue
+		}
+		var batch sync.WaitGroup
+		failures := make([]error, len(queue))
+		for i, d := range queue {
+			batch.Go(func() { failures[i] = e.dispatchDelivery(ctx, ref, a, d) })
+		}
+		batch.Wait()
+		if err := errors.Join(failures...); err != nil {
 			return err
 		}
 	}
 }
 
-func (e *engine) acknowledge(ctx context.Context, ref AgentRef, a *agent) error {
+// Full execution batches must not block control requests for existing work.
+func (e *engine) deliveryBatch(queue []Delivery) []Delivery {
+	group, limit := e.options.DeliveryGroup, e.options.DeliveryLimit
+	if group == nil || limit <= 0 || len(queue) < 2 {
+		return queue[:1]
+	}
+	counts := map[string]int{}
+	var batch []Delivery
+	for _, d := range queue {
+		key := group(d)
+		if key == "" || d.SourceEventID != queue[0].SourceEventID {
+			break
+		}
+		if counts[key] >= limit {
+			continue
+		}
+		counts[key]++
+		batch = append(batch, d)
+	}
+	if len(batch) == 0 {
+		return queue[:1]
+	}
+	return batch
+}
+
+func (e *engine) reconcileReceipts(ctx context.Context, ref AgentRef, a *agent) (bool, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	r, err := e.running(ctx, ref)
+	if err != nil {
+		return false, err
+	}
+	cp := r.Checkpoint
+	events, err := e.options.Store.ReadAfter(ctx, ref, cp.ConsumedThrough)
+	if err != nil {
+		return false, err
+	}
+	results := make(map[string]string)
+	for _, event := range events {
+		if event.Kind == ToolResult {
+			results[event.CallID] = event.ID
+		}
+	}
+	pending := slices.DeleteFunc(slices.Clone(cp.Deliveries), func(d Delivery) bool {
+		return d.Message.Kind == ToolCall && results[d.Message.CallID] == d.ID+":result"
+	})
+	if len(pending) == len(cp.Deliveries) {
+		return false, nil
+	}
+	cp.Deliveries = pending
+	cp.RetryAfter = time.Time{}
+	_, err = e.options.Store.Commit(ctx, ref, r.Revision, cp, nil)
+	return true, err
+}
+
+// Remove only this successful delivery. Siblings can complete out of order
+// and failures must retain their original IDs across restart.
+func (e *engine) dispatchDelivery(ctx context.Context, ref AgentRef, a *agent, d Delivery) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := e.options.Handler.Handle(ctx, ref, d); err != nil {
+		return err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	record, err := e.running(ctx, ref)
@@ -577,7 +664,11 @@ func (e *engine) acknowledge(ctx context.Context, ref AgentRef, a *agent) error 
 		return err
 	}
 	next := record.Checkpoint
-	next.Deliveries = next.Deliveries[1:]
+	index := slices.IndexFunc(next.Deliveries, func(item Delivery) bool { return item.ID == d.ID })
+	if index < 0 {
+		return ErrInvalidState
+	}
+	next.Deliveries = slices.Delete(slices.Clone(next.Deliveries), index, index+1)
 	next.RetryAfter = time.Time{}
 	_, err = e.options.Store.Commit(ctx, ref, record.Revision, next, nil)
 	return err

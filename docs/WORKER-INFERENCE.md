@@ -53,7 +53,7 @@ Worker 顶层的 `model_profile` 决定行为，`model` 仍为上游模型 ID。
 |---|---|---|
 | `read` | `read_file` | offset 从 1 开始，limit 默认 200，最多 500 行 |
 | `edit` | `edit_file` | 先读取版本，只替换唯一匹配的文字，冲突时重读 |
-| `bash` | `exec_command` | description 作为命令目的，timeoutMs 向上取整为秒，回放退出码 |
+| `bash` | `exec_command` | description 作为命令目的，timeoutMs 向上取整为秒，yieldMs 映射为 yield_ms，回放退出码 |
 | `job_list`、`job_output`、`job_kill` | `jobs`、`read_job`、`cancel_job` | 保留原作业 ID 和输出游标 |
 | `send_message` | `send_to` | 用于已授权的 Agent 间消息 |
 
@@ -232,7 +232,8 @@ mTLS 凭据走 CLI（或 Admin 下发的 PEM）；`worker.json` 的 `base_url` /
 - `base_url` 和 `model` 必填。`provider` 默认 `chat`，可选 `responses` 或配合 DeepSeek 使用 `messages`。Responses 不启用远端响应存储。模型必须支持对应 API 和函数工具调用。
 - Center 对话提供 `wait` 和 `send_to(id, message)`。模型用普通文本向用户说话，`send_to` 用于同一 Workspace 内的 Agent 通信。旧版 `send_to(id="user")` 仍可交付。发给 Agent 的消息进入 Workspace 的持久入站队列。
 - 启用 `-sign-key` 后，模型可调用 `list_executors`、`read_file`、`edit_file`、`exec_command`、`jobs`、`read_job`、`query_job_output` 和 `cancel_job`。Executor 列表按当前用户和 Agent 的授权过滤，任务查询与取消按用户、Workspace、Agent 和 Executor 匹配。
-- `exec_command(executor_id, shell, intent, timeout_sec, preview_bytes)` 要求用一句不超过 160 字符的话描述命令的目的。工具历史从调用开始显示这句话。工具在任务提交后等到任务结束或最多等 15 秒，然后返回 `job_id`。`read_job(executor_id, job_id, offset, size, timeout_sec)` 按字节读取 stdout 和 stderr 的合并输出，返回 `next_offset`；`timeout_sec` 留空或传 `null` 时默认五秒，最大单次读取 8 KiB，保留前 64 KiB 输出。`cancel_job` 取消排队任务或请求 Executor 停止正在运行的任务。
+- Agent 自行安排命令。只有 `exec_command` 占用 8 个命令槽。新版连接上 `read_file` 和 `edit_file` 共享独立的 8 个文件槽。查询和取消各自独立，命令满载时仍可操作。对同一文件的多次编辑应分轮执行，每次使用最新版本。发消息和意图更新保留顺序。需要前一步结果时应分轮调用，先确认前置 Job 成功。工具返回只代表调用已结束，实际执行进度由 Job 单独报告。
+- `exec_command(executor_id, shell, intent, timeout_sec, preview_bytes, yield_ms)` 要求用一句不超过 160 字符的话描述命令的目的。工具历史从调用开始显示这句话。提交后默认最多等 2 秒，`yield_ms` 可选 0–15000 毫秒。设为 0 时读取一次当前状态后返回 `job_id`，不改变执行超时。Agent 可继续其他工作，或调用 `wait` 等待 `job_finished`。仅在需要实时输出时查询。`read_job(executor_id, job_id, offset, size, timeout_sec)` 按字节读取 stdout 和 stderr 的合并输出，返回 `next_offset`；`timeout_sec` 留空或传 `null` 时默认五秒，最大单次读取 8 KiB，保留前 64 KiB 输出。`cancel_job` 取消排队任务或请求 Executor 停止正在运行的任务。
 - `preview_bytes` 只限制命令初次返回的输出正文，范围 256–8192 字节，传 `null` 或省略时为 4096。过长的终态输出分首尾展示，`omitted_bytes` 表示当前预览省略的字节数。先用 `query_job_output` 做搜索或统计，需要原文时从 `next_offset` 读到 `tail_offset` 之前。检查覆盖标记，存储达到上限时可能缺少真正的结尾。文件工具仍使用 8 KiB 预算，同机独立范围可合并读取，同文件兼容修改可合并提交。
 - `exec_command` 的 `shell` 支持多行 Bash 脚本，可用 `cat <<'EOF' > file` 写入文件。整个脚本（含 heredoc 内容）按 JSON 解码后的 UTF-8 字节计，最多 128 KiB。
 - `exec_command` 需要对应用户、Agent、Executor 的 `shell` 授权。Executor 在宿主机使用 Bash 执行，工作目录由 `-shell-dir` 指定，默认为进程启动目录，默认超时 600 秒。脚本适用 Executor 服务账号的文件和网络权限。Worker 签名并密封传输脚本，Executor 将输出密封后写入 Center Store。开发聊天和 Worker 会话文件会保留对话与工具调用结果。
@@ -333,6 +334,6 @@ Workspace 列表支持查看当前所有者的合计和单个 Workspace 的用�
 
 所有者在用量面板展开 budget 即可设置额度，0 表示不限。查询使用 `GET /v1/usage`、`GET /v1/workspaces/:ws/usage` 或 `GET /v1/workspaces/:ws/agents/:agent/usage`，可带 `from` 和 `to`（YYYY-MM-DD，含首尾）。将后两个路径末尾的 usage 换成 budget 即可 GET 读取或 PUT 全量替换本级策略，写入需要同源 JSON 请求。
 
-- Workspace 限制每日 Token、同时运行的 Agent 数和排队或执行中的 Job 数。达到 Agent 上限时等待调度。达到 Job 上限时拒绝新增提交，原任务仍可查。结果未知的 Job 不会重新排队。
+- Workspace 限制每日 Token、同时运行的 Agent 数和排队或执行中的命令数。达到 Agent 上限时等待调度。达到 MaxJobs 时只拒绝新命令，文件读写、查询和取消仍可用。结果未知的 Job 不会重新排队。
 - Agent 限制每日 Token、单次运行 Token 和运行秒数。运行从领取工作开始，到空闲等待结束。恢复和重启沿用起点，等待期间计入经过时间。运行额度耗尽后手动 Resume 重新开始计量。每日额度在北京时间零点重查。普通 Stop 可阻止定时恢复。
 - 这是软预算。模型调用前检查，已发出的并发请求可能超额。暂停不会取消已派发的命令。预算服务不可用时等待重查，启用 Token 限额时也会等待未确认用量补交。更改额度后可手动 Resume 提前复查。

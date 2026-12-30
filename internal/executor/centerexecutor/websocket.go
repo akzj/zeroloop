@@ -17,11 +17,14 @@ func WebSocketDialer(client *http.Client, origin string) Dialer {
 		if client == nil || origin == "" {
 			return nil, false, errors.New("incomplete executor endpoint")
 		}
-		protocols := []string{centerprotocol.ExecutorSubprotocol}
+		protocols := []string{centerprotocol.ExecutorParallelSubprotocol, centerprotocol.ExecutorParallelV2, centerprotocol.ExecutorParallelV1, centerprotocol.ExecutorSubprotocol}
 		if requestDrain {
-			protocols = []string{centerprotocol.ExecutorDrainSubprotocol, centerprotocol.ExecutorSubprotocol}
+			protocols = []string{centerprotocol.ExecutorParallelSubprotocol, centerprotocol.ExecutorParallelV2, centerprotocol.ExecutorParallelV1, centerprotocol.ExecutorDrainSubprotocol, centerprotocol.ExecutorSubprotocol}
 		}
 		ch, name, err := websocket.Dial(ctx, client, origin+centerprotocol.ExecutorPath, centerprotocol.ExecutorFrameLimit, protocols...)
+		if slots := centerprotocol.ExecutorCapacity(name); err == nil && slots > 1 {
+			return parallelChannel{ch, slots}, true, nil
+		}
 		return ch, name == centerprotocol.ExecutorDrainSubprotocol, err
 	}
 }

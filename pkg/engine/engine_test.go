@@ -578,3 +578,127 @@ func TestParkIfIdlePreservesMailDuringDelivery(t *testing.T) {
 		t.Fatal("extra inference after final delivery")
 	}
 }
+
+func TestDeliveryBatchAcknowledgesOnlySuccessfulSiblings(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
+	first := true
+	opts := optionsFor(store, func(context.Context, modelInput) (engine.ModelOutput, error) {
+		if !first {
+			return wait(), nil
+		}
+		first = false
+		return output(engine.Message{Kind: engine.ToolCall, ToolName: "read", CallID: "slow"}, engine.Message{Kind: engine.ToolCall, ToolName: "read", CallID: "fast"}, engine.Message{Kind: engine.ToolCall, ToolName: "edit", CallID: "barrier"}), nil
+	})
+	opts.DeliveryLimit = 2
+	opts.DeliveryGroup = func(d engine.Delivery) string {
+		if d.Message.ToolName == "read" {
+			return "read"
+		}
+		return ""
+	}
+	started := make(chan engine.Delivery, 6)
+	release := make(chan struct{})
+	retry := true
+	opts.Handler = handlerFunc(func(ctx context.Context, _ engine.AgentRef, d engine.Delivery) error {
+		started <- d
+		if d.Message.CallID == "slow" && retry {
+			retry = false
+			select {
+			case <-release:
+				return engine.ErrRetryDelivery
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		return nil
+	})
+	eng := newEngine(t, opts)
+	createAgent(t, eng, agent)
+	post(t, eng, agent, engine.Event{ID: "start", Kind: engine.UserMessage})
+	a, b := receive(t, started), receive(t, started)
+	if a.Message.CallID == "fast" {
+		a, b = b, a
+	}
+	if a.Message.CallID != "slow" || b.Message.CallID != "fast" {
+		t.Fatal(a, b)
+	}
+	close(release)
+	if d := receive(t, started); d.ID != a.ID {
+		t.Fatalf("wrong retry %v", d)
+	}
+	if d := receive(t, started); d.Message.CallID != "barrier" {
+		t.Fatalf("unexpected replay %v", d)
+	}
+}
+
+func TestReplayUsesDurableToolReceipt(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
+	var eng engine.Engine
+	done := make(chan struct{}, 1)
+	opts := optionsFor(store, func(ctx context.Context, in modelInput) (engine.ModelOutput, error) {
+		if len(in.Messages) == 1 {
+			return output(engine.Message{Kind: engine.ToolCall, ToolName: "query", CallID: "query-1"}), nil
+		}
+		if in.Messages[len(in.Messages)-1].Kind != engine.ToolResult {
+			t.Error("missing result")
+		}
+		done <- struct{}{}
+		return wait(), nil
+	})
+	calls := make(chan string, 2)
+	opts.Handler = handlerFunc(func(ctx context.Context, ref engine.AgentRef, d engine.Delivery) error {
+		calls <- d.ID
+		if _, err := eng.Post(ctx, ref, engine.Event{ID: d.ID + ":result", Kind: engine.ToolResult, CallID: d.Message.CallID}); err != nil {
+			return err
+		}
+		return engine.ErrRetryDelivery
+	})
+	eng = newEngine(t, opts)
+	createAgent(t, eng, agent)
+	post(t, eng, agent, engine.Event{ID: "start", Kind: engine.UserMessage})
+	receive(t, done)
+	if len(calls) != 1 {
+		t.Fatal("replayed a delivered call")
+	}
+}
+
+func TestControlDeliveryBypassesFullGroups(t *testing.T) {
+	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
+	calls := []engine.Message{}
+	for _, name := range []string{"run", "run", "read", "read", "cancel"} {
+		calls = append(calls, engine.Message{Kind: engine.ToolCall, ToolName: name, CallID: string(rune('a' + len(calls)))})
+	}
+	first := true
+	opts := optionsFor(store, func(context.Context, modelInput) (engine.ModelOutput, error) {
+		if !first {
+			return wait(), nil
+		}
+		first = false
+		return output(calls...), nil
+	})
+	opts.DeliveryGroup = func(d engine.Delivery) string { return d.Message.ToolName }
+	opts.DeliveryLimit = 1
+	started := make(chan string, len(calls))
+	release := make(chan struct{})
+	opts.Handler = handlerFunc(func(ctx context.Context, _ engine.AgentRef, d engine.Delivery) error {
+		started <- d.Message.CallID
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	eng := newEngine(t, opts)
+	defer close(release)
+	createAgent(t, eng, agent)
+	post(t, eng, agent, engine.Event{ID: "start", Kind: engine.UserMessage})
+	want := map[string]bool{"a": true, "c": true, "e": true}
+	for range 3 {
+		id := receive(t, started)
+		if !want[id] {
+			t.Fatalf("unexpected delivery %q", id)
+		}
+		delete(want, id)
+	}
+}

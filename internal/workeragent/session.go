@@ -79,6 +79,8 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 		notes = st.IntentSnapshot
 	}
 	opts := engine.Options{
+		DeliveryLimit:  centerprotocol.ExecutorSlots,
+		DeliveryGroup:  toolDeliveryGroup,
 		ContextNotes:   notes,
 		WorkspaceLimit: limit, Model: guard, Handler: handler, Store: st, MaxActive: c.MaxActive, UpdateContext: update,
 		OnStateChange:    c.OnStateChange,

@@ -17,6 +17,10 @@ import (
 // ServeChannel owns one authenticated channel. The scheduler owns dispatch
 // leases and reconciliation. A reconnect must present a verified principal.
 func (h Handler) ServeChannel(ctx context.Context, principal centeridentity.Principal, conn transport.Channel, supportsDrain bool) error {
+	return h.serveChannel(ctx, principal, conn, supportsDrain, 1)
+}
+
+func (h Handler) serveChannel(ctx context.Context, principal centeridentity.Principal, conn transport.Channel, supportsDrain bool, slots int) error {
 	if conn == nil {
 		return errors.New("missing executor channel")
 	}
@@ -60,8 +64,12 @@ func (h Handler) ServeChannel(ctx context.Context, principal centeridentity.Prin
 	if err := recoverResults(ctx, conn, c, check, write); err != nil {
 		return err
 	}
-	done := make(chan error, 2)
-	resultWritten := make(chan struct{}, 1)
+	done := make(chan error, slots+2)
+	capacity := make(chan struct{}, slots)
+	released := make(chan struct{}, 1)
+	type key struct{ job, dispatch string }
+	var mu sync.Mutex
+	pending := make(map[key]chan struct{})
 	drain := make(chan struct{})
 	var stopDispatch sync.Once
 	var wake <-chan struct{}
@@ -71,17 +79,39 @@ func (h Handler) ServeChannel(ctx context.Context, principal centeridentity.Prin
 		defer unsubscribe()
 	}
 	pumps.Go(func() {
+		var active sync.WaitGroup
 		for ctx.Err() == nil {
-			var cancellation centerprotocol.ExecutorFrame
-			err := c.SendNextUntilDrain(ctx, wake, drain, func(frame centerprotocol.ExecutorFrame) error {
-				cancellation = centerprotocol.ExecutorFrame{Type: "cancel", JobID: frame.JobID, DispatchID: frame.DispatchID}
+			select {
+			case <-ctx.Done():
+				return
+			case capacity <- struct{}{}:
+			}
+			err := c.SendWithCapacity(ctx, wake, drain, released, slots, func(frame centerprotocol.ExecutorFrame) error {
+				id := key{frame.JobID, frame.DispatchID}
+				ack := make(chan struct{})
+				mu.Lock()
+				pending[id] = ack
+				mu.Unlock()
 				if err := write(frame); err != nil {
 					return err
 				}
 				slog.Info("job.dispatched", "center_id", h.Scheduler.CenterID, "executor_id", principal.Node().ID, "job_id", frame.JobID, "dispatch_id", frame.DispatchID)
+				cancellation := centerprotocol.ExecutorFrame{Type: "cancel", JobID: frame.JobID, DispatchID: frame.DispatchID}
+				active.Add(1)
+				pumps.Go(func() {
+					defer active.Done()
+					defer func() { <-capacity }()
+					if err := waitForResult(ctx, c, ack, cancellation, write, h.SubscribeCancel); err != nil {
+						select {
+						case done <- err:
+						case <-ctx.Done():
+						}
+					}
+				})
 				return nil
 			})
 			if errors.Is(err, centerschedule.ErrDraining) {
+				active.Wait()
 				if err := write(centerprotocol.ExecutorFrame{Type: "drain_ack"}); err != nil {
 					done <- err
 				}
@@ -91,12 +121,7 @@ func (h Handler) ServeChannel(ctx context.Context, principal centeridentity.Prin
 				done <- err
 				return
 			}
-			if err := waitForResult(ctx, c, resultWritten, cancellation, write, h.SubscribeCancel); err != nil {
-				done <- err
-				return
-			}
 		}
-		done <- ctx.Err()
 	})
 	pumps.Go(func() {
 		for ctx.Err() == nil {
@@ -140,6 +165,15 @@ func (h Handler) ServeChannel(ctx context.Context, principal centeridentity.Prin
 				}
 				continue
 			}
+			id := key{frame.JobID, frame.DispatchID}
+			mu.Lock()
+			ack := pending[id]
+			delete(pending, id)
+			mu.Unlock()
+			if ack == nil {
+				done <- errors.New("unexpected executor result")
+				return
+			}
 			stored, err := c.Finish(ctx, frame.JobID, frame.DispatchID, storeprotocol.Result{TimedOut: frame.Result.TimedOut, Cancelled: frame.Result.Cancelled, ExitCode: *frame.Result.ExitCode, LogsRef: frame.Result.LogsRef})
 			if err != nil {
 				done <- err
@@ -150,10 +184,12 @@ func (h Handler) ServeChannel(ctx context.Context, principal centeridentity.Prin
 				done <- err
 				return
 			}
-			select {
-			case resultWritten <- struct{}{}:
-			case <-ctx.Done():
-				return
+			close(ack)
+			if slots == centerprotocol.ExecutorCombinedSlots {
+				select {
+				case released <- struct{}{}:
+				default:
+				}
 			}
 		}
 		done <- ctx.Err()
@@ -185,7 +221,7 @@ func (h Handler) ServeChannel(ctx context.Context, principal centeridentity.Prin
 	}
 }
 
-// Only the active pushed job needs cancellation checks. The result reader
+// Each in-flight dispatch owns its cancellation subscription. The result reader
 // can still acknowledge completion while the writer is waiting here.
 func waitForResult(ctx context.Context, c *centerschedule.Connection, result <-chan struct{}, cancel centerprotocol.ExecutorFrame, write func(centerprotocol.ExecutorFrame) error, subscribe func(string) (<-chan struct{}, func())) error {
 	var wake <-chan struct{}

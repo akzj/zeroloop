@@ -54,7 +54,7 @@ type Policy = Record<'daily_tokens'|'run_tokens'|'run_seconds'|'max_agents'|'max
 type BudgetView = { workspace: Policy; agent: Policy; workspace_today: Totals; active_jobs: number }
 const labels = {
   daily_tokens: 'Daily tokens', run_tokens: 'Tokens per run', run_seconds: 'Seconds per run',
-  max_agents: 'Concurrent Agents', max_jobs: 'Active jobs',
+  max_agents: 'Concurrent Agents', max_jobs: 'Active commands',
 }
 export function Budget({path, agent}: {path: string; agent: boolean}) {
   const [view,setView] = useState<BudgetView>()
@@ -80,7 +80,7 @@ export function Budget({path, agent}: {path: string; agent: boolean}) {
   return <details>
     <summary>{scope} budget {view && ('· daily limit ' + (view[scope].daily_tokens || 'unlimited'))}</summary>
     {view && <form onSubmit={e => {e.preventDefault();void save(view[scope])}}>
-      <p>Workspace today {view.workspace_today.total_tokens} / {view.workspace.daily_tokens || '∞'} tokens · {view.active_jobs} active jobs</p>
+      <p>Workspace today {view.workspace_today.total_tokens} / {view.workspace.daily_tokens || '∞'} tokens · {view.active_jobs} active commands</p>
       <p>0 means unlimited. Token and time limits apply before the next model request.</p>
       {fields.map(field => <label key={field}>{labels[field]}
         <input type="number" required min={0} max={field === 'run_seconds' ? 2**32 : 2**52} disabled={busy}

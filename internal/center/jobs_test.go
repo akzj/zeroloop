@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"math/big"
@@ -89,8 +90,10 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 	workerSrv.StartTLS()
 	defer workerSrv.Close()
 
+	ready := make(chan struct{})
+	wake := make(chan struct{}, 1)
 	execMux := newRouter()
-	execMux.GET(centerprotocol.ExecutorPath, serveHTTP(centerexecutor.Handler{Identity: execAuth, Scheduler: sched, ReconcileInterval: 10 * time.Millisecond}))
+	execMux.GET(centerprotocol.ExecutorPath, serveHTTP(centerexecutor.Handler{Subscribe: func(string) (<-chan struct{}, func()) { close(ready); return wake, func() {} }, Identity: execAuth, Scheduler: sched, ReconcileInterval: 10 * time.Millisecond}))
 	execSrv := httptest.NewUnstartedServer(execMux)
 	execSrv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	execSrv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: execRoots}
@@ -130,6 +133,74 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 		t.Fatal("accepted a Worker signature made with a different key")
 	}
 	jobs.SignKey = signKey
+	if _, err := jobs.SubmitShell(ctx, ref, "node-a", "uptime", "event-1", "offline"); err == nil {
+		t.Fatal("accepted offline job")
+	}
+	eTr := execSrv.Client().Transport.(*http.Transport).Clone()
+	eTr.TLSClientConfig.Certificates = []tls.Certificate{execCert}
+	defer eTr.CloseIdleConnections()
+	httpClient := &http.Client{Transport: eTr}
+	runCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	errCh := make(chan error, 1)
+	longStarted := make(chan struct{})
+	rotate := make(chan struct{})
+	const capacity = 8
+	held := make(chan struct{}, capacity)
+	release := make(chan struct{})
+	receipts := make(chan string, capacity)
+	go func() {
+		errCh <- (&executorclient.Client{
+			Acknowledge: func(o executorclient.Offer) error { receipts <- o.JobID; return nil },
+			Dial:        executorclient.WebSocketDialer(httpClient, "wss"+execSrv.URL[len("https"):]),
+			Verify: func(p centertask.Payload, sig []byte) error {
+				return centertask.Verify(signPub, p, sig, time.Now(), nil)
+			},
+			Execute: func(ctx context.Context, offer executorclient.Offer, p centertask.Payload) (centerprotocol.Result, error) {
+				task, err := openSealedCommand(offer, p, dataKey)
+				if err != nil {
+					return centerprotocol.Result{}, err
+				}
+				if p.ParamsHash == centertask.FileParamsHash() {
+					tool, _, err := centerprotocol.DecodeFileJob(task)
+					if err != nil || tool != p.JobID {
+						return centerprotocol.Result{}, errors.New("invalid file request")
+					}
+					return centerprotocol.Result{ExitCode: 0}, nil
+				}
+				if task == "hold" {
+					held <- struct{}{}
+					select {
+					case <-offer.Cancelled:
+						return centerprotocol.Result{Cancelled: true, ExitCode: 130}, nil
+					case <-release:
+						return centerprotocol.Result{ExitCode: 0}, nil
+					case <-ctx.Done():
+						return centerprotocol.Result{}, ctx.Err()
+					}
+				}
+				if task == "long" {
+					close(longStarted)
+					select {
+					case <-offer.Cancelled:
+						return centerprotocol.Result{Cancelled: true, ExitCode: 130}, nil
+					case <-ctx.Done():
+						return centerprotocol.Result{}, ctx.Err()
+					}
+				}
+				if task != "uptime" {
+					return centerprotocol.Result{}, errors.New("unexpected task input")
+				}
+				return centerprotocol.Result{ExitCode: 0, LogsRef: "local-logs"}, nil
+			},
+		}).RunWithDrain(runCtx, rotate)
+	}()
+
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
 	jobID, err := jobs.SubmitShell(ctx, ref, "node-a", "uptime", "event-1", "job-1")
 	if err != nil || jobID == "" {
 		t.Fatalf("submit: %q %v", jobID, err)
@@ -157,32 +228,7 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 		t.Fatal("plaintext command present as content_ref/purpose in store.json")
 	}
 
-	eTr := execSrv.Client().Transport.(*http.Transport).Clone()
-	eTr.TLSClientConfig.Certificates = []tls.Certificate{execCert}
-	defer eTr.CloseIdleConnections()
-	httpClient := &http.Client{Transport: eTr}
-	runCtx, stop := context.WithCancel(ctx)
-	defer stop()
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- (&executorclient.Client{
-			Dial: executorclient.WebSocketDialer(httpClient, "wss"+execSrv.URL[len("https"):]),
-			Verify: func(p centertask.Payload, sig []byte) error {
-				return centertask.Verify(signPub, p, sig, time.Now(), nil)
-			},
-			Execute: func(ctx context.Context, offer executorclient.Offer, p centertask.Payload) (centerprotocol.Result, error) {
-				task, err := openSealedCommand(offer, p, dataKey)
-				if err != nil {
-					return centerprotocol.Result{}, err
-				}
-				if task != "uptime" {
-					return centerprotocol.Result{}, errors.New("unexpected task input")
-				}
-				return centerprotocol.Result{ExitCode: 0, LogsRef: "local-logs"}, nil
-			},
-		}).Run(runCtx)
-	}()
-
+	wake <- struct{}{}
 	deadline := time.Now().Add(4 * time.Second)
 	for {
 		job, err := s.Job(ctx, jobID)
@@ -195,8 +241,18 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	stop()
-	<-errCh
+	awaitReceipt := func(want string) {
+		t.Helper()
+		select {
+		case id := <-receipts:
+			if id != want {
+				t.Fatalf("ack %s, want %s", id, want)
+			}
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	awaitReceipt(jobID)
 
 	after, err := s.ListMessages(ctx, owner, "ws1", "agent", 100)
 	if err != nil || len(after) != 1 || after[0].ID != "event-1" {
@@ -220,6 +276,104 @@ func TestJobsSubmitSignedAndDeliverCompletionEvent(t *testing.T) {
 		t.Fatalf("duplicate job event: %+v %v", next, err)
 	}
 
+	// A silent, long-running job must not hold the WSS channel hostage.
+	submit := func(id, command string) {
+		t.Helper()
+		if _, err := jobs.SubmitShell(ctx, ref, "node-a", command, "event-1", id); err != nil {
+			t.Fatal(err)
+		}
+		wake <- struct{}{}
+	}
+	submit("long", "long")
+	select {
+	case <-longStarted:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	submit("short", "uptime")
+	awaitReceipt("short")
+	scope := storeprotocol.JobScope{User: owner, WorkspaceID: "ws1", AgentID: "agent", ExecutorID: "node-a"}
+	if _, err := s.CancelAgentJob(ctx, scope, "long"); err != nil {
+		t.Fatal(err)
+	}
+	awaitReceipt("long")
+	if job, err := s.Job(ctx, "long"); err != nil || !job.Result.Cancelled {
+		t.Fatalf("long job: %+v %v", job, err)
+	}
+	remaining := make(map[string]bool, capacity)
+	for i := range capacity {
+		id := fmt.Sprintf("held-%d", i)
+		remaining[id] = true
+		submit(id, "hold")
+		select {
+		case <-held:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	if _, err := jobs.SubmitShell(ctx, ref, "node-a", "uptime", "event-1", "overflow"); !errors.Is(err, workeragent.ErrExecutorBusy) {
+		t.Fatalf("full executor: %v", err)
+	}
+	if _, err := s.Job(ctx, "overflow"); !errors.Is(err, storeprotocol.ErrNotFound) {
+		t.Fatal("queued overflow", err)
+	}
+	// Read and edit must both finish before releasing any of the eight commands.
+	replacement := "after"
+	files := map[string]centerprotocol.FileRequest{
+		centerprotocol.ToolReadFile: {Ranges: []centerprotocol.FileRange{{Path: "example", Start: 1, End: 1}}},
+		centerprotocol.ToolEditFile: {Path: "example", Version: strings.Repeat("a", 64), Edits: []centerprotocol.FileEdit{{Old: "before", New: &replacement}}},
+	}
+	for tool, req := range files {
+		script, err := centerprotocol.EncodeFileJob(tool, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		submit(tool, script)
+		awaitReceipt(tool)
+		if job, err := s.Job(ctx, tool); err != nil || !job.Spec.FileOperation || job.State != storeprotocol.Finished || job.Result.ExitCode != 0 {
+			t.Fatalf("file while full: %+v %v", job, err)
+		}
+	}
+	// Control requests must still work when all eight execution slots are held.
+	page, err := s.JobsForAgent(ctx, storeprotocol.AgentJobsRequest{Scope: scope})
+	if err != nil || len(page.Jobs) < capacity {
+		t.Fatalf("list while full: %d jobs, %v", len(page.Jobs), err)
+	}
+	const target = "held-3"
+	if read, err := s.ReadAgentJob(ctx, storeprotocol.JobReadRequest{Scope: scope, ID: target}); err != nil || read.Job.Spec.ID != target {
+		t.Fatalf("read while full: %v", err)
+	}
+	if _, err := s.CancelAgentJob(ctx, scope, target); err != nil {
+		t.Fatal(err)
+	}
+	awaitReceipt(target)
+	if job, err := s.Job(ctx, target); err != nil || !job.Result.Cancelled {
+		t.Fatalf("cancel while full: %+v %v", job, err)
+	}
+	delete(remaining, target)
+	submit("replacement", "hold")
+	remaining["replacement"] = true
+	select {
+	case <-held:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	close(rotate)
+	close(release)
+	if err := <-errCh; err != nil {
+		t.Fatal("rotation", err)
+	}
+	for range capacity {
+		select {
+		case id := <-receipts:
+			if !remaining[id] {
+				t.Fatal("unexpected receipt", id)
+			}
+			delete(remaining, id)
+		default:
+			t.Fatalf("rotation lost receipts %v", remaining)
+		}
+	}
 }
 
 func TestJobsPolicyDeniesUnauthorizedSubmission(t *testing.T) {

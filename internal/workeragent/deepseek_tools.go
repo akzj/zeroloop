@@ -31,7 +31,7 @@ func dsTools(c Config) []dsTool {
 		case "edit_file":
 			add("edit", "Replace a unique literal in an existing UTF-8 file. Copy version from the latest read. Empty new_string deletes. Read again on conflict.", map[string]string{"executor_id": "string", "file_path": "string", "version": "string", "old_string": "string", "new_string": "string"}, "executor_id", "file_path", "version", "old_string", "new_string")
 		case "exec_command":
-			add("bash", "Run one Bash command on the selected online Executor. For file inspection use read. Give a short description in the user's language. Check exit code. For a pending job use job_output. Optional timeoutMs is 1–7200000.", map[string]string{"executor_id": "string", "description": "string", "command": "string", "timeoutMs": "integer"}, "executor_id", "description", "command")
+			add("bash", "Run one Bash command on the selected online Executor. For file inspection use read. Give a short description in the user's language. Check exit code. Use yieldMs=0 to launch in background, otherwise wait up to yieldMs (default 2000, max 15000). Completion sends job_finished. Optional timeoutMs is 1–7200000.", map[string]string{"executor_id": "string", "description": "string", "command": "string", "timeoutMs": "integer", "yieldMs": "integer"}, "executor_id", "description", "command")
 		case "read_job":
 			add("job_output", "Read a known job by ID after checking access. offset starts at byte 0. Continue with next_offset until eof. Set wait only when blocked.", map[string]string{"executor_id": "string", "job_id": "string", "offset": "integer", "wait": "boolean"}, "executor_id", "job_id")
 		case "send_to":
@@ -62,6 +62,7 @@ func dsToolInput(name string, raw json.RawMessage) (string, json.RawMessage, err
 	case "bash":
 		name = centerprotocol.ToolExecCommand
 		move("command", "shell")
+		move("yieldMs", "yield_ms")
 		move("description", "intent")
 		if v, ok := a["timeoutMs"]; ok {
 			var ms int64

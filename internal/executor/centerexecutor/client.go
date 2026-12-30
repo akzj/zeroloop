@@ -61,17 +61,20 @@ func (c *Client) RunChannel(ctx context.Context, conn transport.Channel, changed
 	if conn == nil {
 		return errors.New("missing executor channel")
 	}
+	executionCtx := ctx
 	ctx, cancel := context.WithCancel(ctx)
-	var received *offerReader
+	limit := 1
+	if parallel, ok := conn.(parallelChannel); ok {
+		limit = parallel.slots
+	}
+	conn = &serialWriter{Channel: conn}
 	var drain sync.WaitGroup
 	var closeChannel sync.Once
 	closeConn := func() { closeChannel.Do(func() { _ = conn.Close() }) }
 	defer func() {
 		cancel()
 		closeConn()
-		if received != nil {
-			<-received.done
-		}
+
 		drain.Wait()
 	}()
 	if c.Verify == nil || c.Execute == nil {
@@ -97,8 +100,7 @@ func (c *Client) RunChannel(ctx context.Context, conn transport.Channel, changed
 	if err := c.write(ctx, conn, centerprotocol.ExecutorReply{Type: "ready"}); err != nil {
 		return err
 	}
-	received = newOfferReader(ctx, conn)
-	read := received.read
+
 	draining := make(chan struct{})
 	if changed != nil {
 		drain.Go(func() {
@@ -112,103 +114,170 @@ func (c *Client) RunChannel(ctx context.Context, conn transport.Channel, changed
 			}
 		})
 	}
+	type key struct{ job, dispatch string }
+	active := make(map[key]*dispatch)
+	failure := make(chan error, 1)
 	for {
-		msg, err := received.next(ctx)
+		frame, err := centerprotocol.ReceiveExecutorFrame(ctx, conn)
 		if err != nil {
-			return err
+			select {
+			case cause := <-failure:
+				return cause
+			default:
+				return err
+			}
 		}
-		frame := msg.frame
-		if frame.Type == "drain_ack" && frame.JobID == "" && frame.DispatchID == "" {
+		id := key{frame.JobID, frame.DispatchID}
+		job := active[id]
+		switch frame.Type {
+		case "drain_ack":
+			if id != (key{}) || len(active) != 0 {
+				return errors.New("premature drain acknowledgment")
+			}
 			select {
 			case <-draining:
 				return nil
 			default:
 				return errors.New("unexpected Executor drain acknowledgment")
 			}
-		}
-		if frame.Type != "offer" || frame.JobID == "" || frame.DispatchID == "" {
-			return errors.New("invalid offer")
-		}
-		if frame.ContentRef == "" || len(frame.Signed) == 0 || len(frame.Sealed) == 0 || frame.StartBy == nil ||
-			frame.StartBy.After(time.Now().Add(centerprotocol.ExecutorStartWindow+time.Second)) {
-			return errors.New("invalid Executor offer")
-		}
-		offer := Offer{
-			JobID: frame.JobID, DispatchID: frame.DispatchID, ContentRef: frame.ContentRef,
-			Sealed: frame.Sealed, StartBy: *frame.StartBy, Cancelled: msg.cancelled,
-		}
-		select {
-		case <-c.Stopping:
-			return c.finish(ctx, conn, read, offer, centerprotocol.Result{ExitCode: 125})
-		default:
-		}
-		if !time.Now().Before(offer.StartBy) {
-			if err := c.finish(ctx, conn, read, offer, centerprotocol.Result{ExitCode: 125}); err != nil {
+		case "cancel":
+			if job != nil {
+				job.once.Do(func() { close(job.stop) })
+			}
+		case "result_ack", "result_conflict":
+			if job == nil || !job.reporting.Load() {
+				return errors.New("executor result receipt mismatch")
+			}
+			select {
+			case job.ack <- frame:
+			case <-job.done:
+				return job.err
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			<-job.done
+			if job.err != nil {
+				return job.err
+			}
+			delete(active, id)
+		case "offer":
+			if job != nil || len(active) >= limit || id.job == "" || id.dispatch == "" {
+				return errors.New("invalid offer")
+			}
+			envelope, err := centertask.UnmarshalEnvelope(frame.Signed)
+			if err != nil {
 				return err
 			}
-			continue
-		}
-		envelope, err := centertask.UnmarshalEnvelope(frame.Signed)
-		if err != nil {
-			return err
-		}
-		payload := envelope.Payload()
-		if payload.JobID != offer.JobID || payload.Permission != offer.ContentRef || payload.Purpose != offer.ContentRef {
-			return centertask.ErrInvalid
-		}
-		if err := c.Verify(payload, envelope.Signature); err != nil {
-			if !errors.Is(err, centertask.ErrInvalid) && !errors.Is(err, centertask.ErrExpired) {
-				return err
-			}
-			if err := c.finish(ctx, conn, read, offer, centerprotocol.Result{ExitCode: 125}); err != nil {
-				return err
-			}
-			continue
-		}
-		if payload.ExpiresAt.Before(offer.StartBy) {
-			offer.StartBy = payload.ExpiresAt
-		}
-		if err := c.Replay.Reserve(payload.JobID, payload.ExpiresAt); err != nil {
-			return err
-		}
-		if err := c.write(ctx, conn, centerprotocol.ExecutorReply{Type: "received", JobID: offer.JobID, DispatchID: offer.DispatchID}); err != nil {
-			return err
-		}
-		// Stop and join the heartbeat writer before sending a final result.
-		stopBeat := make(chan struct{})
-		beatDone := make(chan struct{})
-		go func() {
-			defer close(beatDone)
-			ticker := time.NewTicker(15 * time.Second)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-stopBeat:
-					return
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					if err := c.write(ctx, conn, centerprotocol.ExecutorReply{Type: "heartbeat", JobID: offer.JobID, DispatchID: offer.DispatchID}); err != nil {
-						return
+			file := envelope.ParamsHash == centertask.FileParamsHash()
+			if limit == centerprotocol.ExecutorCombinedSlots {
+				available := centerprotocol.ExecutorSlots
+				if file {
+					available = centerprotocol.ExecutorFileSlots
+				}
+				for _, other := range active {
+					if other.file == file {
+						available--
 					}
 				}
+				if available <= 0 {
+					return errors.New("execution class at capacity")
+				}
 			}
-		}()
-		result, err := c.Execute(ctx, offer, payload)
-		close(stopBeat)
-		<-beatDone
-		if err != nil {
-			return err
-		}
-		if err := c.finish(ctx, conn, read, offer, result); err != nil {
-			return err
-		}
-		if c.Acknowledge != nil {
-			if err := c.Acknowledge(offer); err != nil {
-				return err
-			}
+			job = &dispatch{file: file, stop: make(chan struct{}), ack: make(chan centerprotocol.ExecutorFrame), done: make(chan struct{})}
+			active[id] = job
+			drain.Go(func() {
+				defer close(job.done)
+				job.err = c.runOffer(ctx, executionCtx, conn, frame, envelope, job)
+				if job.err != nil {
+					select {
+					case failure <- job.err:
+					default:
+					}
+					closeConn()
+				}
+			})
+		default:
+			return errors.New("unexpected executor frame")
 		}
 	}
+}
+
+func (c *Client) runOffer(ctx, executionCtx context.Context, conn transport.Channel, frame centerprotocol.ExecutorFrame, envelope centertask.Envelope, job *dispatch) error {
+	if frame.ContentRef == "" || len(frame.Signed) == 0 || len(frame.Sealed) == 0 || frame.StartBy == nil ||
+		frame.StartBy.After(time.Now().Add(centerprotocol.ExecutorStartWindow+time.Second)) {
+		return errors.New("invalid Executor offer")
+	}
+	offer := Offer{
+		JobID: frame.JobID, DispatchID: frame.DispatchID, ContentRef: frame.ContentRef,
+		Sealed: frame.Sealed, StartBy: *frame.StartBy, Cancelled: job.stop,
+	}
+	report := func(result centerprotocol.Result) error {
+		job.reporting.Store(true)
+		return c.finish(ctx, conn, job.read, offer, result)
+	}
+	select {
+	case <-c.Stopping:
+		return report(centerprotocol.Result{ExitCode: 125})
+	default:
+	}
+	if !time.Now().Before(offer.StartBy) {
+		return report(centerprotocol.Result{ExitCode: 125})
+	}
+	payload := envelope.Payload()
+	if payload.JobID != offer.JobID || payload.Permission != offer.ContentRef || payload.Purpose != offer.ContentRef {
+		return centertask.ErrInvalid
+	}
+	if err := c.Verify(payload, envelope.Signature); err != nil {
+		if !errors.Is(err, centertask.ErrInvalid) && !errors.Is(err, centertask.ErrExpired) {
+			return err
+		}
+		return report(centerprotocol.Result{ExitCode: 125})
+	}
+	if payload.ExpiresAt.Before(offer.StartBy) {
+		offer.StartBy = payload.ExpiresAt
+	}
+	if err := c.Replay.Reserve(payload.JobID, payload.ExpiresAt); err != nil {
+		return err
+	}
+	if err := c.write(ctx, conn, centerprotocol.ExecutorReply{Type: "received", JobID: offer.JobID, DispatchID: offer.DispatchID}); err != nil {
+		return err
+	}
+	// Stop and join the heartbeat writer before sending a final result.
+	stopBeat := make(chan struct{})
+	beatDone := make(chan struct{})
+	go func() {
+		defer close(beatDone)
+		ticker := time.NewTicker(15 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopBeat:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := c.write(ctx, conn, centerprotocol.ExecutorReply{Type: "heartbeat", JobID: offer.JobID, DispatchID: offer.DispatchID}); err != nil {
+					return
+				}
+			}
+		}
+	}()
+	result, err := c.Execute(executionCtx, offer, payload)
+	close(stopBeat)
+	<-beatDone
+	if err != nil {
+		return err
+	}
+	if err := report(result); err != nil {
+		return err
+	}
+	if c.Acknowledge != nil {
+		if err := c.Acknowledge(offer); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (c *Client) finish(ctx context.Context, conn transport.Channel, read readFrame, offer Offer, result centerprotocol.Result) error {

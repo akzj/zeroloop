@@ -31,9 +31,10 @@ type JobTools interface {
 }
 
 type SealedJobSubmission struct {
-	Spec     JobSpec
-	Envelope []byte
-	Content  centersecret.Envelope
+	Immediate bool
+	Spec      JobSpec
+	Envelope  []byte
+	Content   centersecret.Envelope
 }
 
 type SealedJobSubmitter interface {

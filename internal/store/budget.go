@@ -17,7 +17,7 @@ func (j *JSON) activeJobs(ws string) int {
 	for scope, ids := range j.unresolved {
 		if scope.WorkspaceID == ws {
 			for id := range ids {
-				if activeJob(j.state.Jobs[id]) {
+				if job := j.state.Jobs[id]; activeJob(job) && !job.Spec.FileOperation {
 					n++
 				}
 			}

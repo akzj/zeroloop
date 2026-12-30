@@ -97,15 +97,21 @@ func jobSubmitHandler(identity *centeridentity.Authenticator, sched centerschedu
 			http.Error(out, "job denied", http.StatusConflict)
 			return
 		}
+		spec.FileOperation = env.ParamsHash == centertask.FileParamsHash()
 		spec.ContentHash = hex.EncodeToString(env.ContentHash[:])
 		raw, err := centertask.MarshalEnvelope(env)
 		if err != nil {
 			http.Error(out, "invalid job", http.StatusBadRequest)
 			return
 		}
-		job, err := store.SubmitSealedJob(r.Context(), storeprotocol.SealedJobSubmission{Spec: spec, Envelope: raw, Content: sealedEnv})
+		job, err := store.SubmitSealedJob(r.Context(), storeprotocol.SealedJobSubmission{Immediate: r.Header.Get("X-Zeroloop-Dispatch") == "immediate", Spec: spec, Envelope: raw, Content: sealedEnv})
 		if err != nil {
 			switch {
+			case errors.Is(err, storeprotocol.ErrExecutorBusy):
+				out.Header().Set("X-Zeroloop-Dispatch", "busy")
+				http.Error(out, "executor full", http.StatusTooManyRequests)
+			case errors.Is(err, storeprotocol.ErrExecutorOffline):
+				http.Error(out, "executor unavailable", http.StatusFailedDependency)
 			case errors.Is(err, storeprotocol.ErrJobBudget):
 				http.Error(out, "workspace job limit reached", http.StatusTooManyRequests)
 			case errors.Is(err, centerpolicy.ErrDenied), errors.Is(err, storeprotocol.ErrInvalid),

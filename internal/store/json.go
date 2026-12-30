@@ -55,17 +55,18 @@ type snapshot struct {
 // file is not. Use a dedicated, private state directory on a local filesystem.
 // It is neither an HA store nor an independently retained audit log.
 type JSON struct {
-	runs       map[runKey]storeprotocol.Totals
-	daily      map[dayKey]storeprotocol.Totals
-	usage      map[usageKey]storeprotocol.Totals
-	mu         sync.Mutex
-	path       string
-	state      snapshot
-	poisoned   bool
-	now        func() time.Time
-	events     event.Publisher
-	unresolved map[storeprotocol.JobScope]map[string]struct{} // owner, Workspace and Agent -> active or uncertain jobs
-	active     map[string]map[string]struct{}                 // executor -> unfinished jobs, under mu
+	dispatchSlots map[string]int
+	runs          map[runKey]storeprotocol.Totals
+	daily         map[dayKey]storeprotocol.Totals
+	usage         map[usageKey]storeprotocol.Totals
+	mu            sync.Mutex
+	path          string
+	state         snapshot
+	poisoned      bool
+	now           func() time.Time
+	events        event.Publisher
+	unresolved    map[storeprotocol.JobScope]map[string]struct{} // owner, Workspace and Agent -> active or uncertain jobs
+	active        map[string]map[string]struct{}                 // executor -> unfinished jobs, under mu
 }
 
 var _ storeprotocol.Registry = (*JSON)(nil)

@@ -33,3 +33,14 @@ it('requires explicit confirmation and preserves uncertain results', () => {
   expect(toolCallProgress({ ...requested, job_state: 'finished', job_exit_code: 130 }).state).toBe('Failed')
   expect(toolCallProgress({ ...requested, job_state: 'finished', job_cancelled: true }).state).toBe('Cancelled')
 })
+
+it.each(['read_job', 'query_job_output', 'cancel_job'])('%s has its own lifecycle', name => {
+  const query = { ...call, name, job_state: 'accepted' }
+  expect(toolCallProgress(query)).toEqual({ state: 'Completed', active: false, failed: false })
+  expect(toolCallProgress({ ...query, state: 'failed' }).state).toBe('Failed')
+  expect(toolCallProgress({ ...query, state: 'running', job_timed_out: true }).state).toBe('Calling tool')
+})
+
+it.each(['read_file', 'edit_file'])('%s follows its own job', name => {
+  expect(toolCallProgress({ ...call, name, job_state: 'accepted' }).state).toBe('Running')
+})

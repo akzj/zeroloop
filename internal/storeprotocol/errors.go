@@ -7,6 +7,8 @@ import (
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 )
 
+var ErrExecutorOffline = errors.New("executor offline")
+var ErrExecutorBusy = errors.New("executor at capacity")
 var ErrJobBudget = errors.New("workspace job limit reached")
 
 var codes = []struct {
@@ -17,6 +19,8 @@ var codes = []struct {
 	{ErrInvalid, "invalid", http.StatusBadRequest},
 	{ErrFenced, "fenced", http.StatusForbidden},
 	{ErrNotFound, "not_found", http.StatusNotFound},
+	{ErrExecutorOffline, "executor_offline", http.StatusFailedDependency},
+	{ErrExecutorBusy, "executor_busy", http.StatusTooManyRequests},
 	{ErrJobBudget, "job_budget", http.StatusTooManyRequests},
 	{ErrConflict, "conflict", http.StatusConflict},
 	{ErrUnavailable, "unavailable", http.StatusServiceUnavailable},

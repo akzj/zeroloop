@@ -56,8 +56,19 @@ func (j *JSON) SubmitSealedJob(ctx context.Context, q storeprotocol.SealedJobSub
 	if _, exists := j.state.Envelopes[q.Spec.ID]; exists {
 		return storeprotocol.Job{}, storeprotocol.ErrConflict
 	}
-	if maxJobs > 0 && j.activeJobs(auth.WorkspaceID) >= maxJobs {
+	if !q.Spec.FileOperation && maxJobs > 0 && j.activeJobs(auth.WorkspaceID) >= maxJobs {
 		return storeprotocol.Job{}, storeprotocol.ErrJobBudget
+	}
+	// Reject before persisting the short-lived signature. Reconciliation of
+	// an existing ID above must still succeed at capacity.
+	if q.Immediate {
+		session := j.state.Sessions[q.Spec.ExecutorID]
+		if session.Epoch == 0 || session.Closed {
+			return storeprotocol.Job{}, storeprotocol.ErrExecutorOffline
+		}
+		if j.availableSlots(q.Spec.ExecutorID, max(1, j.dispatchSlots[q.Spec.ExecutorID]), true).full(q.Spec.FileOperation) {
+			return storeprotocol.Job{}, storeprotocol.ErrExecutorBusy
+		}
 	}
 	job := storeprotocol.Job{ExecutorEnvironment: j.state.ExecutorProfiles[q.Spec.ExecutorID].Environment, Spec: q.Spec, State: storeprotocol.Pending}
 	next := j.state

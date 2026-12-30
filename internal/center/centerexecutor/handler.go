@@ -40,9 +40,10 @@ func (h Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "node not admitted", http.StatusForbidden)
 		return
 	}
-	ws, name, err := websocket.Accept(w, r, centerprotocol.ExecutorReplyLimit, centerprotocol.ExecutorDrainSubprotocol, centerprotocol.ExecutorSubprotocol)
+	ws, name, err := websocket.Accept(w, r, centerprotocol.ExecutorReplyLimit, centerprotocol.ExecutorParallelSubprotocol, centerprotocol.ExecutorParallelV2, centerprotocol.ExecutorParallelV1, centerprotocol.ExecutorDrainSubprotocol, centerprotocol.ExecutorSubprotocol)
 	if err != nil {
 		return
 	}
-	_ = h.ServeChannel(r.Context(), principal, ws, name == centerprotocol.ExecutorDrainSubprotocol)
+	slots := centerprotocol.ExecutorCapacity(name)
+	_ = h.serveChannel(r.Context(), principal, ws, name != centerprotocol.ExecutorSubprotocol, slots)
 }

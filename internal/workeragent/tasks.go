@@ -45,6 +45,8 @@ type JobClient struct {
 	PendingDir string
 }
 
+// ErrExecutorBusy means Store definitively declined this submission.
+var ErrExecutorBusy = errors.New("executor at capacity")
 var errSubmissionUnknown = errors.New("job submission outcome unknown")
 
 func (c *JobClient) SubmitShell(ctx context.Context, ref engine.AgentRef, executorID, input, sourceID, jobID string) (string, error) {
@@ -75,6 +77,9 @@ func (c *JobClient) submitShell(ctx context.Context, ref engine.AgentRef, execut
 		Permission:  contentRef, TargetID: executorID, JobID: jobID,
 		ExpiresAt: time.Now().Add(2 * time.Minute).UTC().Truncate(time.Second),
 	}
+	if _, _, err := centerprotocol.DecodeFileJob(input); err == nil {
+		payload.ParamsHash = centertask.FileParamsHash()
+	}
 	sig, err := centertask.Sign(c.SignKey, payload)
 	if err != nil {
 		return "", err
@@ -100,12 +105,16 @@ func (c *JobClient) submitShell(ctx context.Context, ref engine.AgentRef, execut
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Zeroloop-Source-Event", sourceID)
+	req.Header.Set("X-Zeroloop-Dispatch", "immediate")
 	res, err := c.HTTP.Do(req)
 	if err != nil {
 		return jobID, errors.Join(errSubmissionUnknown, err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
+		if res.StatusCode == http.StatusTooManyRequests && res.Header.Get("X-Zeroloop-Dispatch") == "busy" {
+			return "", ErrExecutorBusy
+		}
 		code := toolHTTPError(res.StatusCode)
 		if res.StatusCode >= 400 && res.StatusCode < 500 && res.StatusCode != http.StatusRequestTimeout {
 			return "", code

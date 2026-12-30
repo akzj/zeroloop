@@ -80,7 +80,7 @@ func TestBudgetJobAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	submit := func(id string) error {
-		spec := storeprotocol.JobSpec{ID: id, ContentRef: "input" + id, ExecutorID: "executor", WorkerID: "node", Authorization: auth}
+		spec := storeprotocol.JobSpec{FileOperation: id == "file", ID: id, ContentRef: "input" + id, ExecutorID: "executor", WorkerID: "node", Authorization: auth}
 		_, err := s.SubmitSealedJob(ctx, storeprotocol.SealedJobSubmission{Spec: spec, Envelope: []byte("{}"), Content: centersecret.Envelope{Nonce: []byte("n"), Ciphertext: []byte("s"), WrappedKey: []byte("k")}})
 		return err
 	}
@@ -89,6 +89,13 @@ func TestBudgetJobAdmission(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := submit("file"); err != nil {
+		t.Fatalf("file blocked by workspace limit: %v", err)
+	}
+	b.Set = nil
+	if view, err := s.Budget(ctx, b); err != nil || view.ActiveJobs != 1 {
+		t.Fatalf("command accounting: %+v %v", view, err)
+	}
 	if err := submit("second"); err != storeprotocol.ErrJobBudget {
 		t.Fatal(err)
 	}
@@ -96,6 +103,58 @@ func TestBudgetJobAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := submit("second"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestImmediateAdmissionAndStalePending(t *testing.T) {
+	s, q := usageFixture(t)
+	ctx := t.Context()
+	if _, err := s.RegisterExecutor(ctx, "admin", "executor", "executor"); err != nil {
+		t.Fatal(err)
+	}
+	auth := centerpolicy.Request{User: q.Owner, WorkspaceID: "ws", AgentID: "a", ExecutorID: "executor", Operation: "shell"}
+	storetest.Authorize(t, s, auth)
+	session, err := s.Attach(ctx, "executor", "center")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	s.now = func() time.Time { return now }
+	prepare := func() error {
+		_, err := s.PrepareDispatch(ctx, storeprotocol.DispatchRequest{Session: session, DispatchID: "delivery", Slots: 2})
+		return err
+	}
+	if err := prepare(); err != storeprotocol.ErrNotFound {
+		t.Fatal(err)
+	}
+	submit := func(id string) error {
+		spec := storeprotocol.JobSpec{ID: id, ExecutorID: "executor", ContentRef: "input" + id, Authorization: auth, WorkerID: "node"}
+		_, err := s.SubmitSealedJob(ctx, storeprotocol.SealedJobSubmission{Immediate: true, Spec: spec, Envelope: []byte(`{"expires_at":"` + now.Add(time.Minute).Format(time.RFC3339) + `"}`), Content: centersecret.Envelope{Nonce: []byte("n"), Ciphertext: []byte("s"), WrappedKey: []byte("k")}})
+		return err
+	}
+	for _, id := range []string{"one", "two", "one"} {
+		if err := submit(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := submit("three"); err != storeprotocol.ErrExecutorBusy {
+		t.Fatal(err)
+	}
+	if _, err := s.Job(ctx, "three"); err != storeprotocol.ErrNotFound {
+		t.Fatal("busy submission was persisted", err)
+	}
+	now = now.Add(3 * time.Minute)
+	if err := prepare(); err != storeprotocol.ErrNotFound {
+		t.Fatal("offered stale job", err)
+	}
+	if n, err := s.Expire(ctx); n != 2 || err != nil {
+		t.Fatal(n, err)
+	}
+	if err := submit("three"); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepare(); err != nil {
 		t.Fatal(err)
 	}
 }

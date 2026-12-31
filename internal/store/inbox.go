@@ -19,6 +19,9 @@ func inboxAvailable(ws, worker string) event.Event {
 
 func (ws *workspaceChat) appendInbox(event storeprotocol.InboxDelivery) storeprotocol.InboxDelivery {
 	agent := ws.Agents[event.AgentID]
+	if agent.InboxThrough == 0 {
+		event.Branch = agent.Branch
+	}
 	agent.InboxThrough++
 	ws.Agents[event.AgentID] = agent
 	event.WorkspaceSeq = ws.ReceivedThrough + uint64(len(ws.Inbox)) + 1

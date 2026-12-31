@@ -88,6 +88,7 @@ type ChatWorkspaceCreateRequest struct {
 	ID    string
 }
 type ChatAgentCreateRequest struct {
+	Branch                     *BranchPoint `json:"branch,omitempty"`
 	ProfileID                  string
 	Owner                      centerpolicy.Subject
 	WorkspaceID, AgentID, Name string
@@ -101,6 +102,8 @@ type ChatAppendRequest struct {
 	Message ChatMessage
 }
 type ChatMessageListRequest struct {
+	Anchor               string `json:",omitempty"`
+	Before               *int   `json:",omitempty"`
 	Owner                centerpolicy.Subject
 	WorkspaceID, AgentID string
 	Limit                int

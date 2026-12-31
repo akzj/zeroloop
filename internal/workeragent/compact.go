@@ -42,6 +42,13 @@ func providerCompactHook(cfg Config, client openairesponses.Client, agent *opena
 	var mu sync.Mutex
 	next := make(map[protocol.AgentRef]time.Time)
 	return func(parent context.Context, in engine.ModelInput, usage *modelcontext.Usage, apply func(string, []history.Seq) error) {
+		if in.BranchCheck != nil {
+			ctx, cancel := context.WithTimeout(parent, timeout)
+			defer cancel()
+			run := &compactRun{ref: in.Agent, client: client, flash: flash, model: cfg.Model, effort: responses.ReasoningEffort(cfg.ReasoningEffort), log: slog.Default(), phase: "selection", phaseTimeout: timeout / 2}
+			in.BranchCheck(prepareBranch(ctx, cfg, in, apply, run.summarizeBranch))
+			return
+		}
 		// A failed Flash compaction must not permit uncontrolled growth while
 		// the remaining window cannot fit one more response. With no advertised
 		// window, use the configured auto limit as the safe boundary.

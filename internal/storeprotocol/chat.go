@@ -10,18 +10,21 @@ import (
 	"github.com/akzj/zeroloop/protocol"
 )
 
+type BranchPoint = centerprotocol.BranchPoint
+
 type Workspace struct {
 	ID        string               `json:"id"`
 	Owner     centerpolicy.Subject `json:"owner"`
 	CreatedAt time.Time            `json:"created_at"`
 }
 type Agent struct {
-	ProfileID   string    `json:"llm_profile_id,omitempty"`
-	Model       string    `json:"model,omitempty"`
-	WorkspaceID string    `json:"workspace_id"`
-	ID          string    `json:"agent_id"`
-	Name        string    `json:"name"`
-	CreatedAt   time.Time `json:"created_at"`
+	Branch      *BranchPoint `json:"branch,omitempty"`
+	ProfileID   string       `json:"llm_profile_id,omitempty"`
+	Model       string       `json:"model,omitempty"`
+	WorkspaceID string       `json:"workspace_id"`
+	ID          string       `json:"agent_id"`
+	Name        string       `json:"name"`
+	CreatedAt   time.Time    `json:"created_at"`
 }
 type Chat interface {
 	CreateWorkspace(context.Context, centerpolicy.Subject, string) (Workspace, error)

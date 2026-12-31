@@ -102,7 +102,11 @@ func (h imageHistory) ReadAfter(ctx context.Context, after history.Seq) ([]histo
 		}
 		var content *chatimages.Content
 		if remaining > 0 {
-			content, err = h.reader.load(ctx, h.ref, msg)
+			ref := h.ref
+			if e.SourceAgent != "" {
+				ref.AgentID = e.SourceAgent
+			}
+			content, err = h.reader.load(ctx, ref, msg)
 		} else {
 			err = errImage
 		}

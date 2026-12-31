@@ -267,11 +267,14 @@ func (r *modelRouter) update(ctx context.Context, in engine.ModelInput, u *model
 	if u.Limits != nil {
 		threshold = u.Limits.AutoCompact
 	}
-	if !in.ManualCompact && (threshold == 0 || u.TotalTokens < threshold) {
+	if in.BranchCheck == nil && !in.ManualCompact && (threshold == 0 || u.TotalTokens < threshold) {
 		return
 	}
 	ctx, a, err := r.resolve(ctx, in.Agent)
 	if err != nil {
+		if in.BranchCheck != nil {
+			in.BranchCheck(err)
+		}
 		slog.Warn("worker.compact_binding_unavailable", "workspace_id", in.Agent.WorkspaceID, "agent_id", in.Agent.AgentID)
 		return
 	}

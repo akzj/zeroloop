@@ -4,13 +4,14 @@ import { mergePage, unseenPage, type Transcript } from '../pages/transcript'
 
 type Conversation = {
   key: string
+  first?: number
   transcript: Transcript
   calls: ToolCall[]
   loading: boolean
   error: string | null
 }
 
-const empty = { transcript: { messages: [], confirmed: 0 }, calls: [], loading: true, error: null }
+const empty = { first: undefined, transcript: { messages: [], confirmed: 0 }, calls: [], loading: true, error: null }
 
 export function useAgentEvents(workspace?: string, agent?: string) {
   const key = JSON.stringify([workspace, agent])
@@ -69,7 +70,7 @@ export function useAgentEvents(workspace?: string, agent?: string) {
         }
         next = Math.max(next ?? 0, page.next)
         received = Math.max(received, page.received_through)
-        update(previous => ({ ...previous, transcript: mergePage(previous.transcript, unseen), loading: false }))
+        update(previous => ({ ...previous, first: previous.first ?? page.next - page.messages.length, transcript: mergePage(previous.transcript, unseen), loading: false }))
       })
       source.addEventListener('tool-calls', (event: MessageEvent<string>) => {
         if (!current()) return

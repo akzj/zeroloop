@@ -11,7 +11,9 @@ import (
 type Seq uint64
 
 type Entry struct {
-	Seq Seq `json:"seq"`
+	// SourceAgent identifies the original scope of encrypted input inherited by a branch.
+	SourceAgent protocol.AgentID `json:"source_agent,omitempty"`
+	Seq         Seq              `json:"seq"`
 	protocol.Message
 }
 

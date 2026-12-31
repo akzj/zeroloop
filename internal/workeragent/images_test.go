@@ -235,4 +235,10 @@ func TestBrowserSealedText(t *testing.T) {
 	if json.Unmarshal(entries[0].Payload, &got) != nil || got != text || bytes.Contains(hist[0].Payload, []byte("机密文字")) {
 		t.Fatal("sealed message not isolated")
 	}
+	hist[0].SourceAgent = private.ref.AgentID
+	private.ref.AgentID = "branch"
+	entries, err = private.ReadAfter(t.Context(), 0)
+	if err != nil || json.Unmarshal(entries[0].Payload, &got) != nil || got != text {
+		t.Fatal("branch lost sealed input", err)
+	}
 }

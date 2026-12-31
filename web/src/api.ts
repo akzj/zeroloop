@@ -12,6 +12,7 @@ export type Workspace = {
 }
 
 export type Agent = {
+  branch?: { agent_id: string; message_id: string }
   llm_profile_id?: string
   model?: string
   workspace_id: string
@@ -111,6 +112,7 @@ export function listAgents(workspaceId: string, signal?: AbortSignal): Promise<A
 }
 
 export type AgentContext = {
+  boundaries?: { through: number; reply?: string }[]
   agent_id: string
   model?: string
   input_tokens: number
@@ -126,11 +128,11 @@ export function listWorkspaceContext(workspaceId: string, signal?: AbortSignal):
   return api(`/v1/workspaces/${encodeURIComponent(workspaceId)}/context-usage`, { signal })
 }
 
-export function createAgent(workspaceId: string, id: string, name: string, profile?: string): Promise<Agent> {
+export function createAgent(workspaceId: string, id: string, name: string, profile?: string, branch?: { agent_id: string; message_id: string }): Promise<Agent> {
   return api(`/v1/workspaces/${encodeURIComponent(workspaceId)}/agents`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id, name, llm_profile_id: profile || undefined }),
+    body: JSON.stringify({ id, name, llm_profile_id: profile || undefined, branch }),
   })
 }
 
@@ -166,6 +168,11 @@ export function setAgentExecutorAccess(
 }
 
 export type ChatPage = { messages: ChatMessage[]; next: number; received_through: number }
+
+export function historyPage(ws: string, agent: string, cursor: { before: number } | { at: string }, signal?: AbortSignal): Promise<ChatPage> {
+  const query = 'before' in cursor ? `before=${cursor.before}` : `at=${encodeURIComponent(cursor.at)}`
+  return api(`/v1/workspaces/${encodeURIComponent(ws)}/agents/${encodeURIComponent(agent)}/messages?${query}`, { signal })
+}
 
 export function listMessages(workspaceId: string, agentId: string, after: number | 'latest', signal?: AbortSignal): Promise<ChatPage> {
   return api(

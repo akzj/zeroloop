@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/pkg/engine"
 )
@@ -51,6 +52,12 @@ func TestSessionTurnReusesAndIsolatesAgents(t *testing.T) {
 				t.Error("history not reused")
 			}
 			text = "three"
+		case 4:
+			var items []struct{ Role, Content string }
+			if json.Unmarshal(body.Messages, &items) != nil || len(items) != 4 || items[0].Role != "system" || items[1].Content != "first" || items[2].Role != "assistant" || items[2].Content != "one" || items[3].Content != "fork-input" {
+				t.Error("unexpected branch history")
+			}
+			text = "fork-output"
 		}
 
 		w.Header().Set("Content-Type", "application/json")
@@ -83,6 +90,11 @@ func TestSessionTurnReusesAndIsolatesAgents(t *testing.T) {
 		t.Fatalf("turn3: %q %v", got, err)
 	}
 
+	point := storeprotocol.BranchPoint{AgentID: "a", MessageID: centerprotocol.ReplyID("ws", "a", "user", "2")}
+	got, err = sess.testMessage(ctx, "ws", "fork", "fork-input", centerpolicy.Subject{}, point)
+	if err != nil || !strings.Contains(got, "fork-output") {
+		t.Fatal(err, got)
+	}
 	cancelCtx, cancel := context.WithCancel(ctx)
 	cancel()
 	if _, err := sess.testMessage(cancelCtx, "ws", "a", "nope", centerpolicy.Subject{}); err == nil {
@@ -206,7 +218,7 @@ var testMessageID atomic.Uint64
 
 // The fixture observes committed history after enqueueing, just as a separate
 // client would observe a conversation. The Worker intake never waits here.
-func (s *Session) testMessage(ctx context.Context, workspace, agent, text string, _ centerpolicy.Subject) (string, error) {
+func (s *Session) testMessage(ctx context.Context, workspace, agent, text string, _ centerpolicy.Subject, branch ...storeprotocol.BranchPoint) (string, error) {
 	ref := engine.AgentRef{WorkspaceID: engine.WorkspaceID(workspace), AgentID: engine.AgentID(agent)}
 	before, err := s.st.Load(ctx, ref)
 	if err != nil && !errors.Is(err, engine.ErrNotFound) {
@@ -220,6 +232,9 @@ func (s *Session) testMessage(ctx context.Context, workspace, agent, text string
 		return "", err
 	}
 	delivery := storeprotocol.ChatDelivery(msg)
+	if len(branch) > 0 {
+		delivery.Branch = &branch[0]
+	}
 	delivery.WorkspaceSeq, delivery.AgentSeq = cursor.Through+1, cursor.Agents[agent]+1
 	if err := s.Post(ctx, delivery); err != nil {
 		return "", err

@@ -88,3 +88,13 @@ it('keeps DeepSeek options scoped to Messages and preserves zero temperature', (
   fields.set('wire_api', 'responses')
   expect(deepSeekOptions(fields)).toBeUndefined()
 })
+
+it('creates a branch using only the source reference and model binding', async () => {
+  const send = vi.fn(async (_url: string, _init: RequestInit) => Response.json({}))
+  vi.stubGlobal('fetch', send)
+  const branch = { agent_id: 'original', message_id: 'answer' }
+  await createAgent('ws', 'fork', 'fork', 'mine', branch)
+  const [url, init] = send.mock.calls[0]
+  expect(url).toBe('/v1/workspaces/ws/agents')
+  expect(JSON.parse(String(init.body))).toEqual({ id: 'fork', name: 'fork', llm_profile_id: 'mine', branch })
+})

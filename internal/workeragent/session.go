@@ -145,7 +145,7 @@ func (s *Session) Post(ctx context.Context, msg centerprotocol.InboxDelivery) er
 	if msg.WorkspaceSeq != cursor.Through+1 || msg.AgentSeq != cursor.Agents[msg.AgentID]+1 {
 		return engine.ErrConflict
 	}
-	if err := s.postInboxEvent(ctx, ref, msg.Event); err != nil {
+	if err := s.postInboxEvent(ctx, ref, msg.Event, msg.Branch); err != nil {
 		return err
 	}
 	cursor.Through = msg.WorkspaceSeq
@@ -170,13 +170,24 @@ func (s *Session) readInboxCursor(ctx context.Context, workspace string) (inboxC
 	return cursor, err
 }
 
-func (s *Session) postInboxEvent(ctx context.Context, ref engine.AgentRef, event engine.Event) error {
+func (s *Session) postInboxEvent(ctx context.Context, ref engine.AgentRef, event engine.Event, branch *centerprotocol.BranchPoint) error {
 	// Recovery is lazy. A message can be the first time this Worker sees the Agent.
 	if _, err := s.st.Load(ctx, ref); errors.Is(err, engine.ErrNotFound) {
 		if err := s.eng.CreateWorkspace(ctx, ref.WorkspaceID); err != nil && !errors.Is(err, engine.ErrExists) {
 			return err
 		}
-		if err := s.eng.CreateAgent(ctx, ref); err != nil && !errors.Is(err, engine.ErrExists) {
+		if branch != nil {
+			if !idPattern.MatchString(branch.AgentID) {
+				return engine.ErrInvalid
+			}
+			err = s.st.Fork(ctx, ref, protocol.AgentID(branch.AgentID), branch.MessageID)
+			if errors.Is(err, engine.ErrNotFound) {
+				err = s.st.CreateUnavailableBranch(ctx, ref)
+			}
+		} else {
+			err = s.eng.CreateAgent(ctx, ref)
+		}
+		if err != nil && !errors.Is(err, engine.ErrExists) {
 			return err
 		}
 	} else if err != nil {
@@ -214,8 +225,12 @@ func (s *Session) ContextUsage(ctx context.Context, workspace protocol.Workspace
 		if !idPattern.MatchString(string(id)) {
 			continue
 		}
-		u, err := s.st.ContextUsage(ctx, protocol.AgentRef{WorkspaceID: workspace, AgentID: id})
-		if err != nil || u == nil {
+		u, boundaries, err := s.st.ContextInfo(ctx, protocol.AgentRef{WorkspaceID: workspace, AgentID: id})
+		if err != nil || (u == nil && len(boundaries) == 0) {
+			continue
+		}
+		if u == nil {
+			items = append(items, protocol.AgentContext{AgentID: id, Boundaries: boundaries})
 			continue
 		}
 		total := u.TotalTokens
@@ -229,7 +244,7 @@ func (s *Session) ContextUsage(ctx context.Context, workspace protocol.Workspace
 			window, limit = e.ContextWindow, e.AutoCompact
 		}
 		items = append(items, protocol.AgentContext{
-			AgentID: id, Model: u.Model, InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
+			Boundaries: boundaries, AgentID: id, Model: u.Model, InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
 			TotalTokens: total, CachedTokens: u.CachedTokens, ReasoningTokens: u.ReasoningTokens,
 			ContextWindow: window, AutoCompact: limit,
 		})

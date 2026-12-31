@@ -43,6 +43,10 @@ func (j *JSON) readAgentEvents(ctx context.Context, q centerprotocol.AgentEvents
 	if err != nil {
 		return out, err
 	}
+	a.Messages, err = ws.transcript(a)
+	if err != nil {
+		return out, err
+	}
 	start := max(0, len(a.Messages)-agentEventsHistory)
 	if q.After != nil {
 		start = *q.After

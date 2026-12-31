@@ -117,7 +117,7 @@ export function Workbench() {
       </aside>
 
       <div className={styles.center}>
-        <Outlet context={{ rows, error, reload, agentStates, snapshots, events } satisfies Catalog} />
+        <Outlet context={{ agentCreated, rows, error, reload, agentStates, snapshots, events } satisfies Catalog} />
       </div>
 
       <aside className={styles.tools} aria-label="Tool calls">

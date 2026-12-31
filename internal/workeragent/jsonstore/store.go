@@ -31,8 +31,11 @@ type Store struct {
 }
 
 type record struct {
-	Intents intent.State      `json:"intents,omitzero"`
-	Ref     protocol.AgentRef `json:"ref"`
+	Segments          []segment         `json:"segments,omitempty"`
+	Snapshots         []snapshotRef     `json:"snapshots,omitempty"`
+	BranchUnavailable bool              `json:"branch_unavailable,omitempty"`
+	Intents           intent.State      `json:"intents,omitzero"`
+	Ref               protocol.AgentRef `json:"ref"`
 	checkpoint.AgentRecord
 	History      []history.Entry        `json:"history,omitempty"`
 	LastSequence protocol.EventSeq      `json:"last_sequence"`
@@ -126,6 +129,15 @@ func (s *Store) CreateWorkspace(ctx context.Context, id protocol.WorkspaceID) er
 }
 
 func (s *Store) CreateAgent(ctx context.Context, ref protocol.AgentRef, initial checkpoint.Checkpoint) error {
+	return s.createAgent(ctx, ref, initial, false)
+}
+
+// A missing parent must not block the workspace inbox or silently start a blank chat.
+func (s *Store) CreateUnavailableBranch(ctx context.Context, ref protocol.AgentRef) error {
+	return s.createAgent(ctx, ref, checkpoint.Checkpoint{State: checkpoint.Idle}, true)
+}
+
+func (s *Store) createAgent(ctx context.Context, ref protocol.AgentRef, initial checkpoint.Checkpoint, unavailable bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -144,7 +156,8 @@ func (s *Store) CreateAgent(ctx context.Context, ref protocol.AgentRef, initial 
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return s.write(ctx, string(ref.WorkspaceID), path, &record{Ref: ref, AgentRecord: checkpoint.AgentRecord{Revision: 1, Checkpoint: initial}})
+
+	return s.write(ctx, string(ref.WorkspaceID), path, &record{Ref: ref, BranchUnavailable: unavailable, AgentRecord: checkpoint.AgentRecord{Revision: 1, Checkpoint: initial}})
 }
 
 func storeError(err error) error {
@@ -159,8 +172,22 @@ func (s *Store) read(ctx context.Context, ref protocol.AgentRef) (*record, error
 	if err := s.readFile(ctx, string(ref.WorkspaceID), s.agentPath(ref), &r); err != nil {
 		return nil, storeError(err)
 	}
+	var last history.Seq
+	for _, part := range r.Segments {
+		if part.Through <= last || part.Owner == "" || part.Through-last > 64 {
+			return nil, protocol.ErrInvalid
+		}
+		last = part.Through
+	}
+	last = 0
+	for _, snap := range r.Snapshots {
+		if snap.Through < last || snap.Through > r.Checkpoint.HistoryThrough {
+			return nil, protocol.ErrInvalid
+		}
+		last = snap.Through
+	}
 	if r.Ref != ref || r.Revision == 0 || r.Checkpoint.ConsumedThrough > r.LastSequence ||
-		r.Checkpoint.HistoryThrough != history.Seq(len(r.History)) || r.Checkpoint.LastModelInputThrough > r.Checkpoint.HistoryThrough ||
+		r.Checkpoint.HistoryThrough != r.sealedThrough()+history.Seq(len(r.History)) || r.Checkpoint.LastModelInputThrough > r.Checkpoint.HistoryThrough ||
 		protocol.EventSeq(len(r.Pending)) != r.LastSequence-r.Checkpoint.ConsumedThrough {
 		return nil, fmt.Errorf("invalid record for %v", ref)
 	}
@@ -186,24 +213,37 @@ func (s *Store) Load(ctx context.Context, ref protocol.AgentRef) (checkpoint.Age
 
 // ContextUsage reads only the usage fields from a saved checkpoint.
 func (s *Store) ContextUsage(ctx context.Context, ref protocol.AgentRef) (*modelcontext.Usage, error) {
+	u, _, err := s.ContextInfo(ctx, ref)
+	return u, err
+}
+
+func (s *Store) ContextInfo(ctx context.Context, ref protocol.AgentRef) (*modelcontext.Usage, []protocol.ContextBoundary, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var record struct {
+		Snapshots  []snapshotRef     `json:"snapshots"`
 		Ref        protocol.AgentRef `json:"ref"`
 		Checkpoint struct {
 			ContextUsage *modelcontext.Usage `json:"context_usage"`
 		} `json:"checkpoint"`
 	}
 	if err := s.readFile(ctx, string(ref.WorkspaceID), s.agentPath(ref), &record); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if record.Ref != ref {
-		return nil, protocol.ErrConflict
+		return nil, nil, protocol.ErrConflict
 	}
-	return record.Checkpoint.ContextUsage, nil
+	var intervals []protocol.ContextBoundary
+	for i, snap := range record.Snapshots {
+		if snap.Through == 0 || i+1 < len(record.Snapshots) && record.Snapshots[i+1].Through == snap.Through {
+			continue
+		}
+		intervals = append(intervals, protocol.ContextBoundary{Through: uint64(snap.Through), Reply: snap.Anchor})
+	}
+	return record.Checkpoint.ContextUsage, intervals, nil
 }
 
 func runnable(r *record) bool {
@@ -254,11 +294,26 @@ func (s *Store) Commit(ctx context.Context, ref protocol.AgentRef, expected prot
 		next.LastModelInputThrough > r.Checkpoint.HistoryThrough || next.HistoryThrough != r.Checkpoint.HistoryThrough+history.Seq(len(messages)) {
 		return 0, protocol.ErrConflict
 	}
+	if err := s.importSnapshot(ctx, r); err != nil {
+		return 0, err
+	}
+	prev := r.Checkpoint
 	for _, message := range messages {
-		r.History = append(r.History, history.Entry{Seq: history.Seq(len(r.History)) + 1, Message: message})
+		r.History = append(r.History, history.Entry{Seq: r.sealedThrough() + history.Seq(len(r.History)) + 1, Message: message})
 	}
 	r.Pending = r.Pending[next.ConsumedThrough-r.Checkpoint.ConsumedThrough:]
 	r.Checkpoint = next
+	if next.ContextSummary != prev.ContextSummary || !slices.Equal(prev.ContextRemoved, next.ContextRemoved) || next.ContextVersion != prev.ContextVersion {
+		model := ""
+		if prev.ContextUsage != nil {
+			model = prev.ContextUsage.Model
+		}
+		if err := s.snapshot(ctx, r, model); err != nil {
+			return 0, err
+		}
+	} else if err := s.seal(ctx, r, false); err != nil {
+		return 0, err
+	}
 	r.Revision++
 	if err := s.save(ctx, r); err != nil {
 		return 0, err
@@ -458,14 +513,7 @@ func (s *Store) PendingCount(ctx context.Context, ref protocol.AgentRef, after p
 }
 
 func (s *Store) ReadHistory(ctx context.Context, ref protocol.AgentRef, after, through history.Seq) ([]history.Entry, error) {
-	r, err := s.load(ctx, ref)
-	if err != nil {
-		return nil, err
-	}
-	if after > through || through > r.Checkpoint.HistoryThrough {
-		return nil, protocol.ErrInvalid
-	}
-	return slices.Clone(r.History[after:through]), nil
+	return s.ReadActiveHistory(ctx, ref, after, through, nil)
 }
 
 // ReadSnapshot projects one record without decoding history, event bodies or model state.

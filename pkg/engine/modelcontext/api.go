@@ -40,6 +40,11 @@ func (s snapshot) ReadAfter(ctx context.Context, after history.Seq) ([]history.E
 	if after >= s.through {
 		return nil, ctx.Err()
 	}
+	if reader, ok := s.reader.(interface {
+		ReadActiveHistory(context.Context, protocol.AgentRef, history.Seq, history.Seq, map[history.Seq]struct{}) ([]history.Entry, error)
+	}); ok && len(s.removed) > 0 {
+		return reader.ReadActiveHistory(ctx, s.agent, after, s.through, s.removed)
+	}
 	entries, err := s.reader.ReadHistory(ctx, s.agent, after, s.through)
 	if err != nil || len(s.removed) == 0 {
 		return entries, err
@@ -54,7 +59,9 @@ func (s snapshot) ReadAfter(ctx context.Context, after history.Seq) ([]history.E
 }
 
 type Input struct {
-	RecoveryProbe bool // one inference only after a persistent backoff
+	// BranchCheck is set only during a first-input preflight, never sent to a model.
+	BranchCheck   func(error) `json:"-"`
+	RecoveryProbe bool        // one inference only after a persistent backoff
 	// ManualCompact bypasses the automatic threshold in the context update hook.
 	ManualCompact bool
 	// Turn is the one-based inference number in this activation, for diagnostics only.

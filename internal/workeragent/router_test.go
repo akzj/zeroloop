@@ -6,10 +6,13 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"github.com/akzj/zeroloop/pkg/engine/history"
+	"github.com/akzj/zeroloop/pkg/engine/modelcontext"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -49,6 +52,7 @@ func TestProfileRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := map[string]string{"one": sp.AstraModel, "two": sp.DeepSeekFlashModel}
+	reported := make(chan sp.UsageRecord, 20)
 	center := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/llm-binding":
@@ -63,6 +67,12 @@ func TestProfileRouting(t *testing.T) {
 				b.BaseURL = "https://wrong.example"
 			}
 			json.NewEncoder(w).Encode(b)
+		case "/v1/usage":
+			var record sp.UsageRecord
+			if json.NewDecoder(r.Body).Decode(&record) != nil {
+				t.Error("usage decode")
+			}
+			reported <- record
 		case "/v1/budget":
 			fmt.Fprint(w, `{}`)
 		default:
@@ -77,9 +87,9 @@ func TestProfileRouting(t *testing.T) {
 	meter := &usageMeter{store: st, origin: center.URL, client: center.Client(), inflight: map[string]bool{}}
 	catalog := llmcatalog.Catalog{}
 	for _, m := range expected {
-		catalog[m] = llmcatalog.Entry{Model: m, BaseURL: provider.URL, CAFile: ca}
+		catalog[m] = llmcatalog.Entry{Model: m, BaseURL: provider.URL, CAFile: ca, ContextWindow: 512000, AutoCompact: 64000}
 	}
-	model, _, closeModel, err := sessionModel(Config{RouteProfiles: true, Catalog: catalog, meter: meter})
+	model, update, closeModel, err := sessionModel(Config{RouteProfiles: true, Catalog: catalog, meter: meter})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,6 +123,40 @@ func TestProfileRouting(t *testing.T) {
 			t.Fatal(r, err)
 		}
 	}
+	for ws := range expected {
+		in := compactFixture()
+		in.Agent.WorkspaceID = protocol.WorkspaceID(ws)
+		in.LastModelInputThrough = 2
+		in.History = branchEntries{{Seq: 1, Message: protocol.Message{Kind: protocol.UserMessage, Payload: []byte(strings.Repeat("old", 40000))}}, {Seq: 2, Message: protocol.Message{Kind: protocol.AssistantMessage, Payload: []byte(`"reply"`)}}, {Seq: 3, Message: protocol.Message{Kind: protocol.UserMessage, Payload: []byte(`"new"`)}}}
+		checked, applied := false, false
+		in.BranchCheck = func(err error) {
+			checked = true
+			if err != nil {
+				t.Error(ws, err)
+			}
+		}
+		update(ctx, in, &modelcontext.Usage{}, func(summary string, remove []history.Seq) error {
+			applied = summary == "done" && len(remove) == 1 && remove[0] == 1
+			return nil
+		})
+		if !checked || !applied {
+			t.Fatal(ws, "branch preflight skipped")
+		}
+	}
+	if !meter.flush(ctx, "") {
+		t.Fatal("usage flush")
+	}
+	parts := map[string]int{}
+	for len(reported) > 0 {
+		r := <-reported
+		if r.Purpose == "selection" && r.Model == expected[r.WorkspaceID] {
+			parts[r.WorkspaceID]++
+		}
+	}
+	if parts["one"] != 3 || parts["two"] != 3 {
+		t.Fatal("branch metering", parts)
+	}
+
 }
 
 func TestManualModelRoutes(t *testing.T) {

@@ -218,10 +218,13 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 			return nil
 		}
 		input := e.modelInput(ref, prepared.Checkpoint)
-		if prepared.Checkpoint.Recovery == nil {
+		if prepared.Checkpoint.Recovery == nil || prepared.Checkpoint.BranchThrough != 0 {
 			var deferred time.Time
 			hookCtx := context.WithValue(ctx, compactDelayKey{}, func(until time.Time) { deferred = until })
-			input = e.updateContext(hookCtx, ref, a, prepared)
+			input, err = e.updateContext(hookCtx, ref, a, prepared)
+			if err != nil {
+				return fmt.Errorf("branch context: %w", err)
+			}
 			if !deferred.IsZero() && !prepared.Checkpoint.CompactRequested && !BudgetPaused(ctx) {
 				return e.deferCompaction(ctx, ref, a, deferred)
 			}
@@ -319,12 +322,17 @@ func (e *engine) finishCompact(ctx context.Context, ref AgentRef, a *agent) erro
 	return nil
 }
 
-func (e *engine) updateContext(ctx context.Context, ref AgentRef, a *agent, record AgentRecord) ModelInput {
+func (e *engine) updateContext(ctx context.Context, ref AgentRef, a *agent, record AgentRecord) (ModelInput, error) {
 	cp := record.Checkpoint
 	input := e.modelInput(ref, cp)
 	update := e.options.UpdateContext
-	if update == nil || len(cp.Deliveries) != 0 || (cp.ContextUsage == nil && !cp.CompactRequested) {
-		return input
+	if update == nil || len(cp.Deliveries) != 0 || (cp.ContextUsage == nil && !cp.CompactRequested && cp.BranchThrough == 0) {
+		return input, nil
+	}
+	var checkErr error
+	if cp.BranchThrough != 0 {
+		checkErr = ErrInvalidState
+		input.BranchCheck = func(err error) { checkErr = err }
 	}
 	var usage modelcontext.Usage
 	if cp.ContextUsage != nil {
@@ -366,7 +374,8 @@ func (e *engine) updateContext(ctx context.Context, ref AgentRef, a *agent, reco
 		}
 		return err
 	})
-	return input
+	input.BranchCheck = nil
+	return input, checkErr
 }
 
 func (e *engine) prepare(ctx context.Context, ref AgentRef, a *agent) (AgentRecord, error) {
@@ -460,6 +469,7 @@ func (e *engine) accept(ctx context.Context, ref AgentRef, a *agent, inputThroug
 	if inputThrough != next.HistoryThrough || inputThrough < next.LastModelInputThrough {
 		return false, fmt.Errorf("%w: model input history changed", ErrConflict)
 	}
+	next.BranchThrough = 0
 	next.LastModelInputThrough = inputThrough
 	next.ModelState = output.ModelState
 	next.ContextUsage = output.Usage

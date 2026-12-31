@@ -343,6 +343,7 @@ func (e *engine) applyActiveContext(ctx context.Context, ref AgentRef, record Ag
 		}
 		next.ContextNotes = notes
 	}
+	next.ContextVersion++
 	next.ContextSummary = summary
 	if project := e.options.ProjectModelState; project != nil && (summary != "" || len(remove) > 0) {
 		next.ModelState = project(next.ModelState, next.ContextRemoved)

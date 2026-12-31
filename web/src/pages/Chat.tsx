@@ -1,5 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
+import { useHistoryWindow } from './HistoryTimeline'
+import { MessageActions } from './MessageActions'
 import { MessageMarkdown } from './MessageMarkdown'
 import { Usage } from './Usage'
 import { AgentJobs } from '../layout/JobControls'
@@ -28,7 +30,7 @@ function Conversation({ workspace, agent, name, model, profile, state, events, s
   workspace: string; agent: string; name: string; model?: string; profile?: string; state?: AgentState; snapshot?: AgentSnapshot; events: AgentEvents
 }) {
   const [showExecutorAccess, setShowExecutorAccess] = useState(false)
-  const { transcript: { messages }, loading, error: loadError, addReceipt } = events
+  const { transcript: { messages: liveMessages }, loading, error: loadError, addReceipt } = events
   const [text, setText] = useState('')
   const [sendError, setSendError] = useState<string | null>(null)
   const [compactNotice, setCompactNotice] = useState('')
@@ -74,25 +76,9 @@ function Conversation({ workspace, agent, name, model, profile, state, events, s
   const picker = useRef<HTMLInputElement>(null)
   const sending = useRef<{ text: string; id: string; files: File[]; images?: SealedImages } | null>(null)
   const sendRequest = useRef<AbortController | null>(null)
-  const transcript = useRef<HTMLDivElement>(null)
-  const keepBottom = useRef(true)
+  const { messages, navigation, top, below, at, transcript, onScroll } = useHistoryWindow(workspace, agent, state, events.first, liveMessages)
 
   useEffect(() => () => sendRequest.current?.abort(), [])
-
-  useLayoutEffect(() => {
-    const area = transcript.current
-    if (area && keepBottom.current) area.scrollTop = area.scrollHeight
-  }, [messages.length])
-
-  useLayoutEffect(() => {
-    const area = transcript.current
-    if (!area || !area.lastElementChild) return
-    const observer = new ResizeObserver(() => {
-      if (keepBottom.current) area.scrollTop = area.scrollHeight
-    })
-    observer.observe(area.lastElementChild)
-    return () => observer.disconnect()
-  }, [])
 
   function attach(list: FileList) {
     if (busy || !list.length) return
@@ -231,6 +217,7 @@ function Conversation({ workspace, agent, name, model, profile, state, events, s
           }}>Stop &amp; cancel all jobs</button>
           {snapshot?.can_resume && <button disabled={busy} onClick={() => void button('resume')}>{state === 'recovering' ? 'Retry now' : 'Resume'}</button>}
           {snapshot?.can_compact && <button disabled={busy} onClick={() => void button('compact')}>Compact</button>}
+          {navigation}
           <button aria-expanded={details} disabled={busy} onClick={() => void button('status')}>Status</button>
           {state === 'stopped' && snapshot?.stop_reason && <aside>Paused · {snapshot.stop_reason.replaceAll('_', ' ')}. {snapshot.retry_at ? 'Next check ' + new Date(snapshot.retry_at).toLocaleString() : 'Resume to start a new run allowance.'} Dispatched commands may still be running.</aside>}
           {state === 'stopped' && !snapshot?.stop_reason && <aside>Stopped. Dispatched commands may still be running. New messages queue until Resume.</aside>}
@@ -253,10 +240,7 @@ function Conversation({ workspace, agent, name, model, profile, state, events, s
       <div
         ref={transcript}
         className={styles.transcript}
-        onScroll={e => {
-          const el = e.currentTarget
-          keepBottom.current = el.scrollHeight - el.clientHeight - el.scrollTop <= 2
-        }}
+        onScroll={e => onScroll(e.currentTarget)}
       >
         {loadError && <p className={styles.chatError} role="alert">{loadError}</p>}
         {loading && <p className={styles.placeholder}>Loading conversation…</p>}
@@ -267,10 +251,14 @@ function Conversation({ workspace, agent, name, model, profile, state, events, s
           </div>
         )}
         <div className={styles.messages} role="log" aria-label="Messages">
+          {top}
           {replyRows(messages, !loading && !!viewer).map(({ message, key }, index) => (
-            <MessageRow key={key} message={message} eager={index >= messages.length - 4}
-              viewer={viewer} workspace={workspace} agent={agent} name={name}
-              state={message ? undefined : state} unavailable={!!sendError} />
+            <Fragment key={key}>
+              <MessageRow highlighted={!!message && at === message.id} message={message} eager={index >= messages.length - 4}
+                viewer={viewer} workspace={workspace} agent={agent} name={name}
+                state={message ? undefined : state} unavailable={!!sendError} />
+              {message && below(message, index)}
+            </Fragment>
           ))}
         </div>
       </div>
@@ -339,7 +327,8 @@ function LocalImage({ file, disabled, remove }: { file: File; disabled: boolean;
   </button>
 }
 
-function PrivateMessage({ url, user, eager, draft }: {
+function PrivateMessage({ url, user, eager, draft, message }: {
+  message?: ChatMessage
   url: string; user: boolean; eager: boolean; draft: string
 }) {
   const immediate = useRef(eager)
@@ -400,12 +389,13 @@ function PrivateMessage({ url, user, eager, draft }: {
             ))}
           </div>
         )}
+        {message && content && body.text && <MessageActions message={message} text={body.text} />}
       </>}
   </div>
 }
 
-function MessageRow({ message, eager, viewer, workspace, agent, name, state, unavailable }: {
-  message?: ChatMessage; eager: boolean; viewer: string; workspace: string; agent: string
+function MessageRow({ message, highlighted, eager, viewer, workspace, agent, name, state, unavailable }: {
+  message?: ChatMessage; highlighted?: boolean; eager: boolean; viewer: string; workspace: string; agent: string
   name: string; state?: AgentState; unavailable: boolean
 }) {
   const [draft, setDraft] = useState('')
@@ -435,7 +425,7 @@ function MessageRow({ message, eager, viewer, workspace, agent, name, state, una
     system: ['System', '!'],
   }[kind]
   return (
-    <article className={styles[kind]} aria-busy={message ? undefined : true}>
+    <article id={message && `message-${message.id}`} tabIndex={-1} data-highlight={highlighted || undefined} className={styles[kind]} aria-busy={message ? undefined : true}>
       <header className={styles.kind}>
         <span className={styles.avatar} aria-hidden="true">{avatar}</span>
         <strong>{sender}</strong>
@@ -445,10 +435,13 @@ function MessageRow({ message, eager, viewer, workspace, agent, name, state, una
         </time> : <span className={styles.queued}>{finishing ? 'Finishing…' : 'Writing…'}</span>}
       </header>
       {message && (kind === 'system' || message.from_agent) ? (
-        <MessageMarkdown preserveLineBreaks={kind === 'user'}>{message.text}</MessageMarkdown>
+        <>
+          <MessageMarkdown preserveLineBreaks={kind === 'user'}>{message.text}</MessageMarkdown>
+          {message.text && <MessageActions message={message} text={message.text} />}
+        </>
       ) : (!message || message.images?.format === 4) && viewer ? (
-        <PrivateMessage eager={eager} user={kind === 'user'} draft={draft}
-          url={message ? `${viewer}/images/${[workspace, agent, message.id].map(encodeURIComponent).join('/')}` : ''} />
+        <PrivateMessage message={message} eager={eager} user={kind === 'user'} draft={draft}
+          url={message ? `${viewer}/images/${[workspace, message.agent_id, message.id].map(encodeURIComponent).join('/')}` : ''} />
       ) : <span className={styles.messageStatus}>{unavailable ? 'Message unavailable' : 'Loading message…'}</span>}
     </article>
   )

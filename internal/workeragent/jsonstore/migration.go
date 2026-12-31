@@ -153,7 +153,12 @@ func (s *Store) migrateFile(ctx context.Context, kind, path string) error {
 	workspace := string(header.Ref.WorkspaceID)
 	switch kind {
 	case "workspaces":
-		if header.Ref.AgentID == "" || s.agentPath(header.Ref) != path {
+		if strings.HasPrefix(filepath.Base(path), "history-") {
+			var obj historyObject
+			if json.Unmarshal(raw, &obj) != nil || obj.Version != 1 || filepath.Dir(path) != s.workspace(header.Ref.WorkspaceID) {
+				return protocol.ErrInvalid
+			}
+		} else if header.Ref.AgentID == "" || s.agentPath(header.Ref) != path {
 			return protocol.ErrInvalid
 		}
 	case "usage":

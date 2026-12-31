@@ -251,3 +251,55 @@
 .runControls button:disabled { opacity: .55; cursor: wait; }
 .runControls span { margin-right: auto; }
 .runControls aside { flex-basis: 100%; overflow-wrap: anywhere; line-height: 1.6; }
+
+.messageActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 6px 0 0 -7px;
+  color: #a8abb3;
+  font-size: 12px;
+}
+.messageActions button {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border: 0;
+  border-radius: 7px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+.messageActions svg {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.messageActions button:is(:hover, :focus-visible) { background: #ffffff10; color: #f3f4f7; }
+.messageActions button:disabled { opacity: .55; cursor: wait; }
+@media (pointer: coarse) {
+  .messageActions button { width: 40px; height: 40px; }
+}
+
+.historyNav, .historyLine, .branches {
+  color: #a9abb7;
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.historyNav, .historyLine { display: flex; align-items: center; justify-content: center; gap: 8px 14px; flex-wrap: wrap; }
+.historyNav:not(:empty), .historyLine { margin: 8px 0 21px; }
+.historyNav button, .historyNav summary, .branches summary { cursor: pointer; color: #b3c4fa; }
+.historyNav button { font: inherit; background: #26262c; border: 1px solid #393941; padding: 4px 12px; border-radius: 16px; }
+.historyNav button:disabled { opacity: .5; cursor: wait; }
+.historyLine::before, .historyLine::after { content: ''; flex: 1; height: 1px; background: #38383e; }
+.branches { margin: -24px 12px 24px; }
+.historyNav details > :not(summary), .branches a { display: block; padding: 3px 10px; }
+:is(.historyNav, .historyLine, .branches) a { color: #b3c4fa; text-underline-offset: 3px; }
+.messages article[data-highlight] { outline: 1px solid #748ed2; border-radius: 8px; background: #829dff0c; }

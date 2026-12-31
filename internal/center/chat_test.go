@@ -519,6 +519,18 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	doJSON(otherClient, http.MethodGet, chatURL+"?after=1", "", http.StatusNotFound)
 	doJSON(ownerClient, http.MethodGet, chatURL+"?after=-1", "", http.StatusBadRequest)
 	doJSON(ownerClient, http.MethodGet, chatURL+"?after=1&after=2", "", http.StatusBadRequest)
+	before := doJSON(ownerClient, http.MethodGet, chatURL+"?before=1", "", http.StatusOK)
+	var earlier storeprotocol.ChatPage
+	if json.Unmarshal(before, &earlier) != nil || earlier.Next != 1 || len(earlier.Messages) != 1 || earlier.Messages[0].ID != msgs[0].ID {
+		t.Fatal("earlier page")
+	}
+	doJSON(ownerClient, http.MethodGet, chatURL+"?before=-1", "", 400)
+	doJSON(ownerClient, http.MethodGet, chatURL+"?at=unknown", "", 404)
+	doJSON(otherClient, http.MethodGet, chatURL+"?at="+msgs[1].ID, "", 404)
+	around := doJSON(ownerClient, http.MethodGet, chatURL+"?at="+msgs[1].ID, "", 200)
+	if json.Unmarshal(around, &earlier) != nil || earlier.Next != 2 || len(earlier.Messages) != 2 {
+		t.Fatal("anchor page")
+	}
 	raw = doJSON(ownerClient, http.MethodGet, chatURL+"?after=1", "", http.StatusOK)
 	if json.Unmarshal(raw, &page) != nil || page.Next != 2 || len(page.Messages) != 1 || page.Messages[0].ID != msgs[1].ID {
 		t.Fatalf("incremental reply: %s", raw)
@@ -673,6 +685,19 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	var usage []protocol.AgentContext
 	if json.Unmarshal(raw, &usage) != nil || len(usage) != 1 || usage[0].AgentID != "agent" || usage[0].TotalTokens != 540 || usage[0].ContextWindow != 272000 {
 		t.Fatalf("workspace context: %s", raw)
+	}
+	branchURL := cfg.WebOrigin + "/v1/workspaces/ws1/agents"
+	branchBody := fmt.Sprintf(`{"id":"fork","name":"fork","llm_profile_id":"mine","branch":{"agent_id":"agent","message_id":%q}}`, msgs[1].ID)
+	doJSON(otherClient, http.MethodPost, branchURL, branchBody, http.StatusNotFound)
+	created := doJSON(ownerClient, http.MethodPost, branchURL, branchBody, http.StatusOK)
+	var fork storeprotocol.Agent
+	if json.Unmarshal(created, &fork) != nil || fork.ID != "fork" || fork.ProfileID != "mine" || fork.Branch == nil || fork.Branch.MessageID != msgs[1].ID {
+		t.Fatal("branch binding")
+	}
+	inherited := doJSON(ownerClient, http.MethodGet, branchURL+"/fork/messages", "", http.StatusOK)
+	var prefix []storeprotocol.ChatMessage
+	if json.Unmarshal(inherited, &prefix) != nil || len(prefix) != 2 || prefix[1].AgentID != "agent" || prefix[1].ID != msgs[1].ID || prefix[0].Images == nil {
+		t.Fatal("branch transcript")
 	}
 
 	templates := doJSON(ownerClient, http.MethodGet, profiles, "", 200)

@@ -81,9 +81,11 @@ type SnapshotReader interface {
 }
 
 type Checkpoint struct {
-	CompactRetryAt time.Time `json:"compact_retry_at,omitzero"`
-	StopReason     string    `json:"stop_reason,omitempty"`
-	RunStarted     time.Time `json:"run_started,omitzero"`
+	BranchThrough  history.Seq `json:"branch_through,omitempty"`
+	ContextVersion uint64      `json:"context_version,omitempty"`
+	CompactRetryAt time.Time   `json:"compact_retry_at,omitzero"`
+	StopReason     string      `json:"stop_reason,omitempty"`
+	RunStarted     time.Time   `json:"run_started,omitzero"`
 	// Keep the on-disk key so an interrupted final delivery still parks on replay.
 	ParkAfterDelivery bool              `json:"wait_after_delivery,omitempty"`
 	Recovery          *Recovery         `json:"model_recovery,omitempty"`

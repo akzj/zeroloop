@@ -112,9 +112,10 @@ func chatCreateAgent(web *centeroidc.Web, st *storeclient.Client, vault *profile
 		}
 		wsID := r.PathValue("ws")
 		var body struct {
-			ProfileID string `json:"llm_profile_id"`
-			ID        string `json:"id"`
-			Name      string `json:"name"`
+			Branch    *storeprotocol.BranchPoint `json:"branch,omitempty"`
+			ProfileID string                     `json:"llm_profile_id"`
+			ID        string                     `json:"id"`
+			Name      string                     `json:"name"`
 		}
 		dec := json.NewDecoder(io.LimitReader(r.Body, 2048))
 		dec.DisallowUnknownFields()
@@ -140,7 +141,7 @@ func chatCreateAgent(web *centeroidc.Web, st *storeclient.Client, vault *profile
 				return
 			}
 		}
-		agent, err := st.CreateAgentWithProfile(r.Context(), storeprotocol.ChatAgentCreateRequest{Owner: sub, WorkspaceID: wsID, AgentID: body.ID, Name: body.Name, ProfileID: body.ProfileID})
+		agent, err := st.CreateAgentWithProfile(r.Context(), storeprotocol.ChatAgentCreateRequest{Owner: sub, WorkspaceID: wsID, AgentID: body.ID, Name: body.Name, ProfileID: body.ProfileID, Branch: body.Branch})
 		if err != nil {
 			chatWriteStoreErr(out, err)
 			return
@@ -185,18 +186,34 @@ func chatListMessages(web *centeroidc.Web, st *storeclient.Client) http.HandlerF
 		}
 		if r.URL.RawQuery != "" || r.URL.ForceQuery {
 			params, err := url.ParseQuery(r.URL.RawQuery)
-			if err != nil || len(params) != 1 || len(params["after"]) != 1 {
-				http.Error(out, "expected one after cursor", http.StatusBadRequest)
+			if err != nil || len(params) != 1 || (len(params["after"]) != 1 && len(params["before"]) != 1 && len(params["at"]) != 1) {
+				http.Error(out, "expected one message cursor", http.StatusBadRequest)
 				return
 			}
 			q := storeprotocol.ChatMessageListRequest{Owner: sub, WorkspaceID: wsID, AgentID: aid, Limit: 1000}
-			if cursor := params.Get("after"); cursor != "latest" {
+			cursor := params.Get("after")
+			if params.Has("before") {
+				cursor = params.Get("before")
+			}
+			if params.Has("at") {
+				q.Anchor = params.Get("at")
+				q.Limit = 100
+				if !chatID.MatchString(q.Anchor) {
+					http.Error(out, "invalid message anchor", http.StatusBadRequest)
+					return
+				}
+			} else if cursor != "latest" || params.Has("before") {
 				n, err := strconv.Atoi(cursor)
 				if err != nil || n < 0 || strconv.Itoa(n) != cursor {
 					http.Error(out, "invalid message cursor", http.StatusBadRequest)
 					return
 				}
-				q.After = &n
+				if params.Has("before") {
+					q.Before = &n
+					q.Limit = 100
+				} else {
+					q.After = &n
+				}
 			}
 			page, err := st.MessagePage(r.Context(), q)
 			if err != nil {

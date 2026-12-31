@@ -204,8 +204,24 @@ func (j *JSON) CreateAgentWithProfile(ctx context.Context, q storeprotocol.ChatA
 	} else if len(j.state.LLMProfiles[emailKey(owner)]) > 0 {
 		return storeprotocol.Agent{}, storeprotocol.ErrInvalid
 	}
-	ws.Agents[agentID] = agentChat{Agent: a}
-	return a, j.saveWorkspace(ws)
+	created := agentChat{Agent: a}
+	if q.Branch != nil {
+		point := *q.Branch
+		source, ok := ws.Agents[point.AgentID]
+		if !ok || point.MessageID == "" {
+			return storeprotocol.Agent{}, storeprotocol.ErrNotFound
+		}
+		if source.ProfileID != a.ProfileID || source.Model != a.Model {
+			return storeprotocol.Agent{}, storeprotocol.ErrConflict
+		}
+		// Only direct replies are branch points. Inherited replies keep their original AgentID.
+		if _, ok := source.replyPrefix(point.MessageID); !ok {
+			return storeprotocol.Agent{}, storeprotocol.ErrNotFound
+		}
+		created.Branch = &point
+	}
+	ws.Agents[agentID] = created
+	return created.Agent, j.saveWorkspace(ws)
 }
 
 func (j *JSON) ListAgents(ctx context.Context, owner centerpolicy.Subject, workspaceID string) ([]storeprotocol.Agent, error) {
@@ -344,7 +360,27 @@ func (j *JSON) MessagePage(ctx context.Context, q storeprotocol.ChatMessageListR
 	if err != nil {
 		return page, err
 	}
+	a.Messages, err = ws.transcript(a)
+	if err != nil {
+		return page, err
+	}
 	// The transcript is append-only. Inbox sequences exclude assistant replies.
+	if q.Anchor != "" {
+		for i, m := range a.Messages {
+			if m.ID == q.Anchor {
+				return ws.messagePage(a, max(0, i-q.Limit/2), q.Limit), nil
+			}
+		}
+		return page, storeprotocol.ErrNotFound
+	}
+	if q.Before != nil {
+		end := *q.Before
+		if end < 0 || end > len(a.Messages) || q.After != nil {
+			return page, storeprotocol.ErrInvalid
+		}
+		start := max(0, end-q.Limit)
+		return ws.messagePage(a, start, end-start), nil
+	}
 	start := max(0, len(a.Messages)-q.Limit)
 	if q.After != nil {
 		start = *q.After
@@ -353,6 +389,41 @@ func (j *JSON) MessagePage(ctx context.Context, q storeprotocol.ChatMessageListR
 		}
 	}
 	return ws.messagePage(a, start, q.Limit), nil
+}
+
+func (a agentChat) replyPrefix(id string) ([]storeprotocol.ChatMessage, bool) {
+	for i, m := range a.Messages {
+		if m.ID == id && m.Kind == storeprotocol.ChatAssistant {
+			return a.Messages[:i+1], true
+		}
+	}
+	return nil, false
+}
+
+// Only transcript readers see the inherited prefix. Job scopes, image ownership,
+// inbox cursors and accounting continue to use the agent's own records.
+func (ws workspaceChat) transcript(a agentChat) ([]storeprotocol.ChatMessage, error) {
+	if a.Branch == nil {
+		return a.Messages, nil
+	}
+	parts := [][]storeprotocol.ChatMessage{a.Messages}
+	for a.Branch != nil {
+		if len(parts) >= len(ws.Agents) {
+			return nil, storeprotocol.ErrInvalid
+		}
+		point := a.Branch
+		a = ws.Agents[point.AgentID]
+		prefix, ok := a.replyPrefix(point.MessageID)
+		if !ok {
+			return nil, storeprotocol.ErrInvalid
+		}
+		parts = append(parts, prefix)
+	}
+	var messages []storeprotocol.ChatMessage
+	for i := len(parts) - 1; i >= 0; i-- {
+		messages = append(messages, parts[i]...)
+	}
+	return messages, nil
 }
 
 func (ws workspaceChat) messagePage(a agentChat, start, limit int) storeprotocol.ChatPage {

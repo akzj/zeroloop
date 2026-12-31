@@ -103,3 +103,70 @@ func TestImageMessageFirstDeliveryAndIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestBranchTranscript(t *testing.T) {
+	ctx := t.Context()
+	s, err := OpenJSON(filepath.Join(t.TempDir(), "store.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := centerpolicy.Subject{Issuer: "issuer", ID: "u"}
+	if _, err = s.CreateWorkspace(ctx, owner, "ws"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.CreateAgent(ctx, owner, "ws", "a", "bot"); err != nil {
+		t.Fatal(err)
+	}
+	appendMsg := func(agent, id string, kind centerprotocol.ChatKind) {
+		t.Helper()
+		_, err := s.AppendMessage(ctx, owner, storeprotocol.ChatMessage{WorkspaceID: "ws", AgentID: agent, ID: id, Kind: kind, Images: &centerprotocol.ImageRef{Direction: kind, Format: 4, Version: "0123456789abcdef0123456789abcdef", Wrapped: "sealed", Digest: centerprotocol.ImageDigest([]byte(id))}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	appendMsg("a", "first", storeprotocol.ChatUser)
+	appendMsg("a", "answer", storeprotocol.ChatAssistant)
+	appendMsg("a", "later", storeprotocol.ChatAssistant)
+	point := &storeprotocol.BranchPoint{AgentID: "a", MessageID: "first"}
+	q := storeprotocol.ChatAgentCreateRequest{WorkspaceID: "ws", AgentID: "b", Name: "branch", Owner: owner, Branch: point}
+	if _, err = s.CreateAgentWithProfile(ctx, q); !errors.Is(err, storeprotocol.ErrNotFound) {
+		t.Fatal(err)
+	}
+	point.MessageID = "answer"
+	q.Owner.ID = "other"
+	if _, err = s.CreateAgentWithProfile(ctx, q); !errors.Is(err, storeprotocol.ErrNotFound) {
+		t.Fatal(err)
+	}
+	q.Owner = owner
+	if _, err = s.CreateAgentWithProfile(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	appendMsg("b", "new", storeprotocol.ChatUser)
+	appendMsg("b", "reply", storeprotocol.ChatAssistant)
+	ws, err := s.readWorkspace("ws")
+	if err != nil || len(ws.Inbox) != 2 || ws.Inbox[1].Branch == nil || *ws.Inbox[1].Branch != *point || ws.Inbox[1].AgentSeq != 1 {
+		t.Fatal("bad first delivery", err)
+	}
+	q.AgentID = "c"
+	q.Branch = &storeprotocol.BranchPoint{AgentID: "b", MessageID: "reply"}
+	if _, err = s.CreateAgentWithProfile(ctx, q); err != nil {
+		t.Fatal(err)
+	}
+	s, err = OpenJSON(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.ReadAgentEvents(ctx, centerprotocol.AgentEventsRequest{Owner: owner, Ref: centerprotocol.ChatRef{WorkspaceID: "ws", AgentID: "c"}})
+	if err != nil || out.Page == nil || len(out.Page.Messages) != 4 {
+		t.Fatal(err, out.Page)
+	}
+	for i, id := range []string{"first", "answer", "new", "reply"} {
+		if out.Page.Messages[i].ID != id {
+			t.Fatal(i)
+		}
+	}
+	original, err := s.ListMessages(ctx, owner, "ws", "a", 10)
+	if err != nil || len(original) != 3 || original[2].ID != "later" {
+		t.Fatal(err, original)
+	}
+}

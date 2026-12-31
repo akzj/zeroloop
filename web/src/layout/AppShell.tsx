@@ -28,7 +28,9 @@ export function AppShell({ session }: Props) {
           </>}
         </nav>
         <div className={styles.session}>
-          {email && <span className={styles.subject} title={email}>{email}</span>}
+          <NavLink className={styles.subject} to="/app/profile" title="My profile">
+            {email || 'My profile'}
+          </NavLink>
           <button type="button" className={styles.logout} onClick={() => void logout()}>
             Log out
           </button>

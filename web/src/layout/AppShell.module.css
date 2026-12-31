@@ -67,7 +67,15 @@
   gap: 0.85rem;
 }
 
+.subject:hover, .subject[aria-current="page"] {
+  color: #b8c7ff;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
 .subject {
+  text-decoration: none;
+  padding-block: 0.35rem;
   font-family: ui-monospace, 'SF Mono', Menlo, monospace;
   font-size: 0.82rem;
   color: #a2a2aa;

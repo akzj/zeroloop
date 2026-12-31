@@ -4,7 +4,7 @@
 
 ## 用户操作
 
-1. 登录后打开 **Workspaces → My LLM profiles**（`/app/workspaces#llm-profiles`）。填写配置名，选择模型，填写个人 API Key，点击 **Add profile**。配置名最长 128 个字符，以英文字母或数字开头，其余可用英文字母、数字和 `_ : . -`。每用户最多 64 个配置。
+1. 登录后点击右上角邮箱（没有邮箱时显示 **My profile**），进入个人页（`/app/profile`）的 **My LLM profiles**。填写配置名，选择模型，填写个人 API Key，点击 **Add profile**。配置名最长 128 个字符，以英文字母或数字开头，其余可用英文字母、数字和 `_ : . -`。每用户最多 64 个配置。
 2. 在工作区页面或侧栏的 **Create agent** 表单中，从 **LLM profile** 选择自己的配置。每个新 Agent 都要显式选择，聊天标题显示模型，悬停可查看配置名。创建成功意味着已经绑定配置，首次实际推理才会联系模型服务验证凭据。
 3. 使用 **Replace key** 更新同名配置的密钥。已使用该配置的 Agent 在下次解析时使用新密钥。在途请求可能仍使用旧密钥。模型绑定固定，切换模型请新建配置和 Agent，避免不同提供方的历史状态混用。
 4. **Workspaces → Usage → All workspaces** 展示当前用户最近 7 天的合计。可按日期和工作区过滤，点击活跃日柱图查看当天用量，展开工作区、Agent、模型或用途排名中的条目查看明细。选择单个工作区后可在下方管理预算。聊天页面的 **Status** 可查看单个 Agent 的用量。
@@ -27,7 +27,7 @@
 - Center 和 Worker 设置 `ZEROLOOP_LLM_CATALOG`，指向上述 JSON 文件。启用目录即表示批准所列模型端点接收工作区聊天数据。使用已有的 Key Service 和 Worker 身份参数。
 - 仅 Center 设置 `ZEROLOOP_LLM_KEY_FILE`，指向单独保管的 32 字节随机二进制文件，文件权限为 `0600` 或 `0400`。通过部署系统生成一次，多个 Center 实例使用同一密钥。备份与 Store 数据分开保管。更换或丢失该文件后需要恢复原文件或让用户重新录入密钥。
 - 只创建个人配置 Agent 时，Worker 可省略旧的 `-config`。保留旧 Agent 的环境请同时保留原来的 `-config`、对应的凭据环境变量和 `ZEROLOOP_IMAGE_MODEL`、`ZEROLOOP_IMAGE_MODEL_URL`。只有明确没有绑定的历史 Agent 使用它。目录启用后不再创建新的未绑定 Agent。
-- 保留现有的单模型启动方式时，Center 与 Worker 均不设置 `ZEROLOOP_LLM_CATALOG`。个人配置功能隐藏。已绑定的 Agent 遇到缺失配置会停止推理，不会切到共享密钥。
+- 保留现有的单模型启动方式时，Center 与 Worker 均不设置 `ZEROLOOP_LLM_CATALOG`。个人页会提示管理员尚未启用模型目录，创建 Agent 时隐藏配置选择框。已绑定的 Agent 遇到缺失配置会停止推理，不会切到共享密钥。
 - 在维护窗口内同步更新 Store、Center、Worker 和 WebUI。先备份 Store 与配置，停止旧 Worker，再启动新版 Store、Center 和 Worker。个人模式协商 `zeroloop.worker.profiles.v1`，旧 Worker 不可接入该模式。验证各用户配置、推理和用量归属。回滚需要恢复匹配版本及相应备份，不能让不识别绑定的旧 Worker 接管已绑定 Agent。
 
 ### Compose 开发栈

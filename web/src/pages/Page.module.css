@@ -40,3 +40,8 @@
   color: #e6ebe8;
   word-break: break-all;
 }
+
+.profile { overflow-wrap: anywhere; }
+.profile h2 { margin: 0 0 0.75rem; font-size: 1.15rem; }
+.profile section { border-block: 1px solid #38383e; padding-block: 1.5rem; }
+.profileLink { color: #b8c7ff; width: fit-content; }

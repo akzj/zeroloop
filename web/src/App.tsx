@@ -7,6 +7,7 @@ import { Enrollment } from './pages/Enrollment'
 import { Admin } from './pages/Admin'
 import { Alerts } from './pages/Alerts'
 import { Chat } from './pages/Chat'
+import { ProfilePage } from './pages/LLMProfiles'
 import { Home } from './pages/Home'
 import { Status } from './pages/Status'
 import { Workspaces } from './pages/Workspaces'
@@ -51,6 +52,7 @@ export default function App() {
       <Route path="/" element={<Navigate to="/app" replace />} />
       <Route path="/app" element={<AppShell session={session} />}>
         <Route index element={<Home session={session} />} />
+        <Route path="profile" element={<ProfilePage session={session} />} />
         <Route path="workspaces" element={<Workbench />}>
           <Route index element={<Workspaces />} />
           <Route path=":ws/agents/:agent" element={<Chat />} />

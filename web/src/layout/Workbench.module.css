@@ -22,6 +22,7 @@
 .explorer { border-right: 1px solid var(--line); }
 .tools { border-left: 1px solid var(--line); }
 .center { min-width: 0; min-height: 0; overflow: auto; }
+.center:has(> [data-view="workspaces"]) { scrollbar-gutter: stable; }
 .panes { display: none; }
 
 .panelHeader {
@@ -167,10 +168,10 @@
   .workbench { grid-template-columns: 205px minmax(0, 1fr) 250px; }
 }
 @media (min-width: 851px) {
-  .workbench:has(.center > [data-view="usage"]) {
+  .workbench:has(.center > [data-view="workspaces"]) {
     grid-template-columns: minmax(205px, 17.5rem) minmax(0, 1fr);
   }
-  .center:has(> [data-view="usage"]) + .tools { display: none; }
+  .center:has(> [data-view="workspaces"]) + .tools { display: none; }
 }
 @media (max-width: 850px) {
   .workbench { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }

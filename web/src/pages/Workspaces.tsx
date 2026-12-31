@@ -1,7 +1,7 @@
 import { useProfiles } from './useProfiles'
-import { ProfileSelect, ProfileSettings } from './LLMProfiles'
+import { ProfileSelect } from './LLMProfiles'
 import { useState, type FormEvent } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import { UsageDashboard, Icon } from './UsageDashboard'
 import dashboard from './UsageDashboard.module.css'
 import { createAgent, createWorkspace } from '../api'
@@ -11,9 +11,11 @@ import chatStyles from './Chat.module.css'
 
 export function Workspaces() {
   const [params] = useSearchParams()
+  const { hash } = useLocation()
+  if (hash === '#llm-profiles') return <Navigate to="/app/profile" replace />
   const usage = params.get('tab') === 'usage'
   return (
-    <section data-view={usage ? 'usage' : 'manage'} className={`${styles.page} ${chatStyles.management} ${usage ? dashboard.wide : ''}`}>
+    <section data-view="workspaces" className={`${styles.page} ${chatStyles.management}`}>
       <h1 className={styles.title}>Workspaces</h1>
       <nav className={dashboard.tabs} aria-label="Workspace views">
         <Link to="." aria-current={!usage ? 'page' : undefined}><Icon name="grid" />Manage</Link>
@@ -63,7 +65,6 @@ function Management() {
     <>
       {(error || catalogError) && <p className={chatStyles.error} role="alert">{error || catalogError}</p>}
 
-      <ProfileSettings profiles={profiles} />
       <form className={chatStyles.form} onSubmit={(e) => void onCreateWorkspace(e)}>
         <label className={chatStyles.label}>
           Workspace id

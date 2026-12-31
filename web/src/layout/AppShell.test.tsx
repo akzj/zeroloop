@@ -16,5 +16,6 @@ it.each(['dev@example.org', undefined])('shows the login email instead of the su
   const html = renderToStaticMarkup(<MemoryRouter><AppShell session={session} /></MemoryRouter>)
   expect(html).not.toContain(session.ID)
   expect(html).toContain('Log out')
-  if (Email) expect(html).toContain(`>${Email}</span>`)
+  expect(html).toContain('href="/app/profile"')
+  expect(html).toContain(`>${Email || 'My profile'}</a>`)
 })

@@ -235,7 +235,9 @@ function Conversation({ workspace, agent, name, model, profile, state, events, s
           {state === 'stopped' && snapshot?.stop_reason && <aside>Paused · {snapshot.stop_reason.replaceAll('_', ' ')}. {snapshot.retry_at ? 'Next check ' + new Date(snapshot.retry_at).toLocaleString() : 'Resume to start a new run allowance.'} Dispatched commands may still be running.</aside>}
           {state === 'stopped' && !snapshot?.stop_reason && <aside>Stopped. Dispatched commands may still be running. New messages queue until Resume.</aside>}
           {state === 'recovering' && snapshot?.retry_at && <aside>{snapshot.failure_code === 'compact_failed' ? 'Context compaction failed' : 'Model temporarily unavailable'} · Next retry in {Math.max(0, Math.ceil((Date.parse(snapshot.retry_at) - clock) / 1000))}s</aside>}
-          {state === 'failed' && <aside>Run failed · {snapshot?.failure_code}. Check the cause before resuming.</aside>}
+          {state === 'failed' && <aside>{snapshot?.failure_code === 'model_network_denied'
+            ? 'Worker network policy blocked the model endpoint. Check the Base URL or contact your administrator.'
+            : `Run failed · ${snapshot?.failure_code}. Check the cause before resuming.`}</aside>}
           {jobNotice && <aside role="status">{jobNotice}</aside>}
           {details && <aside role="status">{state ?? 'unknown'} · Revision {snapshot?.revision ?? '—'} · {snapshot?.pending ?? '—'} pending events · {snapshot?.deliveries ?? '—'} unconfirmed deliveries
             {snapshot?.failure_code && ' · ' + snapshot.failure_code}

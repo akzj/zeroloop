@@ -156,6 +156,9 @@ func (m *usageMeter) begin(ctx context.Context, a attemptInfo) (func(int, []byte
 	return func(code int, body []byte) {
 		r.Duration = time.Since(start).Milliseconds()
 		parseUsage(&r, code, body)
+		if binding, ok := ctx.Value(tenantKey{}).(sp.ModelBinding); ok {
+			r.Model = binding.Model
+		}
 		m.mu.Lock()
 		if err := m.store.SaveUsage(context.WithoutCancel(ctx), r.WorkspaceID, r.ID, r); err != nil {
 			slog.Error("usage.write_failed", "request_id", r.ID)

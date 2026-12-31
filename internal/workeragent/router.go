@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/llmcatalog"
@@ -14,24 +15,23 @@ import (
 	"github.com/akzj/zeroloop/pkg/engine/modelcontext"
 )
 
-// Adapters share immutable transport configuration. The credential is scoped
-// to one request chain, including its retries and any compaction subcalls.
+// Credentials are scoped to the current request chain, including compaction.
 type tenantKey struct{}
 type boundTransport struct {
 	http.RoundTripper
-	model string
+	model, provider, baseURL string
 }
 
 func (t boundTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	b, ok := req.Context().Value(tenantKey{}).(sp.ModelBinding)
-	if !ok || b.Model != t.model || b.APIKey == "" {
+	if !ok || b.Model != t.model || (b.WireAPI != "" && b.WireAPI != t.provider) || b.APIKey == "" || strings.TrimRight(b.BaseURL, "/") != t.baseURL || !strings.HasPrefix(req.URL.String(), t.baseURL+"/") {
 		return nil, errors.New("missing model binding")
 	}
 	r := req.Clone(req.Context())
-	switch t.model {
-	case sp.AstraModel:
+	switch t.provider {
+	case "responses", "chat":
 		r.Header.Set("Authorization", "Bearer "+b.APIKey)
-	case sp.DeepSeekFlashModel:
+	case "messages":
 		r.Header.Set("x-api-key", b.APIKey)
 	default:
 		return nil, errors.New("unsupported adapter")
@@ -50,6 +50,7 @@ type adapter struct {
 	close  func()
 }
 type modelRouter struct {
+	config   Config
 	catalog  llmcatalog.Catalog
 	meter    *usageMeter
 	adapters map[string]adapter
@@ -68,7 +69,7 @@ func sessionModel(c Config) (engine.Model, engine.UpdateContext, func(), error) 
 	if c.meter == nil {
 		return nil, nil, nil, errors.New("profile routing requires Center accounting")
 	}
-	r := &modelRouter{catalog: c.Catalog, meter: c.meter, adapters: map[string]adapter{}}
+	r := &modelRouter{config: c, catalog: c.Catalog, meter: c.meter, adapters: map[string]adapter{}}
 	add := func(id string, cfg Config) error {
 		if v := cfg.AutoCompactLimit; v > 0 && (r.minAuto == 0 || v < r.minAuto) {
 			r.minAuto = v
@@ -86,20 +87,7 @@ func sessionModel(c Config) (engine.Model, engine.UpdateContext, func(), error) 
 		}
 	}
 	for id, p := range c.Catalog {
-		cfg := c
-		cfg.Model, cfg.BaseURL, cfg.APIKeyEnv, cfg.CAFile = id, p.BaseURL, "", p.CAFile
-		cfg.bound = true
-		cfg.ContextWindow, cfg.AutoCompactLimit, cfg.ReasoningEffort = p.ContextWindow, p.AutoCompact, p.Effort
-		cfg.Timeout, cfg.IdleTimeout, cfg.CompactTimeout = 0, 5*time.Minute, 5*time.Minute
-		switch id {
-		case sp.AstraModel:
-			cfg.Profile, cfg.Provider, cfg.PromptCacheBreakpoints = "codex", "responses", true
-		case sp.DeepSeekFlashModel:
-			cfg.Profile, cfg.Provider, cfg.PromptCacheBreakpoints = DeepSeekProfile, "messages", false
-		default:
-			r.close()
-			return nil, nil, nil, errors.New("unsupported model")
-		}
+		cfg := profileConfig(c, p, id)
 		if err := add(id, cfg); err != nil {
 			r.close()
 			return nil, nil, nil, err
@@ -110,41 +98,122 @@ func sessionModel(c Config) (engine.Model, engine.UpdateContext, func(), error) 
 	}
 	return r, r.update, r.close, nil
 }
+func profileConfig(c Config, p llmcatalog.Entry, model string) Config {
+	c.Model, c.BaseURL, c.APIKeyEnv, c.CAFile = model, p.BaseURL, "", p.CAFile
+	c.bound = true
+	c.ContextWindow, c.AutoCompactLimit, c.ReasoningEffort = p.ContextWindow, p.AutoCompact, p.Effort
+	c.Timeout, c.IdleTimeout, c.CompactTimeout = 0, 5*time.Minute, 5*time.Minute
+	if p.Model == sp.DeepSeekFlashModel {
+		c.Profile, c.Provider, c.PromptCacheBreakpoints = DeepSeekProfile, "messages", false
+	} else {
+		c.Profile, c.Provider, c.PromptCacheBreakpoints = "codex", "responses", true
+	}
+	return c
+}
+
+// User-selected routes have a request-scoped adapter. Never key shared
+// transports by model name alone or cache unbounded user-supplied URLs.
+func (r *modelRouter) customConfig(b sp.ModelBinding) (Config, error) {
+	p := sp.LLMProfile{ModelSettings: b.ModelSettings, Model: b.Model, Preset: b.Preset, WireAPI: b.WireAPI}
+	if b.WireAPI != "" {
+		p.BaseURL = b.BaseURL
+	}
+	if len(r.catalog) == 0 || !p.ValidRoute() {
+		return Config{}, errors.New("invalid profile route")
+	}
+	entry := r.catalog[p.CatalogKey()]
+	if p.BaseURL == "" && (entry.Model == "" || entry.BaseURL != b.BaseURL) {
+		return Config{}, errors.New("unavailable preset")
+	}
+	cfg := profileConfig(r.config, entry, b.Model)
+	if p.BaseURL != "" {
+		cfg.checkEndpoint = true
+		cfg.ContextWindow, cfg.AutoCompactLimit, cfg.ReasoningEffort = b.ContextWindow, b.AutoCompact, b.Effort
+		cfg.BaseURL, cfg.Provider, cfg.Profile, cfg.PromptCacheBreakpoints = p.BaseURL, p.WireAPI, "", false
+		switch p.WireAPI {
+		case "messages":
+			cfg.Profile = DeepSeekProfile
+		case "responses":
+			cfg.Profile = "codex"
+		}
+		// Older saved profiles carry a preset identifier. It never grants
+		// network access. New profiles carry the actual editable settings.
+		if b.Preset != "" && r.catalog.Match(b.BaseURL, b.WireAPI) != b.Preset {
+			return Config{}, errors.New("profile endpoint mismatch")
+		}
+		if id := r.catalog.Match(b.BaseURL, b.WireAPI); id != "" {
+			cfg.CAFile = r.catalog[id].CAFile
+			cfg.PromptCacheBreakpoints = b.WireAPI == "responses"
+		}
+	}
+	return cfg, nil
+}
+
 func (r *modelRouter) resolve(ctx context.Context, ref engine.AgentRef) (context.Context, adapter, error) {
 	var b sp.ModelBinding
 	err := r.meter.post(ctx, "/v1/llm-binding", sp.ChatRef{WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID)}, &b)
 	if err != nil {
 		return ctx, adapter{}, &modelTransportError{err}
 	}
-	target, ok := r.adapters[b.Model]
-	if !ok || b.Legacy != (b.Model == "") || (!b.Legacy && (b.APIKey == "" || b.BaseURL != r.catalog[b.Model].BaseURL)) {
-		return ctx, adapter{}, errors.New("unavailable LLM profile")
-	}
-	if !b.Legacy {
+	if b == (sp.ModelBinding{Legacy: true}) {
+		if a, ok := r.adapters[""]; ok {
+			return ctx, a, nil
+		}
+	} else if !b.Legacy && b.Model != "" && b.APIKey != "" {
 		ctx = context.WithValue(ctx, tenantKey{}, b)
+		if b.WireAPI != "" || b.Preset != "" {
+			cfg, err := r.customConfig(b)
+			if err != nil {
+				return ctx, adapter{}, err
+			}
+			m, u, closeModel, err := directModel(cfg)
+			return ctx, adapter{m, u, closeModel}, err
+		}
+		if a, ok := r.adapters[b.Model]; ok && b.BaseURL == r.catalog[b.Model].BaseURL {
+			return ctx, a, nil
+		}
 	}
-	return ctx, target, nil
+	return ctx, adapter{}, errors.New("unavailable LLM profile")
 }
 func (r *modelRouter) Generate(ctx context.Context, in engine.ModelInput) (engine.ModelOutput, error) {
 	ctx, a, err := r.resolve(ctx, in.Agent)
 	if err != nil {
 		return engine.ModelOutput{}, err
 	}
+	b, bound := ctx.Value(tenantKey{}).(sp.ModelBinding)
+	if b.WireAPI != "" || b.Preset != "" {
+		defer a.close()
+	}
 	out, err := a.model.Generate(ctx, in)
-	if b, ok := ctx.Value(tenantKey{}).(sp.ModelBinding); ok && out.Usage != nil {
+	if bound && out.Usage != nil {
 		out.Usage.Model = b.Model
+		if b.Preset != "" || b.WireAPI != "" {
+			e := r.catalog[b.Preset]
+			if b.WireAPI != "" {
+				out.Usage.Limits = &modelcontext.ContextLimits{Window: b.ContextWindow, AutoCompact: b.AutoCompact}
+			} else {
+				out.Usage.Limits = &modelcontext.ContextLimits{Window: e.ContextWindow, AutoCompact: e.AutoCompact}
+			}
+		}
 	}
 	return out, err
 }
 func (r *modelRouter) update(ctx context.Context, in engine.ModelInput, u *modelcontext.Usage, apply func(string, []history.Seq) error) {
 	// Below every configured threshold, avoid fetching any credential for the hook.
-	if !in.ManualCompact && (r.minAuto == 0 || u.TotalTokens < r.minAuto) {
+	threshold := r.minAuto
+	if u.Limits != nil {
+		threshold = u.Limits.AutoCompact
+	}
+	if !in.ManualCompact && (threshold == 0 || u.TotalTokens < threshold) {
 		return
 	}
 	ctx, a, err := r.resolve(ctx, in.Agent)
 	if err != nil {
 		slog.Warn("worker.compact_binding_unavailable", "workspace_id", in.Agent.WorkspaceID, "agent_id", in.Agent.AgentID)
 		return
+	}
+	if b, ok := ctx.Value(tenantKey{}).(sp.ModelBinding); ok && (b.WireAPI != "" || b.Preset != "") {
+		defer a.close()
 	}
 	if a.update != nil {
 		a.update(ctx, in, u, apply)

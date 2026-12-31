@@ -223,7 +223,9 @@ func (s *Session) ContextUsage(ctx context.Context, workspace protocol.Workspace
 			total = u.InputTokens + u.OutputTokens
 		}
 		window, limit := s.contextWindow, s.autoCompactLimit
-		if e, ok := s.catalog[u.Model]; ok {
+		if u.Limits != nil {
+			window, limit = u.Limits.Window, u.Limits.AutoCompact
+		} else if e, ok := s.catalog[u.Model]; ok {
 			window, limit = e.ContextWindow, e.AutoCompact
 		}
 		items = append(items, protocol.AgentContext{
@@ -342,7 +344,9 @@ func (s *Session) Control(ctx context.Context, ref protocol.AgentRef, action str
 		out.State, out.Failure, out.RetryAt = protocol.AgentRecovering, "compact_failed", st.CompactRetryAt
 	}
 	if u := st.ContextUsage; u != nil {
-		if e, ok := s.catalog[u.Model]; ok {
+		if u.Limits != nil {
+			out.Limit = u.Limits.AutoCompact
+		} else if e, ok := s.catalog[u.Model]; ok {
 			out.Limit = e.AutoCompact
 		}
 		out.TotalTokens = u.TotalTokens

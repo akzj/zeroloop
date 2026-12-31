@@ -675,6 +675,35 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		t.Fatalf("workspace context: %s", raw)
 	}
 
+	templates := doJSON(ownerClient, http.MethodGet, profiles, "", 200)
+	if !bytes.Contains(templates, []byte(`"templates"`)) || !bytes.Contains(templates, []byte("https://gpt.example/v1")) || bytes.Contains(templates, []byte("ca_file")) {
+		t.Fatal("invalid templates")
+	}
+	custom := `{"id":"proxy","model":"team/custom:latest","base_url":"https://proxy.example/v1/","wire_api":"responses","context_window":64000,"auto_compact_limit":48000,"reasoning_effort":"high","api_key":"fixture-proxy-key"}`
+	// Replacing a key must preserve an existing public route even if its
+	// endpoint is also in the current administrator catalog.
+	public := strings.NewReplacer("proxy.example", "gpt.example", `"id":"proxy"`, `"id":"public"`).Replace(custom)
+	for _, body := range []string{public, strings.Replace(public, "fixture-proxy-key", "replacement", 1)} {
+		if bytes.Contains(doJSON(ownerClient, http.MethodPut, profiles, body, 200), []byte(`"preset":"gpt-6.3-astra"`)) {
+			t.Fatal("unexpected change to public route")
+		}
+	}
+	trusted := strings.Replace(custom, `"id":"proxy"`, `"id":"trusted","preset":"gpt-6.3-astra"`, 1)
+	doJSON(ownerClient, http.MethodPut, profiles, trusted, 400)
+	doJSON(ownerClient, http.MethodPut, profiles, strings.Replace(trusted, "proxy.example", "gpt.example", 1), 200)
+	doJSON(ownerClient, http.MethodPut, profiles, strings.Replace(custom, "48000", "64000", 1), 400)
+	profileList := doJSON(ownerClient, http.MethodPut, profiles, custom, 200)
+	if bytes.Contains(profileList, []byte("fixture-proxy-key")) || !bytes.Contains(profileList, []byte("https://proxy.example/v1")) {
+		t.Fatal("incorrect custom profile metadata")
+	}
+	doJSON(ownerClient, http.MethodPut, profiles, strings.Replace(custom, "proxy.example", "another.example", 1), 409)
+	doJSON(ownerClient, http.MethodPut, profiles, strings.Replace(custom, "proxy.example", "127.0.0.1", 1), 400)
+	doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces/ws1/agents", `{"id":"custom","name":"test","llm_profile_id":"proxy"}`, 200)
+	resolved := doJSON(workerHTTP, http.MethodPost, "https://"+cfg.Worker.Address+"/v1/llm-binding", `{"workspace_id":"ws1","agent_id":"custom"}`, 200)
+	var binding storeprotocol.ModelBinding
+	if json.Unmarshal(resolved, &binding) != nil || binding.Model != "team/custom:latest" || binding.BaseURL != "https://proxy.example/v1" || binding.WireAPI != "responses" || binding.ContextWindow != 64000 || binding.AutoCompact != 48000 || binding.Effort != "high" || binding.APIKey != "fixture-proxy-key" {
+		t.Fatal("wrong custom profile binding")
+	}
 	listed := doJSON(ownerClient, http.MethodGet, cfg.WebOrigin+"/v1/workspaces", "", http.StatusOK)
 	if !bytes.Contains(listed, []byte(`"id":"ws1"`)) {
 		t.Fatalf("list workspaces: %s", listed)

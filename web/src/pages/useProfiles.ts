@@ -1,8 +1,25 @@
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 
-export type Profile = { id: string; model: string }
-export type Directory = { enabled: boolean; models: string[]; profiles: Profile[] }
+export type Template = {
+  model: string; base_url?: string
+  reasoning_effort?: string; context_window?: number; auto_compact_limit?: number
+  wire_api?: 'responses' | 'chat' | 'messages'
+}
+export type Profile = Template & { id: string; preset?: string }
+
+export function profileFields(t?: Template, model = t?.model ?? '') {
+  return {
+    model, base: t?.base_url ?? '', wire: t?.wire_api ?? 'responses',
+    effort: t?.reasoning_effort ?? '', windowSize: String(t?.context_window ?? ''),
+    limit: String(t?.auto_compact_limit ?? ''),
+  }
+}
+
+export function available(data: Directory, p: Profile) {
+  return !!p.base_url || data.models.includes(p.preset || p.model)
+}
+export type Directory = { enabled: boolean; models: string[]; templates?: Template[]; profiles: Profile[] }
 export const path = '/v1/llm-profiles'
 
 export function useProfiles() {
@@ -16,7 +33,7 @@ export function useProfiles() {
     }).catch(() => { if (!c.signal.aborted) setError(true) })
     return () => c.abort()
   }, [])
-  const ready = !!data && (!data.enabled || data.profiles.some(p => p.id === selected && data.models.includes(p.model)))
+  const ready = !!data && (!data.enabled || data.profiles.some(p => p.id === selected && available(data, p)))
   return { data, setData, selected, select, error, ready }
 }
 

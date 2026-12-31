@@ -49,8 +49,31 @@ func loadProfiles() (*profileVault, error) {
 	}
 	return &profileVault{catalog, box}, nil
 }
+func (v *profileVault) endpoint(p sp.LLMProfile) string {
+	if v == nil || !p.ValidRoute() {
+		return ""
+	}
+	if p.BaseURL != "" {
+		if p.Preset != "" && v.catalog.Match(p.BaseURL, p.WireAPI) != p.Preset {
+			return ""
+		}
+		return p.BaseURL
+	}
+	return v.catalog[p.CatalogKey()].BaseURL
+}
+
 func (v *profileVault) aad(owner centerpolicy.Subject, p sp.LLMProfile) []byte {
-	b, _ := json.Marshal([]string{"zeroloop-llm-v1", owner.Issuer, owner.ID, p.ID, p.Model, v.catalog[p.Model].BaseURL})
+	fields := []string{"zeroloop-llm-v1", owner.Issuer, owner.ID, p.ID, p.Model, v.endpoint(p)}
+	// Keep existing catalog ciphertext readable. A custom binding also
+	// authenticates its API format or preset, even at the same URL.
+	if p.WireAPI != "" || p.Preset != "" {
+		fields = append(fields, p.WireAPI, p.Preset)
+	}
+	if p.ModelSettings != (sp.ModelSettings{}) {
+		settings, _ := json.Marshal(p.ModelSettings)
+		fields = append(fields, string(settings))
+	}
+	b, _ := json.Marshal(fields)
 	return b
 }
 func (v *profileVault) web(web *centeroidc.Web, st *storeclient.Client, origin string) http.HandlerFunc {
@@ -78,7 +101,16 @@ func (v *profileVault) web(web *centeroidc.Web, st *storeclient.Client, origin s
 				sp.LLMProfile
 				APIKey string `json:"api_key"`
 			}
-			if servicehttp.Decode(r.Body, 8192, &in) != nil || !chatID.MatchString(in.ID) || v.catalog[in.Model].Model == "" || len(in.APIKey) < 1 || len(in.APIKey) > 3072 || strings.IndexFunc(in.APIKey, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
+			if servicehttp.Decode(r.Body, 8192, &in) != nil {
+				http.Error(w, "invalid profile", 400)
+				return
+			}
+			in.Model = strings.TrimSpace(in.Model)
+			in.BaseURL = strings.TrimRight(strings.TrimSpace(in.BaseURL), "/")
+			if in.Preset == in.Model && in.BaseURL == "" {
+				in.Preset = ""
+			}
+			if !chatID.MatchString(in.ID) || v.endpoint(in.LLMProfile) == "" || len(in.APIKey) < 1 || len(in.APIKey) > 3072 || strings.IndexFunc(in.APIKey, func(r rune) bool { return r < 33 || r > 126 }) >= 0 {
 				http.Error(w, "invalid profile", 400)
 				return
 			}
@@ -94,7 +126,11 @@ func (v *profileVault) web(web *centeroidc.Web, st *storeclient.Client, origin s
 			models = append(models, m)
 		}
 		slices.Sort(models)
-		chatWriteJSON(w, map[string]any{"enabled": true, "models": models, "profiles": out.Profiles})
+		templates := make([]sp.LLMProfile, 0, len(models))
+		for _, id := range models {
+			templates = append(templates, v.catalog[id].Template())
+		}
+		chatWriteJSON(w, map[string]any{"enabled": true, "models": models, "templates": templates, "profiles": out.Profiles})
 	}
 }
 func (v *profileVault) resolve(out sp.ProfileResult) (sp.ModelBinding, error) {
@@ -102,7 +138,8 @@ func (v *profileVault) resolve(out sp.ProfileResult) (sp.ModelBinding, error) {
 		return sp.ModelBinding{Legacy: true}, nil
 	}
 	p := out.Selected
-	if v == nil || v.catalog[p.Model].Model == "" {
+	endpoint := v.endpoint(p.LLMProfile)
+	if endpoint == "" {
 		return sp.ModelBinding{}, errors.New("model unavailable")
 	}
 	key, err := v.box.Open(nil, nil, p.Sealed, v.aad(out.Owner, p.LLMProfile))
@@ -110,7 +147,7 @@ func (v *profileVault) resolve(out sp.ProfileResult) (sp.ModelBinding, error) {
 		return sp.ModelBinding{}, err
 	}
 	defer clear(key)
-	return sp.ModelBinding{Model: p.Model, BaseURL: v.catalog[p.Model].BaseURL, APIKey: string(key)}, nil
+	return sp.ModelBinding{ModelSettings: p.ModelSettings, Model: p.Model, BaseURL: endpoint, WireAPI: p.WireAPI, Preset: p.Preset, APIKey: string(key)}, nil
 }
 func (v *profileVault) worker(id *centeridentity.Authenticator, st *storeclient.Client) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

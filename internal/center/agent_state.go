@@ -31,6 +31,8 @@ func failureMessage(code string) string {
 		return "The model provider is rate limiting requests. Please try again later."
 	case centerprotocol.FailureModelUnavailable:
 		return "The model service is unavailable. Please try again later."
+	case centerprotocol.FailureModelNetwork:
+		return "Worker network policy blocked the model endpoint. Check the Base URL or ask your administrator to allow it. Automatic retries stopped."
 	case centerprotocol.FailureModelRejected:
 		return "The model provider rejected the request. Check the model configuration and input."
 	case centerprotocol.FailureModelInput:

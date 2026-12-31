@@ -1,8 +1,10 @@
 package workeragent
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/llmcatalog"
 	sp "github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/internal/workeragent/jsonstore"
@@ -108,6 +111,148 @@ func TestProfileRouting(t *testing.T) {
 		var r sp.UsageRecord
 		if err = st.PendingUsage(ctx, path, &r); err != nil || r.Model != expected[r.WorkspaceID] || r.Input != 12 || r.Output != 3 || r.Cached == nil || *r.Cached != 8 {
 			t.Fatal(r, err)
+		}
+	}
+}
+
+func TestManualModelRoutes(t *testing.T) {
+	const alias = "org/custom:v2"
+	r := modelRouter{catalog: llmcatalog.Catalog{sp.AstraModel: {Model: sp.AstraModel, BaseURL: "https://catalog.example/v1"}}}
+	cfg, err := r.customConfig(sp.ModelBinding{Model: alias, Preset: sp.AstraModel, BaseURL: "https://catalog.example/v1"})
+	if err != nil || cfg.Model != alias || cfg.Provider != "responses" || cfg.checkEndpoint {
+		t.Fatal("server alias was not routed")
+	}
+	filled := sp.ModelBinding{Model: alias, Preset: sp.AstraModel, BaseURL: "https://catalog.example/v1", WireAPI: "responses", ModelSettings: sp.ModelSettings{Effort: "high", ContextWindow: 64000, AutoCompact: 48000}}
+	cfg, err = r.customConfig(filled)
+	if err != nil || cfg.AutoCompactLimit != 48000 || cfg.ContextWindow != 64000 || cfg.ReasoningEffort != "high" || !cfg.checkEndpoint {
+		t.Fatal("template overrides lost", err)
+	}
+	filled.BaseURL = "https://another.example/v1"
+	if _, err := r.customConfig(filled); err == nil {
+		t.Fatal("untrusted route treated as preset")
+	}
+	for _, wire := range []string{"chat", "responses", "messages"} {
+		t.Run(wire, func(t *testing.T) {
+			b := sp.ModelBinding{Model: alias, BaseURL: "https://proxy.example/prefix/v1", WireAPI: wire, APIKey: "fixture", ModelSettings: sp.ModelSettings{Effort: "low"}}
+			c, err := r.customConfig(b)
+			if err != nil || !c.checkEndpoint || c.APIKeyEnv != "" || c.CAFile != "" || c.Model != alias || c.BaseURL != b.BaseURL {
+				t.Fatal("incorrect custom config", err)
+			}
+			// Exercise the actual SDK against an isolated local TLS fixture.
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				var in struct {
+					Model     string
+					Reasoning struct{ Effort string }
+					Effort    string                  `json:"reasoning_effort"`
+					Output    struct{ Effort string } `json:"output_config"`
+				}
+				if json.NewDecoder(req.Body).Decode(&in) != nil || in.Model != alias {
+					t.Error("model alias changed")
+				}
+				if map[string]string{"chat": in.Effort, "responses": in.Reasoning.Effort, "messages": in.Output.Effort}[wire] != "low" {
+					t.Error("reasoning effort missing")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if wire == "messages" {
+					if req.Header.Get("x-api-key") != "fixture" || req.Header.Get("Authorization") != "" {
+						t.Error("incorrect messages headers")
+					}
+				} else if req.Header.Get("Authorization") != "Bearer fixture" || req.Header.Get("x-api-key") != "" {
+					t.Error("incorrect OpenAI headers")
+				}
+				switch req.URL.Path {
+				case "/prefix/v1/chat/completions":
+					fmt.Fprint(w, `{"id":"c","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]}`)
+				case "/prefix/v1/messages":
+					fmt.Fprint(w, `{"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"}`)
+				case "/prefix/v1/responses":
+					fmt.Fprint(w, `{"id":"r","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}]}`)
+				default:
+					t.Error(req.URL.Path)
+				}
+			}))
+			defer srv.Close()
+			c.BaseURL = srv.URL + "/prefix/v1"
+			b.BaseURL = c.BaseURL
+			c.CAFile = filepath.Join(t.TempDir(), "ca.pem")
+			if err := os.WriteFile(c.CAFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}), 0600); err != nil {
+				t.Fatal(err)
+			}
+			// Exercise the real transport and SDK wrappers. A policy denial
+			// must survive wrapping without entering short or long retries.
+			blocked, _, closeBlocked, err := directModel(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = (&guardedModel{Model: blocked}).Generate(context.WithValue(t.Context(), tenantKey{}, b), compactFixture())
+			closeBlocked()
+			var failure runFailure
+			var transient transientFailure
+			if !errors.As(err, &failure) || failure.code != centerprotocol.FailureModelNetwork || errors.As(err, &transient) {
+				t.Fatalf("unexpected policy failure %v: %s", err, failure.code)
+			}
+			c.checkEndpoint = false
+			m, _, closeModel, err := directModel(c)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeModel()
+			out, err := m.Generate(context.WithValue(t.Context(), tenantKey{}, b), compactFixture())
+			if err != nil || !out.EndsTurn() {
+				t.Fatal("custom generation failed", err)
+			}
+		})
+	}
+}
+func TestPublicModelAddresses(t *testing.T) {
+	publicModelDialer := ModelNetworkPolicy{}.dialer("https://example.com")
+	for _, addr := range []string{"127.0.0.1:443", "10.0.0.1:443", "169.254.169.254:443", "[::1]:443", "[::ffff:192.168.0.1]:443", "[fd00::1]:443", "100.64.0.1:443"} {
+		if publicModelDialer.Control("tcp", addr, nil) == nil {
+			t.Errorf("accepted %s", addr)
+		}
+	}
+	if publicModelDialer.Control("tcp", "8.8.8.8:443", nil) != nil {
+		t.Error("public address rejected")
+	}
+}
+
+func TestModelNetworkPolicy(t *testing.T) {
+	const base = "https://proxy.example/v1"
+	prod, err := NewModelNetworkPolicy(false, "https://other.example, "+base+"/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, _ := NewModelNetworkPolicy(true, "")
+	for _, bad := range []string{"http://proxy.example", "https://user@proxy.example", base + ",", base + "?q=1"} {
+		if _, err := NewModelNetworkPolicy(false, bad); err == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	for _, tc := range []struct {
+		policy  ModelNetworkPolicy
+		url     string
+		allowed bool
+	}{
+		{prod, base, true}, {prod, base + "2", false}, {prod, base + "/sub", false}, {prod, "https://proxy.example:8443/v1", false},
+		{dev, base, true}, {ModelNetworkPolicy{}, base, false},
+	} {
+		for _, wire := range []string{"responses", "messages", "chat"} {
+			r := modelRouter{config: Config{ModelNetwork: tc.policy}, catalog: llmcatalog.Catalog{sp.AstraModel: {Model: sp.AstraModel, BaseURL: base}}}
+			c, err := r.customConfig(sp.ModelBinding{BaseURL: tc.url, WireAPI: wire, Model: "custom"})
+			if err != nil || !c.checkEndpoint {
+				t.Fatal(wire, err)
+			}
+			check := c.ModelNetwork.dialer(c.BaseURL).Control
+			for _, addr := range []string{"10.0.1.4:443", "[fd00::1]:443", "[::ffff:192.168.0.1]:443"} {
+				if (check("tcp", addr, nil) == nil) != tc.allowed {
+					t.Errorf("%s %s %s", wire, tc.url, addr)
+				}
+			}
+			for _, addr := range []string{"127.0.0.1:443", "169.254.169.254:443", "[::1]:443"} {
+				if check("tcp", addr, nil) != errModelNetworkDenied {
+					t.Error(addr)
+				}
+			}
 		}
 	}
 }

@@ -130,7 +130,7 @@ func chatCreateAgent(web *centeroidc.Web, st *storeclient.Client, vault *profile
 			}
 			available := false
 			for _, p := range profiles.Profiles {
-				if p.ID == body.ProfileID && vault.catalog[p.Model].Model != "" {
+				if p.ID == body.ProfileID && vault.endpoint(p) != "" {
 					available = true
 					break
 				}

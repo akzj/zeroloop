@@ -37,3 +37,27 @@ it('explains disabled profiles and only shows key inputs when enabled', () => {
   expect(html).not.toContain('type="password"')
   expect(renderToStaticMarkup(<ProfileSettings profiles={profiles} />)).toContain('type="password"')
 })
+
+it('allows manual IDs and shows custom profiles outside the server catalog', () => {
+  const custom = { id: 'team', model: 'org/model:v2', base_url: 'https://proxy.example/v1', wire_api: 'chat' as const }
+  const state = { ...profiles, selected: custom.id, data: { ...profiles.data, profiles: [custom] } }
+  const settings = renderToStaticMarkup(<ProfileSettings profiles={state} />)
+  expect(settings).toContain('name="base_url"')
+  expect(settings).toMatch(/<input[^>]+name="model"/)
+  expect(settings).toContain('https://proxy.example/v1')
+  expect(settings).toContain('Replace key')
+  expect(renderToStaticMarkup(<ProfileSelect profiles={state} />)).toMatch(/<option value="team" selected="">team · org\/model:v2/)
+})
+
+it('copies preset fields into editable inputs without a preset selector', () => {
+  const template = { model: models[0], base_url: 'https://server.example/v1', wire_api: 'responses' as const,
+    context_window: 272000, auto_compact_limit: 244800, reasoning_effort: 'medium' }
+  const html = renderToStaticMarkup(<ProfileSettings profiles={{ ...profiles, data: { ...profiles.data, templates: [template] } }} />)
+  expect(html).toContain('Quick fill')
+  expect(html).not.toContain('name="preset"')
+  expect(html).toContain('value="https://server.example/v1"')
+  expect(html).toContain('value="272000"')
+  expect(html).toContain('value="244800"')
+  expect(html).toContain('selected="">medium')
+  expect(html).not.toContain('readOnly')
+})

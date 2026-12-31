@@ -1,5 +1,5 @@
-// Package llmcatalog defines operator-approved destinations. Users cannot set
-// endpoints, wire protocols, local paths or credential environment variables.
+// Package llmcatalog defines administrator-managed model presets.
+// Personal proxy routes are validated independently of these trusted presets.
 package llmcatalog
 
 import (
@@ -21,6 +21,28 @@ type Entry struct {
 	Effort        string `json:"reasoning_effort"`
 }
 type Catalog map[string]Entry
+
+func (e Entry) WireAPI() string {
+	if e.Model == sp.DeepSeekFlashModel {
+		return "messages"
+	}
+	return "responses"
+}
+
+// Template contains only fields that users can copy into a profile.
+func (e Entry) Template() sp.LLMProfile {
+	return sp.LLMProfile{Model: e.Model, BaseURL: e.BaseURL, WireAPI: e.WireAPI(), ModelSettings: sp.ModelSettings{
+		Effort: e.Effort, ContextWindow: e.ContextWindow, AutoCompact: e.AutoCompact}}
+}
+
+func (c Catalog) Match(base, api string) string {
+	for id, e := range c {
+		if e.BaseURL == base && e.WireAPI() == api {
+			return id
+		}
+	}
+	return ""
+}
 
 func Load(path string) (Catalog, error) {
 	if path == "" {

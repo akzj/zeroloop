@@ -45,3 +45,17 @@
 .profile h2 { margin: 0 0 0.75rem; font-size: 1.15rem; }
 .profile section { border-block: 1px solid #38383e; padding-block: 1.5rem; }
 .profileLink { color: #b8c7ff; width: fit-content; }
+
+.profileForm {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  max-width: 55rem;
+  gap: 1rem;
+  align-items: end;
+}
+.profileForm select { appearance: auto; color-scheme: dark; }
+.profileActions { display: flex; flex-wrap: wrap; gap: .75rem; }
+.endpointHint { grid-column: 1 / -1; color: #a7b3ac; line-height: 1.5; }
+.quickFill { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; color: #bac6be; }
+.quickFill button { padding: .35rem .65rem; font-size: .875rem; }
+.profileForm input:disabled { opacity: .65; }

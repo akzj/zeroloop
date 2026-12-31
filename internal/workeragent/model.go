@@ -35,7 +35,8 @@ const (
 type Config struct {
 	Catalog                                     llmcatalog.Catalog
 	RouteProfiles                               bool
-	bound                                       bool
+	bound, checkEndpoint                        bool
+	ModelNetwork                                ModelNetworkPolicy `json:"-"`
 	Profile                                     string
 	Previews                                    *PreviewChannel
 	IntentEnabled                               bool
@@ -107,8 +108,11 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 		return nil, nil, nil, errors.New("could not configure model TLS trust")
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if c.checkEndpoint {
+		client.Transport.(*http.Transport).DialContext = c.ModelNetwork.dialer(c.BaseURL).DialContext
+	}
 	if c.bound {
-		client.Transport = boundTransport{client.Transport, c.Model}
+		client.Transport = boundTransport{client.Transport, c.Model, c.Provider, strings.TrimRight(c.BaseURL, "/")}
 	}
 	transport := boundedTransport{RoundTripper: client.Transport, meter: c.meter}
 	inference := transport
@@ -147,7 +151,7 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 		update = providerCompactHook(c, nil, nil, &fork)
 	} else if c.Provider == "chat" {
 		svc := openai.NewChatCompletionService(opts...)
-		model, err = chatcompletions.New(&svc, chatcompletions.Options{Model: c.Model, Instructions: instructions, ContinuationInstruction: prompts.Continuation, Tools: chatTools})
+		model, err = chatcompletions.New(&svc, chatcompletions.Options{Model: c.Model, ReasoningEffort: openai.ReasoningEffort(c.ReasoningEffort), Instructions: instructions, ContinuationInstruction: prompts.Continuation, Tools: chatTools})
 	} else {
 		svc := responses.NewResponseService(opts...)
 		if c.Previews != nil {

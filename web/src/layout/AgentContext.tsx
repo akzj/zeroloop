@@ -2,6 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } f
 import { createPortal } from 'react-dom'
 import { NavLink } from 'react-router-dom'
 import type { AgentContext as Usage } from '../api'
+import { contextTokens as tokens } from './contextTokens'
 import styles from './AgentContext.module.css'
 
 type LinkProps = {
@@ -114,9 +115,4 @@ function contextPercent(usage: Usage) {
   return usage.context_window && usage.context_window > 0
     ? Math.max(0, usage.total_tokens / usage.context_window * 100)
     : undefined
-}
-
-const formatter = new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 })
-function tokens(value: number) {
-  return formatter.format(value)
 }

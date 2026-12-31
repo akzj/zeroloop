@@ -63,7 +63,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	keyNetwork := flags.String("key-service-network-config", "", "Key Service mTLS client configuration")
 	storeNetwork := flags.String("store-network-config", "", "optional Store mTLS configuration for Executor discovery")
 	stateDir := flags.String("state-dir", "", "required durable Agent directory")
-	dev := flags.Bool("dev", false, "store plaintext Agent state and compact snapshots for local debugging")
+	dev := flags.Bool("dev", false, "store plaintext Agent state and compact snapshots, allow private HTTPS model proxies")
 	migrate := flags.Bool("migrate-workspace-state", false, "convert stopped Worker plaintext state in place")
 	maxActive := flags.Int("max-active", 32, "maximum Agent runs in flight")
 	if err := flags.Parse(args); err != nil {
@@ -98,6 +98,11 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	slog.Info("worker.model_timeouts", "idle_ms", cfg.IdleTimeout.Milliseconds(), "total_ms", cfg.Timeout.Milliseconds())
 	cfg.StateDir, cfg.MaxActive = *stateDir, *maxActive
 	cfg.DevCompactDumps = *dev
+	cfg.ModelNetwork, err = workeragent.NewModelNetworkPolicy(*dev, os.Getenv("ZEROLOOP_LLM_TRUSTED_BASE_URLS"))
+	if err != nil {
+		fmt.Fprintln(log, err)
+		return 2
+	}
 
 	cert, err := tls.LoadX509KeyPair(*certFile, *keyFile)
 	if err != nil {

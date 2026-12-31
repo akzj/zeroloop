@@ -121,7 +121,7 @@ func providerCompactHook(cfg Config, client openairesponses.Client, agent *opena
 				delete(next, ref)
 			}
 		}
-		if err != nil && deferOnFailure && !errors.Is(err, compact.ErrNothingToCompact) && (run.phase == "intent" || run.phase == "selection") {
+		if err != nil && deferOnFailure && !errors.Is(err, errModelNetworkDenied) && !errors.Is(err, compact.ErrNothingToCompact) && (run.phase == "intent" || run.phase == "selection") {
 			delete(next, in.Agent)
 			engine.DeferCompaction(parent, now.Add(compactCooldown))
 		} else if err != nil {

@@ -9,10 +9,20 @@ const (
 
 func SupportedModel(name string) bool { return name == AstraModel || name == DeepSeekFlashModel }
 
+type ModelSettings struct {
+	Effort        string `json:"reasoning_effort,omitempty"`
+	ContextWindow int64  `json:"context_window,omitempty"`
+	AutoCompact   int64  `json:"auto_compact_limit,omitempty"`
+}
+
 // LLMProfile is the only profile representation returned by the web API.
 type LLMProfile struct {
-	ID    string `json:"id"`
-	Model string `json:"model"`
+	ModelSettings
+	ID      string `json:"id"`
+	Model   string `json:"model"`
+	Preset  string `json:"preset,omitempty"`
+	BaseURL string `json:"base_url,omitempty"`
+	WireAPI string `json:"wire_api,omitempty"`
 }
 type StoredProfile struct {
 	LLMProfile
@@ -33,6 +43,9 @@ type ProfileResult struct {
 
 // ModelBinding travels only over the authenticated Center to Worker interface.
 type ModelBinding struct {
+	ModelSettings
+	Preset  string `json:"preset,omitempty"`
+	WireAPI string `json:"wire_api,omitempty"`
 	Legacy  bool   `json:"legacy,omitempty"`
 	Model   string `json:"model,omitempty"`
 	BaseURL string `json:"base_url,omitempty"`

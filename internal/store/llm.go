@@ -50,11 +50,11 @@ func (j *JSON) Profiles(ctx context.Context, q sp.ProfileQuery) (out sp.ProfileR
 	key := emailKey(q.Owner)
 	profiles := j.state.LLMProfiles[key]
 	if p := q.Save; p != nil {
-		if !validID.MatchString(p.ID) || !sp.SupportedModel(p.Model) || len(p.Sealed) < 29 || len(p.Sealed) > 4096 {
+		if !validID.MatchString(p.ID) || !p.ValidRoute() || len(p.Sealed) < 29 || len(p.Sealed) > 4096 {
 			return out, sp.ErrInvalid
 		}
 		if old, ok := profiles[p.ID]; ok {
-			if old.Model != p.Model {
+			if old.LLMProfile != p.LLMProfile {
 				return out, sp.ErrConflict
 			}
 		} else if len(profiles) >= 64 {

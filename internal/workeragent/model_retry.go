@@ -54,6 +54,8 @@ func classifyModelError(err error) modelFailure {
 	var dns *net.DNSError
 	var transport *modelTransportError
 	switch {
+	case errors.Is(err, errModelNetworkDenied):
+		return modelFailure{code: centerprotocol.FailureModelNetwork}
 	case errors.As(err, &api):
 		f := modelFailure{status: api.StatusCode, code: centerprotocol.FailureModelRejected}
 		switch api.StatusCode {
@@ -137,7 +139,7 @@ func (m *guardedModel) request(ctx context.Context, in engine.ModelInput) (engin
 			f.code = centerprotocol.FailureModelOutput
 		} else {
 			f = classifyModelError(err)
-			if !sent {
+			if !sent && f.code != centerprotocol.FailureModelNetwork {
 				f = modelFailure{code: centerprotocol.FailureModelInput}
 			}
 			// Never persist the raw provider error or request.

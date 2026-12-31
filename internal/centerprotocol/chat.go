@@ -18,6 +18,7 @@ const (
 	FailureModelTimeout     = "model_timeout"
 	FailureModelRate        = "model_rate_limit"
 	FailureModelUnavailable = "model_unavailable"
+	FailureModelNetwork     = "model_network_denied"
 	FailureModelRejected    = "model_rejected"
 	FailureModelInput       = "model_input"
 	FailureModelOutput      = "model_output"

@@ -87,15 +87,23 @@ type Exchange struct {
 	Response json.RawMessage
 }
 
+// ContextLimits captures route-specific limits when the requested model ID
+// does not uniquely identify a catalog entry. Zero means unspecified.
+type ContextLimits struct {
+	Window      int64 `json:"window"`
+	AutoCompact int64 `json:"auto_compact"`
+}
+
 // Usage is provider-reported token usage for one model response. Cached input
 // and reasoning are subsets, not additional context tokens.
 type Usage struct {
-	Model           string `json:"model,omitempty"`
-	InputTokens     int64  `json:"input_tokens"`
-	OutputTokens    int64  `json:"output_tokens"`
-	TotalTokens     int64  `json:"total_tokens"`
-	CachedTokens    *int64 `json:"cached_tokens,omitempty"`
-	ReasoningTokens *int64 `json:"reasoning_tokens,omitempty"`
+	Limits          *ContextLimits `json:"limits,omitempty"`
+	Model           string         `json:"model,omitempty"`
+	InputTokens     int64          `json:"input_tokens"`
+	OutputTokens    int64          `json:"output_tokens"`
+	TotalTokens     int64          `json:"total_tokens"`
+	CachedTokens    *int64         `json:"cached_tokens,omitempty"`
+	ReasoningTokens *int64         `json:"reasoning_tokens,omitempty"`
 }
 
 // Output contains one completed response.

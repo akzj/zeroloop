@@ -24,6 +24,7 @@ import (
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/edgeauth"
 	"github.com/akzj/zeroloop/internal/keyservice"
+	"github.com/akzj/zeroloop/internal/llmcatalog"
 	"github.com/akzj/zeroloop/internal/noderenewal"
 	"github.com/akzj/zeroloop/internal/servicehttp"
 	"github.com/akzj/zeroloop/internal/storeclient"
@@ -46,7 +47,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	flags := flag.NewFlagSet("zeroloop-worker", flag.ContinueOnError)
 	flags.SetOutput(log)
 	flags.Usage = func() {
-		fmt.Fprintln(log, "usage: zeroloop-worker -url URL -cert FILE -key FILE -ca FILE -config FILE -state-dir DIR [-renew-url URL -renew-ca FILE -node-ca FILE] [-key-service-socket FILE | -key-service-network-config FILE] [-sign-key FILE -binding-root FILE] [-dev | -migrate-workspace-state] [-max-active N] [-store-network-config FILE]")
+		fmt.Fprintln(log, "usage: zeroloop-worker -url URL -cert FILE -key FILE -ca FILE [-config FILE] -state-dir DIR [-renew-url URL -renew-ca FILE -node-ca FILE] [-key-service-socket FILE | -key-service-network-config FILE] [-sign-key FILE -binding-root FILE] [-dev | -migrate-workspace-state] [-max-active N] [-store-network-config FILE]")
 		fmt.Fprintln(log, "       zeroloop-worker redeem -enroll-url URL -ca FILE -invite-id ID -token TOKEN -out-dir DIR")
 	}
 	base := flags.String("url", "", "Center Worker HTTPS origin")
@@ -55,7 +56,7 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 	caFile := flags.String("ca", "", "Center server CA PEM")
 	var renewalOpts noderenewal.Options
 	renewalOpts.Flags(flags)
-	config := flags.String("config", "", "model configuration (Codex TOML or Worker JSON)")
+	config := flags.String("config", "", "legacy model configuration (required without ZEROLOOP_LLM_CATALOG)")
 	signKeyFile := flags.String("sign-key", "", "optional Ed25519 private key PEM for Shell job submission")
 	bindingRoot := flags.String("binding-root", "", "trusted HPKE binding signer public key PEM")
 	keySocket := flags.String("key-service-socket", "", "Key Service Unix socket for Workspace keys and tasks")
@@ -76,11 +77,20 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		return 2
 	}
 	hasKeyService := *keySocket != "" || *keyNetwork != ""
-	if *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || *config == "" || *stateDir == "" || *maxActive < 1 || ((!*dev || *signKeyFile != "") && !hasKeyService) || (*dev && *migrate) || (*keySocket != "" && *keyNetwork != "") || (*storeNetwork != "" && *signKeyFile == "") || flags.NArg() != 0 {
+	if *base == "" || *certFile == "" || *keyFile == "" || *caFile == "" || (*config == "" && os.Getenv("ZEROLOOP_LLM_CATALOG") == "") || *stateDir == "" || *maxActive < 1 || ((!*dev || *signKeyFile != "") && !hasKeyService) || (*dev && *migrate) || (*keySocket != "" && *keyNetwork != "") || (*storeNetwork != "" && *signKeyFile == "") || flags.NArg() != 0 {
 		flags.Usage()
 		return 2
 	}
-	cfg, err := readConfig(*config)
+	catalog, err := llmcatalog.Load(os.Getenv("ZEROLOOP_LLM_CATALOG"))
+	if err != nil {
+		fmt.Fprintln(log, err)
+		return 2
+	}
+	cfg := workeragent.Config{IntentEnabled: true}
+	if *config != "" {
+		cfg, err = readConfig(*config)
+	}
+	cfg.Catalog, cfg.RouteProfiles = catalog, true
 	if err != nil {
 		fmt.Fprintln(log, err)
 		return 2
@@ -145,13 +155,13 @@ func run(ctx context.Context, args []string, log io.Writer) int {
 		}
 		defer keyClient.Close()
 	}
-	if keyClient == nil || os.Getenv("ZEROLOOP_IMAGE_MODEL") != cfg.Model || os.Getenv("ZEROLOOP_IMAGE_MODEL_URL") != cfg.BaseURL {
+	if keyClient == nil || cfg.Model != "" && (os.Getenv("ZEROLOOP_IMAGE_MODEL") != cfg.Model || os.Getenv("ZEROLOOP_IMAGE_MODEL_URL") != cfg.BaseURL) {
 		fmt.Fprintln(log, "encrypted chat requires Key Service and an approved model and endpoint")
 		return 2
 	}
-	client := &centerworker.Client{HTTP: httpClient, BaseURL: centerBase}
+	client := &centerworker.Client{Profiles: len(catalog) > 0, HTTP: httpClient, BaseURL: centerBase}
 	cfg.ReplyKeys = keyClient
-	if cfg.Provider == "responses" || cfg.Profile == workeragent.DeepSeekProfile {
+	if len(catalog) > 0 || cfg.Provider == "responses" || cfg.Profile == workeragent.DeepSeekProfile {
 		cfg.Previews = &workeragent.PreviewChannel{Keys: keyClient, Sender: client}
 	}
 	cfg.Images, err = workeragent.NewImageReader(keyClient, httpClient, httpOrigin)

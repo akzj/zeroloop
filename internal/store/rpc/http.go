@@ -44,6 +44,8 @@ type policyStore interface {
 }
 
 type chatStore interface {
+	Profiles(context.Context, storeprotocol.ProfileQuery) (storeprotocol.ProfileResult, error)
+	CreateAgentWithProfile(context.Context, storeprotocol.ChatAgentCreateRequest) (storeprotocol.Agent, error)
 	ImageAccess(context.Context, centerprotocol.ImageScope) (centerprotocol.ImageAccess, error)
 	centerprotocol.AgentEventSource
 	storeprotocol.Chat
@@ -154,8 +156,9 @@ func bindChat(m *http.ServeMux, s chatStore) {
 	bind(m, "list-workspaces", func(ctx context.Context, q storeprotocol.ChatOwnerRequest) ([]storeprotocol.Workspace, error) {
 		return s.ListWorkspaces(ctx, q.Owner)
 	})
+	bind(m, "llm-profiles", s.Profiles)
 	bind(m, "create-agent", func(ctx context.Context, q storeprotocol.ChatAgentCreateRequest) (storeprotocol.Agent, error) {
-		return s.CreateAgent(ctx, q.Owner, q.WorkspaceID, q.AgentID, q.Name)
+		return s.CreateAgentWithProfile(ctx, q)
 	})
 	bind(m, "list-agents", func(ctx context.Context, q storeprotocol.ChatAgentListRequest) ([]storeprotocol.Agent, error) {
 		return s.ListAgents(ctx, q.Owner, q.WorkspaceID)

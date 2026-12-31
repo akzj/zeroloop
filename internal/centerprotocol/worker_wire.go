@@ -19,6 +19,15 @@ type WorkerContextReply struct {
 }
 
 const WorkerSubprotocol = "zeroloop.worker"
+
+// Profile mode must never negotiate with an older, single-model Worker.
+func WorkerProtocol(profiles bool) string {
+	if profiles {
+		return "zeroloop.worker.profiles.v1"
+	}
+	return WorkerSubprotocol
+}
+
 const WorkerPath = "/v1/worker"
 
 type WorkerReceipt struct {

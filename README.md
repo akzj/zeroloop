@@ -1,5 +1,7 @@
 # ZeroLoop
 
+[个人 LLM 配置和多租户 Worker](docs/LLM-PROFILES.md) 介绍模型目录、用户密钥、创建 Agent 时选型及分层 Token 统计。
+
 ZeroLoop 提供事件驱动的 Go Agent Engine，以及由 Center、Worker 和 Executor 组成的运行环境。
 
 [长期战略与工程方法论](docs/strategy/README.md) 说明 ZeroLoop 如何在演化中沉淀系统设计、协议、接口与测试，以及何时值得引入更复杂的实现。

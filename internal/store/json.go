@@ -28,26 +28,27 @@ var (
 )
 
 type snapshot struct {
-	UserEmails       map[string]string                        `json:"user_emails,omitempty"`
-	ExecutorProfiles map[string]storeprotocol.ExecutorProfile `json:"executor_profiles,omitempty"`
-	AccessExpiry     map[string]time.Time                     `json:"agent_executor_expiry,omitempty"`
-	AuthorityKeys    map[string][32]byte                      `json:"authority_keys,omitempty"`
-	NodeEvents       []storeprotocol.NodeEvent                `json:"node_events,omitempty"`
-	Version          int                                      `json:"version"`
-	Executors        map[string]storeprotocol.Executor        `json:"executors"`
-	Audit            []storeprotocol.AuditEvent               `json:"audit"`
-	Sessions         map[string]storeprotocol.Session         `json:"sessions,omitempty"`
-	Jobs             map[string]storeprotocol.Job             `json:"jobs,omitempty"`
-	Invitations      map[string]Invitation                    `json:"invitations,omitempty"`
-	NodeKeys         map[string][32]byte                      `json:"node_keys,omitempty"`
-	AgentAccess      map[string]bool                          `json:"agent_executor_settings,omitempty"`
-	Policy           Policy                                   `json:"policy,omitzero"`
-	Workers          map[string]storeprotocol.Worker          `json:"workers,omitempty"`
-	WorkerKeys       map[string][32]byte                      `json:"worker_keys,omitempty"`
-	WorkerSignKeys   map[string][]byte                        `json:"worker_sign_keys,omitempty"`
-	WorkerInvites    map[string]WorkerInvitation              `json:"worker_invites,omitempty"`
-	Envelopes        map[string]json.RawMessage               `json:"envelopes,omitempty"`
-	Sealed           map[string]centersecret.Envelope         `json:"sealed,omitempty"`
+	LLMProfiles      map[string]map[string]storeprotocol.StoredProfile `json:"llm_profiles,omitempty"`
+	UserEmails       map[string]string                                 `json:"user_emails,omitempty"`
+	ExecutorProfiles map[string]storeprotocol.ExecutorProfile          `json:"executor_profiles,omitempty"`
+	AccessExpiry     map[string]time.Time                              `json:"agent_executor_expiry,omitempty"`
+	AuthorityKeys    map[string][32]byte                               `json:"authority_keys,omitempty"`
+	NodeEvents       []storeprotocol.NodeEvent                         `json:"node_events,omitempty"`
+	Version          int                                               `json:"version"`
+	Executors        map[string]storeprotocol.Executor                 `json:"executors"`
+	Audit            []storeprotocol.AuditEvent                        `json:"audit"`
+	Sessions         map[string]storeprotocol.Session                  `json:"sessions,omitempty"`
+	Jobs             map[string]storeprotocol.Job                      `json:"jobs,omitempty"`
+	Invitations      map[string]Invitation                             `json:"invitations,omitempty"`
+	NodeKeys         map[string][32]byte                               `json:"node_keys,omitempty"`
+	AgentAccess      map[string]bool                                   `json:"agent_executor_settings,omitempty"`
+	Policy           Policy                                            `json:"policy,omitzero"`
+	Workers          map[string]storeprotocol.Worker                   `json:"workers,omitempty"`
+	WorkerKeys       map[string][32]byte                               `json:"worker_keys,omitempty"`
+	WorkerSignKeys   map[string][]byte                                 `json:"worker_sign_keys,omitempty"`
+	WorkerInvites    map[string]WorkerInvitation                       `json:"worker_invites,omitempty"`
+	Envelopes        map[string]json.RawMessage                        `json:"envelopes,omitempty"`
+	Sealed           map[string]centersecret.Envelope                  `json:"sealed,omitempty"`
 }
 
 // JSON is a development Registry with exactly one owning instance per file.

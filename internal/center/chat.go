@@ -104,7 +104,7 @@ func chatListWorkspaces(web *centeroidc.Web, st *storeclient.Client) http.Handle
 	}
 }
 
-func chatCreateAgent(web *centeroidc.Web, st *storeclient.Client) http.HandlerFunc {
+func chatCreateAgent(web *centeroidc.Web, st *storeclient.Client, vault *profileVault) http.HandlerFunc {
 	return func(out http.ResponseWriter, r *http.Request) {
 		sub, ok := chatRequireUser(web, out, r)
 		if !ok {
@@ -112,16 +112,35 @@ func chatCreateAgent(web *centeroidc.Web, st *storeclient.Client) http.HandlerFu
 		}
 		wsID := r.PathValue("ws")
 		var body struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
+			ProfileID string `json:"llm_profile_id"`
+			ID        string `json:"id"`
+			Name      string `json:"name"`
 		}
 		dec := json.NewDecoder(io.LimitReader(r.Body, 2048))
 		dec.DisallowUnknownFields()
-		if dec.Decode(&body) != nil || !chatID.MatchString(wsID) || !chatID.MatchString(body.ID) || !chatName.MatchString(body.Name) {
+		if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF || (vault != nil) != (body.ProfileID != "") || !chatID.MatchString(wsID) || !chatID.MatchString(body.ID) || !chatName.MatchString(body.Name) {
 			http.Error(out, "invalid agent", http.StatusBadRequest)
 			return
 		}
-		agent, err := st.CreateAgent(r.Context(), sub, wsID, body.ID, body.Name)
+		if vault != nil {
+			profiles, err := st.Profiles(r.Context(), storeprotocol.ProfileQuery{Owner: sub})
+			if err != nil {
+				chatWriteStoreErr(out, err)
+				return
+			}
+			available := false
+			for _, p := range profiles.Profiles {
+				if p.ID == body.ProfileID && vault.catalog[p.Model].Model != "" {
+					available = true
+					break
+				}
+			}
+			if !available {
+				http.Error(out, "LLM profile unavailable", 404)
+				return
+			}
+		}
+		agent, err := st.CreateAgentWithProfile(r.Context(), storeprotocol.ChatAgentCreateRequest{Owner: sub, WorkspaceID: wsID, AgentID: body.ID, Name: body.Name, ProfileID: body.ProfileID})
 		if err != nil {
 			chatWriteStoreErr(out, err)
 			return

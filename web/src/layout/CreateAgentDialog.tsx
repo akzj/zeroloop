@@ -1,3 +1,5 @@
+import { useProfiles } from '../pages/useProfiles'
+import { ProfileSelect } from '../pages/LLMProfiles'
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { createAgent, type Agent } from '../api'
 import form from '../pages/Chat.module.css'
@@ -8,6 +10,7 @@ export function CreateAgentDialog({ workspace, onDismiss, onCreated }: {
   onDismiss: () => void
   onCreated: (agent: Agent) => void
 }) {
+  const profiles = useProfiles()
   const title = useId()
   const dialog = useRef<HTMLDialogElement>(null)
   const [id, setId] = useState('')
@@ -23,11 +26,11 @@ export function CreateAgentDialog({ workspace, onDismiss, onCreated }: {
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (busy) return
+    if (busy || !profiles.ready) return
     setBusy(true)
     setError(null)
     try {
-      const created = await createAgent(workspace, id.trim(), name.trim())
+      const created = await createAgent(workspace, id.trim(), name.trim(), profiles.selected)
       onCreated(created)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not create agent.')
@@ -51,10 +54,11 @@ export function CreateAgentDialog({ workspace, onDismiss, onCreated }: {
           <input className={form.input} value={name} onChange={event => setName(event.target.value)} disabled={busy}
             required pattern="[a-z][a-z0-9\-]{0,62}" />
         </label>
+        <ProfileSelect profiles={profiles} busy={busy} onManage={onDismiss} />
         {error && <p className={form.error} role="alert">{error}</p>}
         <div className={styles.createAgentActions}>
           <button className={styles.addAgent} type="button" disabled={busy} onClick={onDismiss}>Cancel</button>
-          <button className={form.button} type="submit" disabled={busy}>{busy ? 'Creating…' : 'Create agent'}</button>
+          <button className={form.button} type="submit" disabled={busy || !profiles.ready}>{busy ? 'Creating…' : 'Create agent'}</button>
         </div>
       </form>
     </dialog>

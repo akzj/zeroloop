@@ -31,6 +31,9 @@ func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, even
 	})
 
 	api := router.Group("/v1")
+	profiles := c.profiles.web(web, store, c.WebOrigin)
+	getHTTP(api, "/llm-profiles", profiles)
+	api.PUT("/llm-profiles", serveHTTP(profiles))
 	getHTTP(api, "/session", sessionHandler(web, c.isAdmin))
 	getHTTP(api, "/agent-state", streamAgentState(web, broker))
 
@@ -45,7 +48,7 @@ func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, even
 
 	agents := workspaces.Group("/:ws/agents")
 	getHTTP(agents, "", chatListAgents(web, store))
-	agents.POST("", serveHTTP(chatCreateAgent(web, store)))
+	agents.POST("", serveHTTP(chatCreateAgent(web, store, c.profiles)))
 	getHTTP(workspaces, "/:ws/agent-states", agentControl(web, store, workers, c.WebOrigin, "status", true))
 	for _, path := range []string{"/usage", "/workspaces/:ws/usage", "/workspaces/:ws/agents/:agent/usage"} {
 		getHTTP(api, path, usageHandler(web, store))
@@ -112,10 +115,11 @@ func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, even
 	return router
 }
 
-func newWorkerRouter(identity *centeridentity.Authenticator, issuer *edgeauth.InternalClient, store *storeclient.Client, scheduler centerschedule.Scheduler, workers *centerworker.Hub, hub *eventHub) *gin.Engine {
+func newWorkerRouter(identity *centeridentity.Authenticator, issuer *edgeauth.InternalClient, store *storeclient.Client, scheduler centerschedule.Scheduler, workers *centerworker.Hub, hub *eventHub, profiles *profileVault) *gin.Engine {
 	router := newRouter()
 	router.GET(centerprotocol.WorkerPath, serveHTTP(workers))
 	api := router.Group("/v1")
+	api.POST("/llm-binding", serveHTTP(profiles.worker(identity, store)))
 	api.POST("/budget", serveHTTP(workerBudget(identity, store)))
 	api.POST("/usage", serveHTTP(workerUsage(identity, store)))
 	api.POST("/image-read", serveHTTP(imageRead(identity, store)))

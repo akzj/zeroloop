@@ -50,6 +50,16 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(dir)
+	keyPath := filepath.Join(dir, "profile.key")
+	catalogPath := filepath.Join(dir, "models.json")
+	if err := os.WriteFile(keyPath, bytes.Repeat([]byte{5}, 32), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(catalogPath, []byte(`{"models":[{"model":"gpt-6.3-astra","base_url":"https://gpt.example/v1"},{"model":"deepseek-v4.1-flash","base_url":"https://ds.example/anthropic"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZEROLOOP_LLM_KEY_FILE", keyPath)
+	t.Setenv("ZEROLOOP_LLM_CATALOG", catalogPath)
 	path := filepath.Join(dir, "store.sock")
 	bus := event.NewBus()
 	store, err := storeimpl.OpenJSONWithEvents(filepath.Join(dir, "store.json"), bus)
@@ -225,7 +235,7 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	workerDone := make(chan error, 1)
 	startWorker := make(chan struct{})
 	inbox := make(chan storeprotocol.InboxDelivery, 1)
-	worker := &centerworker.Client{
+	worker := &centerworker.Client{Profiles: true,
 		HTTP: workerHTTP, BaseURL: "https://" + cfg.Worker.Address, Post: func(_ context.Context, msg storeprotocol.InboxDelivery) error { inbox <- msg; return nil },
 		Control: func(_ context.Context, ref protocol.AgentRef, action string) protocol.AgentSnapshot {
 			state := protocol.AgentWaiting
@@ -323,14 +333,28 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/admin/workers", `{"id":"worker-b"}`, http.StatusNotFound)
 
 	doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces", `{"id":"ws1"}`, http.StatusOK)
-	doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces/ws1/agents", `{"id":"agent","name":"bot"}`, http.StatusOK)
-	doJSON(otherClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces/ws1/agents", `{"id":"x","name":"x"}`, http.StatusNotFound)
+	profiles := cfg.WebOrigin + "/v1/llm-profiles"
+	save := func(cli *http.Client, model, key string) {
+		data := doJSON(cli, http.MethodPut, profiles, fmt.Sprintf(`{"id":"mine","model":%q,"api_key":%q}`, model, key), http.StatusOK)
+		if bytes.Contains(data, []byte(key)) || bytes.Contains(data, []byte("sealed")) || !bytes.Contains(data, []byte(model)) {
+			t.Fatal("unexpected profile response")
+		}
+	}
+	save(ownerClient, "gpt-6.3-astra", "fixture-alice-key")
+	if bytes.Contains(doJSON(otherClient, http.MethodGet, profiles, "", 200), []byte("mine")) {
+		t.Fatal("cross-tenant listing")
+	}
+	doJSON(otherClient, http.MethodPut, profiles, `{"id":"other","model":"unknown","api_key":"fixture"}`, 400)
+	save(otherClient, "deepseek-v4.1-flash", "fixture-bob-key")
+	doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces/ws1/agents", `{"id":"agent","name":"bot"}`, 400)
+	doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces/ws1/agents", `{"id":"agent","name":"bot","llm_profile_id":"mine"}`, http.StatusOK)
+	doJSON(otherClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces/ws1/agents", `{"id":"x","name":"x","llm_profile_id":"mine"}`, http.StatusNotFound)
 
 	if _, err := store.RegisterExecutor(ctx, "operator", "exec-a", "exec-a"); err != nil {
 		t.Fatal(err)
 	}
 	doJSON(otherClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces", `{"id":"ws2"}`, http.StatusOK)
-	doJSON(otherClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces/ws2/agents", `{"id":"agent","name":"bot"}`, http.StatusOK)
+	doJSON(otherClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces/ws2/agents", `{"id":"agent","name":"bot","llm_profile_id":"mine"}`, http.StatusOK)
 	policyURL := cfg.WebOrigin + "/v1/admin/policy"
 	accessURL := cfg.WebOrigin + "/v1/workspaces/ws2/agents/agent/executor-access"
 	policy := fmt.Sprintf(`{"action":"create","delegation":{"user":{"Issuer":%q,"ID":"user-b"},"executor_id":"exec-a","operation":"shell"}}`, idp.URL)
@@ -455,6 +479,19 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	replyRef := testChatRef(storeprotocol.ChatAssistant)
 	replyRef.Digest = centerprotocol.ImageDigest(replyBlob)
 	reply, _ := json.Marshal(map[string]any{"workspace_id": "ws1", "agent_id": "agent", "id": "user", "delivery_id": "1", "ref": replyRef, "sealed": replyBlob})
+	checkBinding := func(key string) {
+		raw := doJSON(workerHTTP, http.MethodPost, "https://"+cfg.Worker.Address+"/v1/llm-binding", `{"workspace_id":"ws1","agent_id":"agent"}`, 200)
+		var b storeprotocol.ModelBinding
+		if json.Unmarshal(raw, &b) != nil || b.Model != storeprotocol.AstraModel || b.APIKey != key {
+			t.Error("wrong credential or model")
+		}
+	}
+	checkBinding("fixture-alice-key")
+	save(ownerClient, "gpt-6.3-astra", "fixture-rotated-key")
+	checkBinding("fixture-rotated-key")
+	if raw, err := os.ReadFile(filepath.Join(dir, "store.json")); err != nil || bytes.Contains(raw, []byte("fixture-rotated-key")) {
+		t.Fatal("expected protected credential", err)
+	}
 	send, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+cfg.Worker.Address+"/v1/agent-tools/send_to",
 		bytes.NewReader(reply))
 	if err != nil {

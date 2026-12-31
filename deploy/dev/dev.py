@@ -100,23 +100,42 @@ class Stack:
             env=self.compose_env, check=True, **kwargs,
         )
 
-    def prepare(self, model_path, worker_dev=False, migrate_worker_state=False, chat_images=False):
+    def prepare(self, model_path, worker_dev=False, migrate_worker_state=False, chat_images=False, catalog_path=None):
         self.state.mkdir(parents=True, exist_ok=True, mode=0o700)
         if self.state.stat().st_mode & 0o077:
             raise RuntimeError(f"Development state must be private: chmod 700 {self.state}")
         self.config.mkdir(exist_ok=True, mode=0o700)
         self.center_files.mkdir(exist_ok=True, mode=0o700)
         self.edge_files.mkdir(exist_ok=True, mode=0o700)
-        model = tomllib.loads(model_path.read_text())
-        provider_name = model.get("model_provider")
-        provider = model.get("model_providers", {}).get(provider_name, {})
-        profile = model.get("model_profile", "codex")
-        wire = {"codex": "responses", "deepseek": "messages"}.get(profile)
-        if not wire or not model.get("model") or not provider.get("base_url") or provider.get("wire_api") != wire:
-            raise RuntimeError("The model config must select a compatible model_profile and wire_api with a base_url")
-        key_env = provider.get("env_key")
-        if key_env and not os.environ.get(key_env):
-            raise RuntimeError(f"Set the model credential environment variable {key_env}")
+        catalog_file = self.config / "llm-catalog.json"
+        if catalog_path:
+            catalog = read(catalog_path)
+            if not isinstance(catalog, dict) or not catalog.get("models"):
+                raise RuntimeError("Expected an LLM catalog with approved models")
+            key = self.center_files / "llm.key"
+            if not key.exists():
+                if catalog_file.exists():
+                    raise RuntimeError("Restore the original Center LLM key before starting")
+                with key.open("xb") as out:
+                    os.fchmod(out.fileno(), 0o600)
+                    out.write(os.urandom(32))
+            for folder in (self.config, self.center_files):
+                write_json(folder / "llm-catalog.json", catalog)
+        elif catalog_file.exists():
+            raise RuntimeError("Pass --llm-catalog to keep this stack in personal profile mode")
+        key_env = None
+        provider = {}
+        if model_path:
+            model = tomllib.loads(model_path.read_text())
+            provider_name = model.get("model_provider")
+            provider = model.get("model_providers", {}).get(provider_name, {})
+            profile = model.get("model_profile", "codex")
+            wire = {"codex": "responses", "deepseek": "messages"}.get(profile)
+            if not wire or not model.get("model") or not provider.get("base_url") or provider.get("wire_api") != wire:
+                raise RuntimeError("The model config must select a compatible model_profile and wire_api with a base_url")
+            key_env = provider.get("env_key")
+            if key_env and not os.environ.get(key_env):
+                raise RuntimeError(f"Set the model credential environment variable {key_env}")
 
         deployment_path = self.config / "deployment.json"
         deployment = {}
@@ -133,9 +152,11 @@ class Stack:
         else:
             credentials = self.initialize_config()
         approved_image_model = deployment.get("image_model")
-        if chat_images:
+        if not model_path:
+            approved_image_model = {"catalog": True}
+        elif chat_images:
             approved_image_model = {"name": model["model"], "url": provider["base_url"]}
-        if approved_image_model:
+        if approved_image_model and model_path:
             if approved_image_model != {"name": model["model"], "url": provider["base_url"]}:
                 raise RuntimeError("The image model changed. Verify its vision support before running up --chat-images.")
             self.compose_env["ZEROLOOP_DEV_IMAGE_ARCHIVE"] = "/runtime/chat-images"
@@ -159,14 +180,17 @@ class Stack:
         if key_env:
             credentials[key_env] = os.environ[key_env]
 
-        # Keep only the fields consumed by Worker, even when reading a full Codex config.
-        fields = ("model", "model_profile", "model_reasoning_effort", "model_context_window", "model_auto_compact_token_limit", "model_compact_timeout_seconds", "intent_enabled", "prompt_cache_breakpoints")
-        lines = [f"{name} = {json.dumps(model[name])}" for name in fields if name in model]
-        if "model_context_window" not in model and "model_auto_compact_token_limit" not in model:
-            lines.append("model_auto_compact_token_limit = 200000")
-        lines += ['model_provider = "dev"', "", "[model_providers.dev]"]
-        lines += [f"{name} = {json.dumps(provider[name])}" for name in ("base_url", "wire_api", "env_key", "stream_idle_timeout_ms") if name in provider]
-        write(self.config / "model.toml", "\n".join(lines) + "\n")
+        if catalog_path:
+            self.compose_env["ZEROLOOP_DEV_IMAGE_ARCHIVE"] = "/runtime/chat-images"
+        if model_path:
+            # Keep only the fields consumed by Worker, even when reading a full Codex config.
+            fields = ("model", "model_profile", "model_reasoning_effort", "model_context_window", "model_auto_compact_token_limit", "model_compact_timeout_seconds", "intent_enabled", "prompt_cache_breakpoints")
+            lines = [f"{name} = {json.dumps(model[name])}" for name in fields if name in model]
+            if "model_context_window" not in model and "model_auto_compact_token_limit" not in model:
+                lines.append("model_auto_compact_token_limit = 200000")
+            lines += ['model_provider = "dev"', "", "[model_providers.dev]"]
+            lines += [f"{name} = {json.dumps(provider[name])}" for name in ("base_url", "wire_api", "env_key", "stream_idle_timeout_ms") if name in provider]
+            write(self.config / "model.toml", "\n".join(lines) + "\n")
         write_json(self.config / "secrets.json", credentials)
         key_service = read(self.config / "key-service.json")
         key_service["WorkspaceStateKey"] = WORKSPACE_STATE_KEY
@@ -183,7 +207,8 @@ class Stack:
             "worker_dev": worker_dev,
             "migrate_worker_state": migrate_worker_state,
             "image_model": approved_image_model,
-            "fixture_model": provider["base_url"] == "https://127.0.0.1:28900/v1",
+            "legacy_model": bool(model_path),
+            "fixture_model": not catalog_path and provider.get("base_url") == "https://127.0.0.1:28900/v1",
         })
         for name in ("center.json", "center.pem", "center-key.pem", "web-ca.pem", "enroll-ca.pem"):
             shutil.copyfile(self.config / name, self.center_files / name)
@@ -531,6 +556,9 @@ class Stack:
         workspace_api = f"/v1/workspaces/{WORKSPACE}/agents"
         if not any(item["id"] == WORKSPACE for item in call("/v1/workspaces")):
             call("/v1/workspaces", {"id": WORKSPACE})
+        if (self.config / "llm-catalog.json").exists():
+            print("Create a personal LLM profile and an agent in Workspaces.")
+            return
         new_agent = not any(item["agent_id"] == AGENT for item in call(workspace_api))
         if new_agent:
             call(workspace_api, {"id": AGENT, "name": "development-agent"})
@@ -550,8 +578,8 @@ class Stack:
                  "enabled": True, "expected": result["revision"]}, method="PATCH")
         print("Center and Viewer OIDC verified. Development workspace and node credentials are ready.")
 
-    def up(self, model_path, worker_dev=False, migrate_worker_state=False, chat_images=False):
-        self.prepare(model_path, worker_dev, migrate_worker_state, chat_images)
+    def up(self, model_path, worker_dev=False, migrate_worker_state=False, chat_images=False, catalog_path=None):
+        self.prepare(model_path, worker_dev, migrate_worker_state, chat_images, catalog_path)
         self.build()
         self.configure_join()
         if self.host:
@@ -576,7 +604,8 @@ def main():
     parser.add_argument("--state-dir", type=Path, default=Path.home() / ".local/state/zeroloop-compose")
     parser.add_argument("--project", default="zeroloop-dev")
     parser.add_argument("--port-base", type=int, default=19443)
-    parser.add_argument("--model-config", type=Path, default=Path.home() / ".codex/config.toml")
+    parser.add_argument("--model-config", type=Path, help="Legacy Agent configuration")
+    parser.add_argument("--llm-catalog", type=Path, help="Enable personal profiles for approved models")
     parser.add_argument("--host-executor", type=Path, metavar="DIR",
                         help="run Executor as your macOS user in DIR (remembered for this project)")
     parser.add_argument("--chat-images", action="store_true",
@@ -598,7 +627,9 @@ def main():
         if args.host_executor or saved_dir:
             stack.host = HostExecutor(stack, args.host_executor or saved_dir)
         if args.command == "up":
-            stack.up(args.model_config.expanduser(), args.worker_dev, args.migrate_worker_state, args.chat_images)
+            legacy = args.model_config or (None if args.llm_catalog else Path.home() / ".codex/config.toml")
+            stack.up(legacy.expanduser() if legacy else None, args.worker_dev, args.migrate_worker_state,
+                     args.chat_images or bool(args.llm_catalog), args.llm_catalog.expanduser() if args.llm_catalog else None)
         else:
             deployment = read(stack.config / "deployment.json")
             if deployment["project"] != args.project or deployment["browser_ports"][0] != args.port_base:

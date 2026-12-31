@@ -286,6 +286,12 @@ func (c *Client) ListWorkspaces(ctx context.Context, owner centerpolicy.Subject)
 	return call[[]storeprotocol.Workspace](ctx, c, "list-workspaces", storeprotocol.ChatOwnerRequest{Owner: owner})
 }
 
+func (c *Client) Profiles(ctx context.Context, q storeprotocol.ProfileQuery) (storeprotocol.ProfileResult, error) {
+	return call[storeprotocol.ProfileResult](ctx, c, "llm-profiles", q)
+}
+func (c *Client) CreateAgentWithProfile(ctx context.Context, q storeprotocol.ChatAgentCreateRequest) (storeprotocol.Agent, error) {
+	return call[storeprotocol.Agent](ctx, c, "create-agent", q)
+}
 func (c *Client) CreateAgent(ctx context.Context, owner centerpolicy.Subject, workspaceID, agentID, name string) (storeprotocol.Agent, error) {
 	return call[storeprotocol.Agent](ctx, c, "create-agent", storeprotocol.ChatAgentCreateRequest{Owner: owner, WorkspaceID: workspaceID, AgentID: agentID, Name: name})
 }

@@ -1,0 +1,16 @@
+{
+  "models": [
+    {
+      "model": "gpt-6.3-astra",
+      "base_url": "https://gpt.example.com/v1",
+      "reasoning_effort": "high",
+      "auto_compact_limit": 200000
+    },
+    {
+      "model": "deepseek-v4.1-flash",
+      "base_url": "https://deepseek.example.com/anthropic/v1",
+      "reasoning_effort": "high",
+      "auto_compact_limit": 100000
+    }
+  ]
+}

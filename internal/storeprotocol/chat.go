@@ -16,6 +16,8 @@ type Workspace struct {
 	CreatedAt time.Time            `json:"created_at"`
 }
 type Agent struct {
+	ProfileID   string    `json:"llm_profile_id,omitempty"`
+	Model       string    `json:"model,omitempty"`
 	WorkspaceID string    `json:"workspace_id"`
 	ID          string    `json:"agent_id"`
 	Name        string    `json:"name"`

@@ -1,3 +1,5 @@
+import { useProfiles } from './useProfiles'
+import { ProfileSelect, ProfileSettings } from './LLMProfiles'
 import { useState, type FormEvent } from 'react'
 import { Usage } from './Usage'
 import { createAgent, createWorkspace } from '../api'
@@ -6,6 +8,7 @@ import styles from './Page.module.css'
 import chatStyles from './Chat.module.css'
 
 export function Workspaces() {
+  const profiles = useProfiles()
   const { rows, reload, error: catalogError } = useCatalog()
   const [error, setError] = useState<string | null>(null)
   const [usageWs, setUsageWs] = useState('')
@@ -31,7 +34,8 @@ export function Workspaces() {
     e.preventDefault()
     setError(null)
     try {
-      await createAgent(targetWorkspace, agentId.trim(), agentName.trim())
+      if (!profiles.ready) return
+      await createAgent(targetWorkspace, agentId.trim(), agentName.trim(), profiles.selected)
       setAgentId('')
       await reload()
     } catch (err: unknown) {
@@ -44,6 +48,7 @@ export function Workspaces() {
       <h1 className={styles.title}>Workspaces</h1>
       {(error || catalogError) && <p className={chatStyles.error} role="alert">{error || catalogError}</p>}
 
+      <ProfileSettings profiles={profiles} />
       <label>Usage scope <select value={usageWs} onChange={e => setUsageWs(e.target.value)}>
         <option value="">All workspaces</option>
         {rows.map(({ workspace }) => <option key={workspace.id}>{workspace.id}</option>)}
@@ -106,7 +111,8 @@ export function Workspaces() {
             pattern="[a-z][a-z0-9-]{0,62}"
           />
         </label>
-        <button className={chatStyles.button} type="submit">
+        <ProfileSelect profiles={profiles} />
+        <button className={chatStyles.button} type="submit" disabled={!profiles.ready}>
           Create agent
         </button>
       </form>

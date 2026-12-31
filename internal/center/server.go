@@ -36,6 +36,7 @@ type listenerConfig struct {
 	Key         string `json:"key"`
 }
 type config struct {
+	profiles                *profileVault
 	StoreNetworkConfig      string         `json:"store_network_config"`
 	EnrollmentNetworkConfig string         `json:"enrollment_network_config"`
 	StateDirectory          string         `json:"state_directory"`
@@ -169,6 +170,11 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	if err := validate(c); err != nil {
 		return err
 	}
+	profiles, err := loadProfiles()
+	if err != nil {
+		return err
+	}
+	c.profiles = profiles
 	secret := os.Getenv(c.OIDCSecretEnv)
 	if secret == "" {
 		return errors.New("OIDC client credential unavailable")
@@ -241,7 +247,7 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	executor.SubscribeCancel = hub.subscribeCancel
 	executor.Subscribe = hub.subscribeExecutor
 	executor.Scheduler = scheduler
-	workers := &centerworker.Hub{Identity: workerIdentity, Monitor: hub.monitor}
+	workers := &centerworker.Hub{Profiles: profiles != nil, Identity: workerIdentity, Monitor: hub.monitor}
 	workers.Relay = func(connCtx context.Context, worker string) {
 		relayCtx, cancel := context.WithCancel(connCtx)
 		defer cancel()
@@ -253,7 +259,7 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	workers.ConnectionsChanged = stateBroker.invalidate
 	workers.Preview = hub.previews.receiver(st)
 	workers.State = stateBroker.receiver(st)
-	workerRoutes := newWorkerRouter(workerIdentity, issuer, st, scheduler, workers, hub)
+	workerRoutes := newWorkerRouter(workerIdentity, issuer, st, scheduler, workers, hub, c.profiles)
 	executorRoutes := newExecutorRouter(identity, issuer, st, executor)
 	stateDir := c.StateDirectory
 	if stateDir == "" {

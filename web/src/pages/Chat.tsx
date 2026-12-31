@@ -19,12 +19,13 @@ import { chatAction } from './chatAction'
 export function Chat() {
   const { ws = '', agent = '' } = useParams<{ ws: string; agent: string }>()
   const { rows, agentStates, snapshots, events } = useCatalog()
-  const name = rows.find(row => row.workspace.id === ws)?.agents.find(item => item.agent_id === agent)?.name ?? agent
-  return <Conversation key={JSON.stringify([ws, agent])} workspace={ws} agent={agent} name={name} snapshot={snapshots?.[agentStateKey(ws, agent)]} state={agentStates[agentStateKey(ws, agent)]} events={events} />
+  const selected = rows.find(row => row.workspace.id === ws)?.agents.find(item => item.agent_id === agent)
+  const name = selected?.name ?? agent
+  return <Conversation key={JSON.stringify([ws, agent])} workspace={ws} agent={agent} name={name} model={selected?.model} profile={selected?.llm_profile_id} snapshot={snapshots?.[agentStateKey(ws, agent)]} state={agentStates[agentStateKey(ws, agent)]} events={events} />
 }
 
-function Conversation({ workspace, agent, name, state, events, snapshot }: {
-  workspace: string; agent: string; name: string; state?: AgentState; snapshot?: AgentSnapshot; events: AgentEvents
+function Conversation({ workspace, agent, name, model, profile, state, events, snapshot }: {
+  workspace: string; agent: string; name: string; model?: string; profile?: string; state?: AgentState; snapshot?: AgentSnapshot; events: AgentEvents
 }) {
   const [showExecutorAccess, setShowExecutorAccess] = useState(false)
   const { transcript: { messages }, loading, error: loadError, addReceipt } = events
@@ -215,6 +216,7 @@ function Conversation({ workspace, agent, name, state, events, snapshot }: {
         <Link to="/app/workspaces" title="Manage workspaces">{workspace}</Link>
         <span className={styles.separator} aria-hidden="true">/</span>
         <h1 title={agent}>{name}</h1>
+        {model && <small title={`LLM profile · ${profile}`}>{model}</small>}
         {state && <AgentStateBadge state={state} />}
         <button type="button" className={styles.executorAccessButton} aria-haspopup="dialog"
           onClick={() => setShowExecutorAccess(true)}>Executor access</button>

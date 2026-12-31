@@ -21,6 +21,7 @@ import (
 var ErrNoWorker = errors.New("no worker attached")
 
 type Hub struct {
+	Profiles           bool
 	State              func(context.Context, string, protocol.AgentStateChange)
 	Preview            func(context.Context, string, centerprotocol.PreviewBlock) (int, error)
 	Monitor            *centeridentity.Monitor
@@ -67,7 +68,7 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "node not admitted", http.StatusForbidden)
 		return
 	}
-	conn, _, err := websocket.Accept(w, r, 192<<10, centerprotocol.WorkerSubprotocol)
+	conn, _, err := websocket.Accept(w, r, 192<<10, centerprotocol.WorkerProtocol(h.Profiles))
 	if err != nil {
 		return
 	}

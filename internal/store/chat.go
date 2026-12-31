@@ -172,6 +172,10 @@ func (j *JSON) ListWorkspaces(ctx context.Context, owner centerpolicy.Subject) (
 }
 
 func (j *JSON) CreateAgent(ctx context.Context, owner centerpolicy.Subject, workspaceID, agentID, name string) (storeprotocol.Agent, error) {
+	return j.CreateAgentWithProfile(ctx, storeprotocol.ChatAgentCreateRequest{Owner: owner, WorkspaceID: workspaceID, AgentID: agentID, Name: name})
+}
+func (j *JSON) CreateAgentWithProfile(ctx context.Context, q storeprotocol.ChatAgentCreateRequest) (storeprotocol.Agent, error) {
+	owner, workspaceID, agentID, name := q.Owner, q.WorkspaceID, q.AgentID, q.Name
 	if !validSubject(owner) || !validID.MatchString(workspaceID) || !validID.MatchString(agentID) || !validName.MatchString(name) {
 		return storeprotocol.Agent{}, storeprotocol.ErrInvalid
 	}
@@ -191,6 +195,15 @@ func (j *JSON) CreateAgent(ctx context.Context, owner centerpolicy.Subject, work
 		return storeprotocol.Agent{}, storeprotocol.ErrConflict
 	}
 	a := storeprotocol.Agent{WorkspaceID: workspaceID, ID: agentID, Name: name, CreatedAt: j.now().UTC()}
+	if q.ProfileID != "" {
+		p, ok := j.state.LLMProfiles[emailKey(owner)][q.ProfileID]
+		if !ok {
+			return storeprotocol.Agent{}, storeprotocol.ErrNotFound
+		}
+		a.ProfileID, a.Model = p.ID, p.Model
+	} else if len(j.state.LLMProfiles[emailKey(owner)]) > 0 {
+		return storeprotocol.Agent{}, storeprotocol.ErrInvalid
+	}
 	ws.Agents[agentID] = agentChat{Agent: a}
 	return a, j.saveWorkspace(ws)
 }

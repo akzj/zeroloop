@@ -12,6 +12,8 @@ export type Workspace = {
 }
 
 export type Agent = {
+  llm_profile_id?: string
+  model?: string
   workspace_id: string
   agent_id: string
   name: string
@@ -124,11 +126,11 @@ export function listWorkspaceContext(workspaceId: string, signal?: AbortSignal):
   return api(`/v1/workspaces/${encodeURIComponent(workspaceId)}/context-usage`, { signal })
 }
 
-export function createAgent(workspaceId: string, id: string, name: string): Promise<Agent> {
+export function createAgent(workspaceId: string, id: string, name: string, profile?: string): Promise<Agent> {
   return api(`/v1/workspaces/${encodeURIComponent(workspaceId)}/agents`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id, name }),
+    body: JSON.stringify({ id, name, llm_profile_id: profile || undefined }),
   })
 }
 

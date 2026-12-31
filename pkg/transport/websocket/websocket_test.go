@@ -49,8 +49,8 @@ func TestWebSocketContract(t *testing.T) {
 }
 func TestWorkerUpgrade(t *testing.T) {
 	const old = "zeroloop.worker.v4"
-	for _, server := range []string{old, cp.WorkerSubprotocol} {
-		for _, client := range []string{old, cp.WorkerSubprotocol} {
+	for _, server := range []string{old, cp.WorkerSubprotocol, cp.WorkerProtocol(true)} {
+		for _, client := range []string{old, cp.WorkerSubprotocol, cp.WorkerProtocol(true)} {
 			t.Run(server+"/"+client, func(t *testing.T) {
 				a, b, err := dial(t, server, client)
 				if a != nil {

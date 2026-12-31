@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
+	"github.com/akzj/zeroloop/internal/llmcatalog"
 
 	"github.com/akzj/zeroloop/internal/workeragent/jsonstore"
 	"github.com/akzj/zeroloop/pkg/engine"
@@ -21,6 +22,7 @@ import (
 var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$`)
 
 type Session struct {
+	catalog          llmcatalog.Catalog
 	meter            *usageMeter
 	sealedInbox      bool
 	closeModel       func()
@@ -36,7 +38,7 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 	if c.MeterUsage {
 		c.meter = &usageMeter{origin: c.ToolBaseURL, client: c.ToolHTTP, model: c.Model}
 	}
-	model, update, closeModel, err := directModel(c)
+	model, update, closeModel, err := sessionModel(c)
 	if err != nil {
 		return nil, err
 	}
@@ -49,7 +51,7 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 		c.meter.store = st
 		c.meter.start(ctx)
 	}
-	s := &Session{meter: c.meter, sealedInbox: c.Images != nil, closeModel: closeModel, tempDir: tempDir, st: st, contextWindow: c.ContextWindow, autoCompactLimit: c.AutoCompactLimit}
+	s := &Session{catalog: c.Catalog, meter: c.meter, sealedInbox: c.Images != nil, closeModel: closeModel, tempDir: tempDir, st: st, contextWindow: c.ContextWindow, autoCompactLimit: c.AutoCompactLimit}
 	guard := &guardedModel{intentEnabled: c.IntentEnabled, Model: model, images: c.Images, allowed: make(map[string]bool)}
 	for _, tool := range agentToolDefinitions(c) {
 		guard.allowed[tool.name] = true
@@ -91,7 +93,8 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 		},
 		ReportRunFailure: reportFailure,
 	}
-	if c.Profile == DeepSeekProfile {
+	// projectDeepSeekState ignores non-Messages state and returns nil for Responses.
+	if c.Profile == DeepSeekProfile || len(c.Catalog) > 0 {
 		opts.ProjectModelState = projectDeepSeekState
 	}
 	eng, err := engine.New(ctx, opts)
@@ -224,10 +227,14 @@ func (s *Session) ContextUsage(ctx context.Context, workspace protocol.Workspace
 		if total <= 0 {
 			total = u.InputTokens + u.OutputTokens
 		}
+		window, limit := s.contextWindow, s.autoCompactLimit
+		if e, ok := s.catalog[u.Model]; ok {
+			window, limit = e.ContextWindow, e.AutoCompact
+		}
 		items = append(items, protocol.AgentContext{
 			AgentID: id, Model: u.Model, InputTokens: u.InputTokens, OutputTokens: u.OutputTokens,
 			TotalTokens: total, CachedTokens: u.CachedTokens, ReasoningTokens: u.ReasoningTokens,
-			ContextWindow: s.contextWindow, AutoCompact: s.autoCompactLimit,
+			ContextWindow: window, AutoCompact: limit,
 		})
 	}
 	return items
@@ -340,6 +347,9 @@ func (s *Session) Control(ctx context.Context, ref protocol.AgentRef, action str
 		out.State, out.Failure, out.RetryAt = protocol.AgentRecovering, "compact_failed", st.CompactRetryAt
 	}
 	if u := st.ContextUsage; u != nil {
+		if e, ok := s.catalog[u.Model]; ok {
+			out.Limit = e.AutoCompact
+		}
 		out.TotalTokens = u.TotalTokens
 		if out.TotalTokens <= 0 {
 			out.TotalTokens = u.InputTokens + u.OutputTokens

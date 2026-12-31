@@ -91,6 +91,7 @@ func (r UsageRecord) Totals() Totals {
 }
 
 type UsageReport struct {
+	Workspaces map[string]Totals `json:"workspaces,omitempty"`
 	Totals
 	Today    Totals            `json:"today"`
 	Lifetime Totals            `json:"lifetime"`

@@ -88,6 +88,7 @@ type ChatWorkspaceCreateRequest struct {
 	ID    string
 }
 type ChatAgentCreateRequest struct {
+	ProfileID                  string
 	Owner                      centerpolicy.Subject
 	WorkspaceID, AgentID, Name string
 }

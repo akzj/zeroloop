@@ -139,7 +139,11 @@ func (m *usageMeter) begin(ctx context.Context, a attemptInfo) (func(int, []byte
 		return nil, err
 	}
 	start := time.Now()
-	r := sp.UsageRecord{RunStarted: engine.RunStarted(ctx), ID: hex.EncodeToString(id[:]), ChatRef: sp.ChatRef{WorkspaceID: string(a.ref.WorkspaceID), AgentID: string(a.ref.AgentID)}, Model: m.model, Created: start.UTC(), Attempt: a.attempt, Purpose: a.purpose, Missing: true, Status: "unknown"}
+	model := m.model
+	if b, ok := ctx.Value(tenantKey{}).(sp.ModelBinding); ok {
+		model = b.Model
+	}
+	r := sp.UsageRecord{RunStarted: engine.RunStarted(ctx), ID: hex.EncodeToString(id[:]), ChatRef: sp.ChatRef{WorkspaceID: string(a.ref.WorkspaceID), AgentID: string(a.ref.AgentID)}, Model: model, Created: start.UTC(), Attempt: a.attempt, Purpose: a.purpose, Missing: true, Status: "unknown"}
 	m.mu.Lock()
 	err := m.store.SaveUsage(ctx, r.WorkspaceID, r.ID, r)
 	if err == nil {

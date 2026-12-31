@@ -78,6 +78,8 @@ async def main(role):
     os.umask(0o077)
     private_dirs("logs")
     servers = []
+    catalog = STACK / "llm-catalog.json"
+    llm_env = {"ZEROLOOP_LLM_CATALOG": str(catalog)} if catalog.exists() else {}
     if role == "center":
         cfg = json.loads((STACK / "center.json").read_text())
         if os.getenv("ZEROLOOP_IMAGE_ARCHIVE") == "/runtime/chat-images":
@@ -86,8 +88,10 @@ async def main(role):
         for offset in range(4):
             servers.append(await listen("0.0.0.0", 28443 + offset, "127.0.0.1", base + offset))
         servers.append(await listen("127.0.0.1", base + 4, "app", 28447))
+        if llm_env:
+            llm_env["ZEROLOOP_LLM_KEY_FILE"] = str(STACK / "llm.key")
         services = [supervise("center", ["-config", STACK / "center.json"], ("CENTER_OIDC_SECRET",),
-                              requires=(RUNTIME / "store/store.sock", ENROLL_SOCKET))]
+                              settings=llm_env, requires=(RUNTIME / "store/store.sock", ENROLL_SOCKET))]
     elif role == "executor":
         private_dirs("executor", "tasks", "outbox")
         executor = RUNTIME / "executor"
@@ -130,10 +134,13 @@ async def main(role):
         if image_model:
             viewer_image_args = ["-image-origin", cfg["web_origin"], "-message-origin", cfg["web_origin"]]
             viewer_image_env = {"ZEROLOOP_IMAGE_ARCHIVE": "/runtime/chat-images"}
+        if deployment.get("legacy_model", True) and image_model:
             worker_image_env = {
                 "ZEROLOOP_IMAGE_MODEL": image_model["name"],
                 "ZEROLOOP_IMAGE_MODEL_URL": image_model["url"],
             }
+        if deployment.get("legacy_model", True):
+            worker_mode.extend(["-config", STACK / "model.toml"])
         services = [
             supervise("store", ["-dir", "/runtime/store", "-enrollment-socket", enrollment_store]),
             supervise("enrollment", ["-config", STACK / "enrollment.json"],
@@ -152,8 +159,8 @@ async def main(role):
                                  "-node-ca", STACK / "enroll-ca.pem",
                                  "-key", worker / "key.pem", "-ca", CA, "-sign-key", worker / "sign-key.pem",
                                  "-key-service-socket", KEY_SOCKET, "-binding-root", STACK / "binding-public.pem",
-                                 "-state-dir", "/runtime/workers", "-config", STACK / "model.toml", *worker_mode],
-                      (deployment["model_key_env"],), role="worker", settings=worker_image_env,
+                                 "-state-dir", "/runtime/workers", *worker_mode],
+                      (deployment["model_key_env"],), role="worker", settings=worker_image_env | llm_env,
                       requires=(worker / "certificate.pem", worker_cert, KEY_SOCKET)),
         ]
 

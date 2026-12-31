@@ -23,6 +23,7 @@ type peer struct {
 }
 
 type Client struct {
+	Profiles           bool
 	active             atomic.Pointer[peer]
 	HTTP               *http.Client
 	BaseURL            string
@@ -71,7 +72,7 @@ func (c *Client) Run(ctx context.Context) (result error) {
 		changed = c.CertificateChanged()
 		c.HTTP.CloseIdleConnections()
 	}
-	conn, _, err := websocket.Dial(ctx, c.HTTP, c.BaseURL+centerprotocol.WorkerPath, (64<<10)*centerprotocol.MaxInboxBatch+1024, centerprotocol.WorkerSubprotocol)
+	conn, _, err := websocket.Dial(ctx, c.HTTP, c.BaseURL+centerprotocol.WorkerPath, (64<<10)*centerprotocol.MaxInboxBatch+1024, centerprotocol.WorkerProtocol(c.Profiles))
 	if err != nil {
 		if errors.Is(err, websocket.ErrProtocol) {
 			return err

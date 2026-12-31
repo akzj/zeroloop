@@ -1,5 +1,7 @@
 # Worker 直连模型
 
+[个人 LLM 配置和多租户 Worker](LLM-PROFILES.md) 介绍模型目录、用户密钥、创建 Agent 时选型及分层 Token 统计。
+
 `zeroloop-worker` 接入 Center Worker 口，在本进程内跑 Agent 推理并直连指定的 HTTPS 模型 API；不经推理网关。Center 不跑模型。
 
 ## 默认提示词的边界

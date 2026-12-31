@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
+	"github.com/akzj/zeroloop/internal/llmcatalog"
 	"github.com/akzj/zeroloop/internal/servicehttp"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/internal/workeragent/chatcompletions"
@@ -32,6 +33,9 @@ const (
 )
 
 type Config struct {
+	Catalog                                     llmcatalog.Catalog
+	RouteProfiles                               bool
+	bound                                       bool
 	Profile                                     string
 	Previews                                    *PreviewChannel
 	IntentEnabled                               bool
@@ -103,6 +107,9 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 		return nil, nil, nil, errors.New("could not configure model TLS trust")
 	}
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if c.bound {
+		client.Transport = boundTransport{client.Transport, c.Model}
+	}
 	transport := boundedTransport{RoundTripper: client.Transport, meter: c.meter}
 	inference := transport
 	inference.idleTimeout = c.IdleTimeout

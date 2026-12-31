@@ -1,5 +1,7 @@
 # ZeroLoop 本地开发环境
 
+[个人 LLM 配置和多租户 Worker](../../docs/LLM-PROFILES.md) 介绍模型目录、用户密钥、创建 Agent 时选型及分层 Token 统计。
+
 ## 宿主机端到端测试
 
 在仓库根目录执行以下命令。需要 Go、Python 3.11+、Bash、支持 Ed25519 的 OpenSSL、Node.js 22.14+、Vault CLI 和 Dex v2.46。运行环境须能绑定多个 `127.0.0.x` 地址。

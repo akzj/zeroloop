@@ -4,7 +4,7 @@ import styles from './Usage.module.css'
 
 import { usagePath, day, cacheRate, type Totals } from './usageReport'
 type Report = Totals & { today: Totals; lifetime: Totals } &
-  Partial<Record<'days' | 'models' | 'agents' | 'purposes', Record<string, Totals>>>
+  Partial<Record<'workspaces' | 'days' | 'models' | 'agents' | 'purposes', Record<string, Totals>>>
 export function Usage({ workspace, agent }: {workspace?: string; agent?: string}) {
   const [range, setRange] = useState(1)
   const [from, setFrom] = useState(day())
@@ -42,9 +42,9 @@ export function Usage({ workspace, agent }: {workspace?: string; agent?: string}
       <p>{data.calls} requests · {data.failed} unsuccessful or unknown · {data.retries} retries · {data.compaction_calls} compression requests</p>
       <p>Input {data.input_tokens.toLocaleString()} · Cached {data.cached_tokens.toLocaleString()} ({cacheRate(data)}) · Output {data.output_tokens.toLocaleString()} · Reasoning {data.reasoning_tokens.toLocaleString()}</p>
       <small>Missing reports · Usage {data.missing} · Cache {data.missing_cache} · Reasoning {data.missing_reasoning}</small>
-      {(['days','agents','models','purposes'] as const).map(key => data[key] && <details key={key}>
+      {(['days','workspaces','agents','models','purposes'] as const).map(key => data[key] && <details key={key}>
         <summary>{key}</summary>
-        {Object.entries(data[key]).map(([name,t]) => <div key={name}>{name} · {t.total_tokens.toLocaleString()} tokens · {t.calls} requests · {cacheRate(t)} cached</div>)}
+        {Object.entries(data[key]).map(([name,t]) => <div key={name}>{name} · Input {t.input_tokens.toLocaleString()} · Output {t.output_tokens.toLocaleString()} · Cached {t.cached_tokens.toLocaleString()} ({cacheRate(t)}) · {t.total_tokens.toLocaleString()} total · {t.calls} requests</div>)}
       </details>)}
     </>}
   </section>

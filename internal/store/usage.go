@@ -158,6 +158,7 @@ func (j *JSON) Usage(ctx context.Context, q sp.UsageQuery) (out sp.UsageReport, 
 	}
 	out.Days = map[string]sp.Totals{}
 	out.Models = map[string]sp.Totals{}
+	out.Workspaces = map[string]sp.Totals{}
 	out.Agents = map[string]sp.Totals{}
 	out.Purposes = map[string]sp.Totals{}
 	for k, v := range j.usage {
@@ -175,6 +176,7 @@ func (j *JSON) Usage(ctx context.Context, q sp.UsageQuery) (out sp.UsageReport, 
 		addUsage(out.Days, k.Day, v)
 		addUsage(out.Models, k.Model, v)
 		addUsage(out.Purposes, k.Purpose, v)
+		addUsage(out.Workspaces, k.WorkspaceID, v)
 		addUsage(out.Agents, k.WorkspaceID+"/"+k.AgentID, v)
 	}
 	return out, nil

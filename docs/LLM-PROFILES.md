@@ -1,0 +1,47 @@
+# 个人 LLM 配置和多租户 Worker
+
+在个人配置模式中，一个 Worker 可以同时运行多个用户和多个模型。用户身份以登录系统的 issuer 和 subject 为准，工作区的所有者决定其 Agent 可使用哪些配置。不同用户可以有同名配置，不能互相列出或选用。一个用户可以在多个工作区复用同一个配置，也可以给同一个模型配置多把独立的 API Key。
+
+## 用户操作
+
+1. 登录后打开 **Workspaces → My LLM profiles**（`/app/workspaces#llm-profiles`）。填写配置名，选择模型，填写个人 API Key，点击 **Add profile**。配置名最长 128 个字符，以英文字母或数字开头，其余可用英文字母、数字和 `_ : . -`。每用户最多 64 个配置。
+2. 在工作区页面或侧栏的 **Create agent** 表单中，从 **LLM profile** 选择自己的配置。每个新 Agent 都要显式选择，聊天标题显示模型，悬停可查看配置名。创建成功意味着已经绑定配置，首次实际推理才会联系模型服务验证凭据。
+3. 使用 **Replace key** 更新同名配置的密钥。已使用该配置的 Agent 在下次解析时使用新密钥。在途请求可能仍使用旧密钥。模型绑定固定，切换模型请新建配置和 Agent，避免不同提供方的历史状态混用。
+4. **Workspaces → Usage scope → All workspaces** 展示当前用户的合计。展开 `workspaces`、`agents`、`models`、`purposes` 查看明细。可按日期和工作区过滤。聊天页面的 **Status** 可查看单个 Agent 的用量。
+
+统计按 UTC+8 划分自然日。缓存命中率按选定范围合计的缓存读取 Token 除以输入 Token 计算。DeepSeek Messages 输入包含普通输入、缓存写入和缓存读取。没有输入或存在未上报缓存用量的记录时显示 `—`。重试与压缩等调用也进入账本，按请求 ID 去重。用量以提供方回传数据为准，历史用量继续按原记录展示。
+
+## 启动配置
+
+先复制 [目录示例](../deploy/dev/llm-catalog.example.json)，把两个示例域名替换为实际获准接收消息和个人密钥的 HTTPS 服务。目录需要同时部署给 Center 和每台 Worker。目录只包含服务配置，禁止在其中放入个人凭据。支持下表列出的专用适配器。
+
+| 模型 | 适配器 | 追加到 `base_url` 的路径 | 推理强度 |
+| --- | --- | --- | --- |
+| `gpt-6.3-astra` | Codex Responses | `/responses` | low、medium、high、xhigh |
+| `deepseek-v4.1-flash` | DeepSeek Messages | `/messages` | off、low、high、max |
+
+`base_url` 包含实际服务需要的路径前缀。`context_window` 和 `auto_compact_limit` 按供应商真实限制设置。只填写窗口时默认在约 90% 触发自动压缩，两者均省略时不启用自动压缩。可选 `ca_file` 指定 Worker 可访问的受信任 CA 文件。目录允许只启用一个模型。新型号需要显式增加目录校验、适配器、鉴权、上下文和用量测试，未知型号启动时会被拒绝。
+
+### 本机或服务部署
+
+- Center 和 Worker 设置 `ZEROLOOP_LLM_CATALOG`，指向上述 JSON 文件。启用目录即表示批准所列模型端点接收工作区聊天数据。使用已有的 Key Service 和 Worker 身份参数。
+- 仅 Center 设置 `ZEROLOOP_LLM_KEY_FILE`，指向单独保管的 32 字节随机二进制文件，文件权限为 `0600` 或 `0400`。通过部署系统生成一次，多个 Center 实例使用同一密钥。备份与 Store 数据分开保管。更换或丢失该文件后需要恢复原文件或让用户重新录入密钥。
+- 只创建个人配置 Agent 时，Worker 可省略旧的 `-config`。保留旧 Agent 的环境请同时保留原来的 `-config`、对应的凭据环境变量和 `ZEROLOOP_IMAGE_MODEL`、`ZEROLOOP_IMAGE_MODEL_URL`。只有明确没有绑定的历史 Agent 使用它。目录启用后不再创建新的未绑定 Agent。
+- 保留现有的单模型启动方式时，Center 与 Worker 均不设置 `ZEROLOOP_LLM_CATALOG`。个人配置功能隐藏。已绑定的 Agent 遇到缺失配置会停止推理，不会切到共享密钥。
+- 在维护窗口内同步更新 Store、Center、Worker 和 WebUI。先备份 Store 与配置，停止旧 Worker，再启动新版 Store、Center 和 Worker。个人模式协商 `zeroloop.worker.profiles.v1`，旧 Worker 不可接入该模式。验证各用户配置、推理和用量归属。回滚需要恢复匹配版本及相应备份，不能让不识别绑定的旧 Worker 接管已绑定 Agent。
+
+### Compose 开发栈
+
+新环境准备好目录后执行以下命令。
+
+```sh
+python3 -B deploy/dev/dev.py up --llm-catalog /absolute/path/models.json
+```
+
+迁移旧环境时另加 `--model-config /absolute/path/legacy.toml`。开发脚本会在 Center 私有目录生成并保留 `llm.key`，组装两端目录，并跳过创建无个人配置的示例 Agent。下次 `up` 继续传入同一目录参数。不要用未经修改的示例地址提交真实凭据。
+
+## 服务边界
+
+浏览器用 `GET /v1/llm-profiles` 获取模型和个人配置摘要，用同源 `PUT /v1/llm-profiles` 提交 `id`、`model` 与 `api_key`。创建时 `POST /v1/workspaces/{ws}/agents` 提交 `id`、`name` 和 `llm_profile_id`。客户端不指定所有者、网络端点、协议或服务器环境变量名。
+
+Center 是个人密钥的受信任处理方。用独立的 AES-256-GCM 密钥加密凭据，将身份、配置名、模型和目的端点作为关联数据。Store 只保存加密凭据与配置元数据。Worker 在专用双向 TLS 接口按工作区和 Agent 请求绑定，Store 校验 Worker 的活动状态和分配关系。Center 解密后只给该 Worker 返回此绑定，Worker 校验本地目录并为单次推理或压缩设置凭据。更换端点后需要用户确认目的地并重新录入密钥。不要记录配置写入请求体或内部绑定响应。配置保管不提供按用户隔离的操作系统进程，Center 和被分配的 Worker 都应部署在受信任环境中。

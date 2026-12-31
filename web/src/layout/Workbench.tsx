@@ -165,6 +165,28 @@ function WorkspaceAgents({ workspace, agents, open, states, selectChat }: {
   )
 }
 
+function ToolStatusIcon({ state, active, failed }: ReturnType<typeof toolCallProgress>) {
+  return (
+    <svg className={styles.callIcon} data-status={active ? 'active' : failed ? 'failed' : 'inactive'}
+      aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="none"
+      stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      {active ? (
+        <>
+          <circle cx="8" cy="8" r="6.5" opacity="0.2" />
+          <path d="M1.5 8A6.5 6.5 0 0 1 8 1.5" opacity="0.55" />
+          <path d="M8 1.5A6.5 6.5 0 0 1 14.5 8" />
+        </>
+      ) : failed ? (
+        <path d="M3.5 3.5l9 9m0-9-9 9" />
+      ) : state === 'Cancelled' ? (
+        <rect x="3.5" y="3.5" width="9" height="9" rx="2" />
+      ) : (
+        <path d="M2 8.25 6.25 12.5 14 4" />
+      )}
+    </svg>
+  )
+}
+
 function ToolHistory({ workspace, agent, calls, loading, error }: {
   workspace: string; agent: string; calls: ToolCall[]; loading: boolean; error: string | null
 }) {
@@ -228,11 +250,14 @@ function ToolHistory({ workspace, agent, calls, loading, error }: {
       {!loading && !error && calls.length === 0 && <p className={styles.empty}>No tool calls yet.</p>}
       <ol className={styles.callList}>
         {calls.map(call => {
-          const { state, failed, active } = toolCallProgress(call)
+          const progress = toolCallProgress(call)
+          const { state } = progress
           const showing = preview?.id === call.id
           return (
             <li key={call.id}>
-              <button type="button" className={styles.call} aria-controls={showing ? previewId : undefined} aria-expanded={showing}
+              <button type="button" className={styles.call}
+                aria-label={[call.intent, call.name, state, formatTime(call.at)].filter(Boolean).join(', ')}
+                aria-controls={showing ? previewId : undefined} aria-expanded={showing}
                 onPointerEnter={event => {
                   if (event.pointerType !== 'touch') show(call, event.currentTarget)
                 }}
@@ -243,12 +268,8 @@ function ToolHistory({ workspace, agent, calls, loading, error }: {
                 onBlur={scheduleClose}
                 onClick={event => show(call, event.currentTarget)}
               >
-                <span className={`${styles.callIcon} ${failed ? styles.failed : active ? styles.running : ''}`} aria-hidden="true">›_</span>
-                <span className={styles.callTitle}>
-                  {call.intent && <span className={styles.callIntent}>{call.intent}</span>}
-                  <code title={call.name}>{call.name}</code>
-                  <span className={failed ? styles.failed : active ? styles.running : styles.callState}>{state}</span>
-                </span>
+                <ToolStatusIcon {...progress} />
+                <span className={styles.callIntent}>{call.intent || call.name}</span>
                 <time dateTime={call.at} title={new Date(call.at).toLocaleString()}>{formatTime(call.at)}</time>
               </button>
               {showing && <ToolPreviewCard id={previewId} anchor={preview.anchor} cardRef={cardRef}

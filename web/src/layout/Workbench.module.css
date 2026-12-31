@@ -128,7 +128,7 @@
   gap: 8px;
   width: 100%;
   min-width: 0;
-  padding: 8px 7px;
+  padding: 5px 7px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
@@ -139,35 +139,29 @@
 }
 .call:hover, .call[aria-expanded="true"] { background: #1e1e22; border-color: #303036; }
 
-.callIcon {
-  display: grid;
-  place-items: center;
-  width: 27px;
-  height: 27px;
-  flex: none;
-  border-radius: 4px;
-  border: 1px solid #34343a;
-  background: #222226;
-  color: #a9bcfb;
-  font: 12px ui-monospace, monospace;
+.callIcon { flex: none; color: #9499a5; }
+.callIcon[data-status="failed"] { color: #ff8989; }
+.callIcon[data-status="active"] { color: #82baff; }
+@media (prefers-reduced-motion: no-preference) {
+  .callIcon[data-status="active"] { animation: toolSpin 1s linear infinite; }
 }
-.callIcon.failed { color: #f1a89f; }
-.callIcon.running { color: #f0c589; }
-.callTitle { display: grid; gap: 1px; flex: 1; min-width: 0; }
-.callTitle code { color: #e1e1e7; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.callTitle span { font-size: 11px; text-transform: capitalize; }
-.callTitle .callIntent {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
+@keyframes toolSpin { to { transform: rotate(1turn); } }
+.callIntent {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
   color: #e7e7ed;
   font-size: 12px;
-  text-transform: none;
+  font-weight: 500;
+  line-height: 17px;
 }
-.callState, .call time { color: var(--muted); }
-.call time { font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.call time {
+  color: var(--muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 
 @media (max-width: 1100px) {
   .workbench { grid-template-columns: 205px minmax(0, 1fr) 250px; }

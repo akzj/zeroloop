@@ -7,7 +7,7 @@
 1. 登录后打开 **Workspaces → My LLM profiles**（`/app/workspaces#llm-profiles`）。填写配置名，选择模型，填写个人 API Key，点击 **Add profile**。配置名最长 128 个字符，以英文字母或数字开头，其余可用英文字母、数字和 `_ : . -`。每用户最多 64 个配置。
 2. 在工作区页面或侧栏的 **Create agent** 表单中，从 **LLM profile** 选择自己的配置。每个新 Agent 都要显式选择，聊天标题显示模型，悬停可查看配置名。创建成功意味着已经绑定配置，首次实际推理才会联系模型服务验证凭据。
 3. 使用 **Replace key** 更新同名配置的密钥。已使用该配置的 Agent 在下次解析时使用新密钥。在途请求可能仍使用旧密钥。模型绑定固定，切换模型请新建配置和 Agent，避免不同提供方的历史状态混用。
-4. **Workspaces → Usage scope → All workspaces** 展示当前用户的合计。展开 `workspaces`、`agents`、`models`、`purposes` 查看明细。可按日期和工作区过滤。聊天页面的 **Status** 可查看单个 Agent 的用量。
+4. **Workspaces → Usage → All workspaces** 展示当前用户最近 7 天的合计。可按日期和工作区过滤，点击活跃日柱图查看当天用量，展开工作区、Agent、模型或用途排名中的条目查看明细。选择单个工作区后可在下方管理预算。聊天页面的 **Status** 可查看单个 Agent 的用量。
 
 统计按 UTC+8 划分自然日。缓存命中率按选定范围合计的缓存读取 Token 除以输入 Token 计算。DeepSeek Messages 输入包含普通输入、缓存写入和缓存读取。没有输入或存在未上报缓存用量的记录时显示 `—`。重试与压缩等调用也进入账本，按请求 ID 去重。用量以提供方回传数据为准，历史用量继续按原记录展示。
 

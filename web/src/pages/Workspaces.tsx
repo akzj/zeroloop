@@ -1,17 +1,33 @@
 import { useProfiles } from './useProfiles'
 import { ProfileSelect, ProfileSettings } from './LLMProfiles'
 import { useState, type FormEvent } from 'react'
-import { Usage } from './Usage'
+import { Link, useSearchParams } from 'react-router-dom'
+import { UsageDashboard, Icon } from './UsageDashboard'
+import dashboard from './UsageDashboard.module.css'
 import { createAgent, createWorkspace } from '../api'
 import { useCatalog } from '../layout/catalog'
 import styles from './Page.module.css'
 import chatStyles from './Chat.module.css'
 
 export function Workspaces() {
+  const [params] = useSearchParams()
+  const usage = params.get('tab') === 'usage'
+  return (
+    <section data-view={usage ? 'usage' : 'manage'} className={`${styles.page} ${chatStyles.management} ${usage ? dashboard.wide : ''}`}>
+      <h1 className={styles.title}>Workspaces</h1>
+      <nav className={dashboard.tabs} aria-label="Workspace views">
+        <Link to="." aria-current={!usage ? 'page' : undefined}><Icon name="grid" />Manage</Link>
+        <Link to="?tab=usage" aria-current={usage ? 'page' : undefined}><Icon name="chart" />Usage</Link>
+      </nav>
+      {usage ? <UsageDashboard /> : <Management />}
+    </section>
+  )
+}
+
+function Management() {
   const profiles = useProfiles()
   const { rows, reload, error: catalogError } = useCatalog()
   const [error, setError] = useState<string | null>(null)
-  const [usageWs, setUsageWs] = useState('')
   const [wsId, setWsId] = useState('')
   const [agentWs, setAgentWs] = useState('')
   const [agentId, setAgentId] = useState('')
@@ -44,16 +60,10 @@ export function Workspaces() {
   }
 
   return (
-    <section className={`${styles.page} ${chatStyles.management}`}>
-      <h1 className={styles.title}>Workspaces</h1>
+    <>
       {(error || catalogError) && <p className={chatStyles.error} role="alert">{error || catalogError}</p>}
 
       <ProfileSettings profiles={profiles} />
-      <label>Usage scope <select value={usageWs} onChange={e => setUsageWs(e.target.value)}>
-        <option value="">All workspaces</option>
-        {rows.map(({ workspace }) => <option key={workspace.id}>{workspace.id}</option>)}
-      </select></label>
-      <Usage key={usageWs} workspace={usageWs} />
       <form className={chatStyles.form} onSubmit={(e) => void onCreateWorkspace(e)}>
         <label className={chatStyles.label}>
           Workspace id
@@ -117,6 +127,6 @@ export function Workspaces() {
         </button>
       </form>
 
-    </section>
+    </>
   )
 }

@@ -2,41 +2,26 @@ import { useEffect, useState } from 'react'
 import { api } from '../api'
 import styles from './Usage.module.css'
 
-import { usagePath, day, cacheRate, type Totals } from './usageReport'
-type Report = Totals & { today: Totals; lifetime: Totals } &
-  Partial<Record<'workspaces' | 'days' | 'models' | 'agents' | 'purposes', Record<string, Totals>>>
-export function Usage({ workspace, agent }: {workspace?: string; agent?: string}) {
-  const [range, setRange] = useState(1)
-  const [from, setFrom] = useState(day())
-  const [to, setTo] = useState(day())
-  const [report, setData] = useState<{key:string;value:Report}>()
-  const [error, setError] = useState(false)
-  const path = usagePath(workspace, agent)
-  const key = JSON.stringify([path, range, from, to])
-  const data = report?.key === key ? report.value : undefined
-  useEffect(() => {
-    const c = new AbortController()
-    async function reload() {
-      if (document.hidden) return
-      const query = new URLSearchParams({from: range ? day(range - 1) : from, to: range ? day() : to})
-      try {
-        const result = await api<Report>(path + '/usage?' + query, {signal: c.signal})
-        if (!c.signal.aborted) { setData({key,value:result}); setError(false) }
-      } catch { if (!c.signal.aborted) setError(true) }
-    }
-    void reload()
-    const timer = setInterval(reload, 30000)
-    document.addEventListener('visibilitychange', reload)
-    return () => { c.abort(); clearInterval(timer); document.removeEventListener('visibilitychange', reload) }
-  }, [key, path, range, from, to])
-  return <section className={styles.panel} aria-label="Token usage">
-    {workspace && <Budget key={path} path={path} agent={!!agent}/>}
-    <strong>Token usage · UTC+8</strong>{' '}
+import { cacheRate, type Totals } from './usageReport'
+import { useUsage } from './useUsage'
+
+export function Period({ range, setRange, from, setFrom, to, setTo }: ReturnType<typeof useUsage>) {
+  return <>
     <select aria-label="Usage period" value={range} onChange={e => setRange(Number(e.target.value))}>
       <option value={1}>Today</option><option value={7}>7 days</option><option value={30}>30 days</option><option value={0}>Custom</option>
     </select>
     {!range && <><input type="date" aria-label="From" value={from} max={to} onChange={e => setFrom(e.target.value)}/>
       <input type="date" aria-label="Through" value={to} min={from} onChange={e => setTo(e.target.value)}/></>}
+  </>
+}
+
+export function Usage({ workspace, agent }: {workspace?: string; agent?: string}) {
+  const usage = useUsage(workspace, agent)
+  const { data, error, path } = usage
+  return <section className={styles.panel} aria-label="Token usage">
+    {workspace && <Budget key={path} path={path} agent={!!agent}/>}
+    <strong>Token usage · UTC+8</strong>{' '}
+    <Period {...usage} />
     {error ? <p role="alert">Usage unavailable</p> : !data ? <p>Loading…</p> : <>
       <p>Today {data.today.total_tokens.toLocaleString()} · Lifetime {data.lifetime.total_tokens.toLocaleString()}</p>
       <p>{data.calls} requests · {data.failed} unsuccessful or unknown · {data.retries} retries · {data.compaction_calls} compression requests</p>

@@ -32,8 +32,8 @@ type Options struct {
 	ReasoningEffort         responses.ReasoningEffort
 	Instructions            string
 	ContinuationInstruction string
-	WaitToolName            string
-	Tools                   []Tool
+
+	Tools []Tool
 	// BackgroundReceipts permits an immediate job receipt when a provider
 	// emits a synchronous call for a tool declared asynchronous.
 	BackgroundReceipts bool

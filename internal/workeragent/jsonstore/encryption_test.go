@@ -50,7 +50,7 @@ func createPendingAgent(t *testing.T, s *Store, workspace protocol.WorkspaceID) 
 	if err := s.CreateWorkspace(ctx, workspace); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.CreateAgent(ctx, ref, checkpoint.Checkpoint{State: checkpoint.Waiting}); err != nil {
+	if err := s.CreateAgent(ctx, ref, checkpoint.Checkpoint{State: checkpoint.Idle}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Append(ctx, ref, event); err != nil {
@@ -215,7 +215,7 @@ func TestIntentEncryptedReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []protocol.AgentRef{ref, peer} {
-		if err := s.CreateAgent(ctx, id, checkpoint.Checkpoint{State: checkpoint.Waiting}); err != nil {
+		if err := s.CreateAgent(ctx, id, checkpoint.Checkpoint{State: checkpoint.Idle}); err != nil {
 			t.Fatal(err)
 		}
 	}

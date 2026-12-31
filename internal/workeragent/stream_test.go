@@ -163,8 +163,8 @@ func testStreamingConversation(t *testing.T, profile string) {
 	if _, err = sess.testMessage(t.Context(), "ws", "agent", "hello", centerpolicy.Subject{}); err != nil {
 		t.Fatal(err)
 	}
-	checkState(protocol.AgentWaiting)
-	for _, want := range []protocol.AgentState{protocol.AgentThinking, protocol.AgentResponding, protocol.AgentWaiting} {
+	checkState(protocol.AgentIdle)
+	for _, want := range []protocol.AgentState{protocol.AgentThinking, protocol.AgentResponding, protocol.AgentIdle} {
 		select {
 		case got := <-states:
 			if got != want {

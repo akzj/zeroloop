@@ -27,8 +27,8 @@ type Options struct {
 	ReasoningEffort         openai.ReasoningEffort
 	Instructions            string
 	ContinuationInstruction string
-	WaitToolName            string
-	Tools                   []Tool
+
+	Tools []Tool
 	// BackgroundReceipts emits a pending tool receipt when an async tool has no
 	// result yet, then delivers the real result as a background_tool_result event.
 	BackgroundReceipts bool

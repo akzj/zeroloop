@@ -52,7 +52,7 @@ type (
 )
 
 const (
-	Waiting          = checkpoint.Waiting
+	Idle             = checkpoint.Idle
 	Running          = checkpoint.Running
 	Stopped          = checkpoint.Stopped
 	UserMessage      = protocol.UserMessage
@@ -60,7 +60,6 @@ const (
 	ToolResult       = protocol.ToolResult
 	AssistantMessage = protocol.AssistantMessage
 	ToolCall         = protocol.ToolCall
-	Wait             = protocol.Wait
 )
 
 // Engine owns the runs it schedules. A successful Post is independent of the
@@ -142,9 +141,6 @@ type Options struct {
 	// OnStateChange receives live transitions in order for each Agent.
 	// Implementations must be nonblocking and may drop observations.
 	OnStateChange func(protocol.AgentStateChange)
-	// OnWait observes an explicit committed wait after the preceding deliveries.
-	// It never queues a tool result or wakes the agent.
-	OnWait func(context.Context, AgentRef, Delivery)
 	// ReportRunFailure delivers a persisted notice identified within the Agent.
 	// An error retries the same notice. Receivers must deduplicate by ID.
 	// The last argument is the optional, non-sensitive FailureCode supplied by the host error.

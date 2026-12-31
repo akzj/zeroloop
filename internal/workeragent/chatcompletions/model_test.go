@@ -38,7 +38,7 @@ func TestChatReplaysHistoryWithoutRemoteState(t *testing.T) {
 	log := &testHistory{messages: []protocol.Message{
 		{Kind: protocol.UserMessage, Payload: json.RawMessage(`"first"`)},
 		{Kind: protocol.ToolCall, CallID: "cmd", ToolName: "run_bash", Payload: json.RawMessage(`{}`)},
-		{Kind: protocol.Wait, CallID: "wait1", ToolName: "wait", Payload: json.RawMessage(`{}`)},
+		{Kind: protocol.LegacyWait, CallID: "wait1", ToolName: "wait", Payload: json.RawMessage(`{}`)},
 		{Kind: protocol.ToolResult, CallID: "cmd", Payload: json.RawMessage(`{"stdout":"ok"}`)},
 		{Kind: protocol.AssistantMessage, Payload: json.RawMessage(`"answer"`)},
 	}}
@@ -99,8 +99,8 @@ func TestChatReplaysHistoryWithoutRemoteState(t *testing.T) {
 		}}}, nil
 	})
 	model, err := chatcompletions.New(client, chatcompletions.Options{
-		Model: "deepseek-chat", WaitToolName: "wait", ContinuationInstruction: "probe host continuation",
-		Tools: []chatcompletions.Tool{{Name: "run_bash", Async: true}, {Name: "wait"}},
+		Model: "deepseek-chat", ContinuationInstruction: "probe host continuation",
+		Tools: []chatcompletions.Tool{{Name: "run_bash", Async: true}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -130,8 +130,7 @@ func TestChatReplaysFromContextSummary(t *testing.T) {
 		}}}, nil
 	})
 	model, err := chatcompletions.New(client, chatcompletions.Options{
-		Model: "deepseek-chat", WaitToolName: "wait", ContinuationInstruction: "probe host continuation",
-		Tools: []chatcompletions.Tool{{Name: "wait"}},
+		Model: "deepseek-chat", ContinuationInstruction: "probe host continuation",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -144,9 +143,9 @@ func TestChatReplaysFromContextSummary(t *testing.T) {
 	}
 }
 
-func TestChatDecodesToolCallAndWait(t *testing.T) {
+func TestChatDecodesToolCall(t *testing.T) {
 	client := stubClient(func(openai.ChatCompletionNewParams) (*openai.ChatCompletion, error) {
-		raw := `{"usage":{"prompt_tokens":1200,"completion_tokens":20,"total_tokens":1220,"prompt_cache_hit_tokens":512},"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"w1","type":"function","function":{"name":"wait","arguments":"{}"}}]}}]}`
+		raw := `{"usage":{"prompt_tokens":1200,"completion_tokens":20,"total_tokens":1220,"prompt_cache_hit_tokens":512},"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"w1","type":"function","function":{"name":"run_bash","arguments":"{}"}}]}}]}`
 		var completion openai.ChatCompletion
 		if err := json.Unmarshal([]byte(raw), &completion); err != nil {
 			t.Fatal(err)
@@ -154,8 +153,7 @@ func TestChatDecodesToolCallAndWait(t *testing.T) {
 		return &completion, nil
 	})
 	model, err := chatcompletions.New(client, chatcompletions.Options{
-		Model: "deepseek-chat", WaitToolName: "wait", ContinuationInstruction: "continue",
-		Tools: []chatcompletions.Tool{{Name: "wait"}},
+		Model: "deepseek-chat", ContinuationInstruction: "continue",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -164,7 +162,7 @@ func TestChatDecodesToolCallAndWait(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(output.Messages) != 1 || output.Messages[0].Kind != protocol.Wait || output.Messages[0].CallID != "w1" {
+	if len(output.Messages) != 1 || output.Messages[0].Kind != protocol.ToolCall || output.Messages[0].CallID != "w1" {
 		t.Fatalf("unexpected output: %+v", output)
 	}
 	if u := output.Usage; u == nil || u.TotalTokens != 1220 || u.CachedTokens == nil || *u.CachedTokens != 512 {

@@ -31,7 +31,7 @@ func TestIdleAgentsHaveNoResidentRunRecord(t *testing.T) {
 	}
 	for i := range 200 {
 		ref := AgentRef{WorkspaceID: "ws", AgentID: AgentID(fmt.Sprint(i))}
-		if err := st.CreateAgent(ctx, ref, Checkpoint{State: Waiting}); err != nil {
+		if err := st.CreateAgent(ctx, ref, Checkpoint{State: Idle}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -44,7 +44,7 @@ func TestIdleAgentsHaveNoResidentRunRecord(t *testing.T) {
 		case <-ctx.Done():
 			return ModelOutput{}, ctx.Err()
 		}
-		return ModelOutput{Messages: []Message{{Kind: Wait}}}, nil
+		return ModelOutput{Silent: true}, nil
 	})
 	eng, err := New(ctx, Options{Store: st, Model: model, Handler: discardDelivery{}, MaxActive: 2})
 	if err != nil {

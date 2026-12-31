@@ -196,7 +196,7 @@ func validState(update protocol.AgentStateChange) bool {
 		return false
 	}
 	switch update.State {
-	case protocol.AgentFailed, protocol.AgentRecovering, protocol.AgentThinking, protocol.AgentResponding, protocol.AgentExecuting, protocol.AgentWaiting, protocol.AgentStopped, protocol.AgentCompacting:
+	case protocol.AgentFailed, protocol.AgentRecovering, protocol.AgentThinking, protocol.AgentResponding, protocol.AgentExecuting, protocol.AgentIdle, protocol.AgentStopped, protocol.AgentCompacting:
 	default:
 		return false
 	}

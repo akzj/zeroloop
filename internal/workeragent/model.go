@@ -3,7 +3,7 @@ package workeragent
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+
 	"errors"
 	"io"
 	"net/http"
@@ -122,13 +122,8 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 	if apiKey != "" {
 		opts = append(opts, option.WithAPIKey(apiKey))
 	}
-	waitSchema := map[string]any{
-		"type": "object", "properties": map[string]any{},
-		"required": []string{}, "additionalProperties": false,
-	}
-	requireToolIntent(waitSchema)
-	chatTools := []chatcompletions.Tool{{Name: centerprotocol.ToolWait, Description: prompts.WaitDescription, Parameters: waitSchema}}
-	respTools := []openairesponses.Tool{{Name: centerprotocol.ToolWait, Description: prompts.WaitDescription, Parameters: waitSchema}}
+	var chatTools []chatcompletions.Tool
+	var respTools []openairesponses.Tool
 	for _, tool := range agentToolDefinitions(c) {
 		chatTools = append(chatTools, chatcompletions.Tool{Name: tool.name, Description: tool.description, Parameters: tool.schema})
 		respTools = append(respTools, openairesponses.Tool{Name: tool.name, Description: tool.description, Parameters: tool.schema})
@@ -152,7 +147,7 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 		update = providerCompactHook(c, nil, nil, &fork)
 	} else if c.Provider == "chat" {
 		svc := openai.NewChatCompletionService(opts...)
-		model, err = chatcompletions.New(&svc, chatcompletions.Options{Model: c.Model, Instructions: instructions, ContinuationInstruction: prompts.Continuation, WaitToolName: centerprotocol.ToolWait, Tools: chatTools})
+		model, err = chatcompletions.New(&svc, chatcompletions.Options{Model: c.Model, Instructions: instructions, ContinuationInstruction: prompts.Continuation, Tools: chatTools})
 	} else {
 		svc := responses.NewResponseService(opts...)
 		if c.Previews != nil {
@@ -163,7 +158,7 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 		agent, err = openairesponses.New(&svc, openairesponses.Options{
 			Model: c.Model, ReasoningEffort: effort, CacheBreakpoints: c.PromptCacheBreakpoints,
 			Instructions: instructions, ContinuationInstruction: prompts.Continuation,
-			WaitToolName: centerprotocol.ToolWait, Tools: respTools,
+			Tools: respTools,
 		})
 		model = agent
 		// Share TLS and connection pooling, but let compaction phase contexts
@@ -176,9 +171,7 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 		client.CloseIdleConnections()
 		return nil, nil, nil, err
 	}
-	if c.ToolHTTP != nil {
-		model = conversationModel{model}
-	}
+	model = conversationModel{model}
 	return model, update, client.CloseIdleConnections, nil
 }
 
@@ -311,6 +304,9 @@ func (m *guardedModel) Generate(ctx context.Context, in engine.ModelInput) (engi
 }
 
 func (m *guardedModel) validate(out engine.ModelOutput) error {
+	if len(out.Messages) == 0 && !out.Silent {
+		return errors.New("missing assistant output")
+	}
 	ordinaryBytes, shellArgumentBytes, messageBytes := 0, 0, 0
 	for _, msg := range out.Messages {
 		ordinaryBytes += len(msg.ToolName) + len(msg.CallID)
@@ -318,18 +314,6 @@ func (m *guardedModel) validate(out engine.ModelOutput) error {
 		case engine.AssistantMessage:
 			messageBytes += len(msg.Payload)
 			continue
-		case engine.Wait:
-			var args struct {
-				Intent string `json:"intent"`
-			}
-			dec := json.NewDecoder(bytes.NewReader(msg.Payload))
-			dec.DisallowUnknownFields()
-			if msg.ToolName != centerprotocol.ToolWait || len(msg.Payload) > 4096 || dec.Decode(&args) != nil || dec.Decode(new(any)) != io.EOF {
-				return errors.New("model requested an unsupported action")
-			}
-			if _, err := centerprotocol.NormalizeExecIntent(args.Intent); err != nil {
-				return errors.New("model requested an unsupported action")
-			}
 		case engine.ToolCall:
 			if !m.allowed[msg.ToolName] {
 				return errors.New("model requested an unsupported action")

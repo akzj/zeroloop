@@ -204,7 +204,7 @@ func TestEncryptedChatRoundTrip(t *testing.T) {
 	must(err)
 	waiting := make(chan struct{}, 1)
 	observe := func(event protocol.AgentStateChange) {
-		if event.State != protocol.AgentWaiting || event.WorkspaceID != "ws" || event.AgentID != "a" {
+		if event.State != protocol.AgentIdle || event.WorkspaceID != "ws" || event.AgentID != "a" {
 			return
 		}
 		if !confirmed.Load() {

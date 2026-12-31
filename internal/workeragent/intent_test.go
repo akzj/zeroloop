@@ -68,10 +68,16 @@ func TestIntentToggleAndSnapshot(t *testing.T) {
 				} else if strings.Contains(body, "prompt_cache_") {
 					t.Error("cache flags sent to chat")
 				}
-				name, args := "wait", `{"intent":"Wait for input"}`
-				if n == 1 {
-					name, args = "intent_set", `{"intent":"Record goal","purpose":"private-purpose","id":null,"parent_id":null,"reason":"remember"}`
+				if n > 1 {
+					w.Header().Set("Content-Type", "application/json")
+					if provider == "responses" {
+						fmt.Fprintf(w, `{"id":"r%d","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"done"}]}]}`, n)
+					} else {
+						fmt.Fprint(w, `{"id":"c","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"done"}}]}`)
+					}
+					return
 				}
+				name, args := "intent_set", `{"intent":"Record goal","purpose":"private-purpose","id":null,"parent_id":null,"reason":"remember"}`
 				w.Header().Set("Content-Type", "application/json")
 				if provider == "responses" {
 					fmt.Fprintf(w, `{"id":"r%d","status":"completed","output":[{"type":"function_call","call_id":"turn%d","name":%q,"arguments":%q}]}`, n, n, name, args)
@@ -120,7 +126,7 @@ func TestIntentHiddenHistory(t *testing.T) {
 	if err = st.CreateWorkspace(ctx, ref.WorkspaceID); err != nil {
 		t.Fatal(err)
 	}
-	if err = st.CreateAgent(ctx, ref, checkpoint.Checkpoint{State: checkpoint.Waiting}); err != nil {
+	if err = st.CreateAgent(ctx, ref, checkpoint.Checkpoint{State: checkpoint.Idle}); err != nil {
 		t.Fatal(err)
 	}
 	messages := []protocol.Message{
@@ -130,7 +136,7 @@ func TestIntentHiddenHistory(t *testing.T) {
 		{Kind: protocol.ToolResult, CallID: "secret"},
 		{Kind: protocol.ToolResult, CallID: "other"},
 	}
-	if _, err = st.Commit(ctx, ref, 1, checkpoint.Checkpoint{State: checkpoint.Waiting, HistoryThrough: 5}, messages); err != nil {
+	if _, err = st.Commit(ctx, ref, 1, checkpoint.Checkpoint{State: checkpoint.Idle, HistoryThrough: 5}, messages); err != nil {
 		t.Fatal(err)
 	}
 	hist := modelcontext.Snapshot(st, ref, 5, nil)

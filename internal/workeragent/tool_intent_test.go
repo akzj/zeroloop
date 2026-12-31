@@ -66,10 +66,7 @@ func TestInvalidOperationIntent(t *testing.T) {
 		}
 	}
 	guard := guardedModel{}
-	for _, raw := range []string{`{}`, `{"intent":"a\nb"}`, `{"intent":"ok","extra":true}`, `{"intent":"等待构建完成后再核对结果"}`} {
-		err := guard.validate(engine.ModelOutput{Messages: []engine.Message{{Kind: engine.Wait, ToolName: "wait", Payload: []byte(raw)}}})
-		if (err == nil) != strings.Contains(raw, "等待") {
-			t.Errorf("wait %s: %v", raw, err)
-		}
+	if guard.validate(engine.ModelOutput{Messages: []engine.Message{{Kind: engine.ToolCall, ToolName: "wait", Payload: []byte(`{"intent":"pause"}`)}}}) == nil {
+		t.Fatal("retired tool accepted")
 	}
 }

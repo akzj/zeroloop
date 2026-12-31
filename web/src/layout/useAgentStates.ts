@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { agentSnapshots, type AgentSnapshot } from '../api'
 import type { WorkspaceRow } from './catalog'
 
-const states = ['thinking', 'responding', 'executing', 'waiting', 'stopped', 'compacting', 'recovering', 'failed', 'offline', 'unknown'] as const
+const states = ['thinking', 'responding', 'executing', 'idle', 'stopped', 'compacting', 'recovering', 'failed', 'offline', 'unknown'] as const
 export type AgentState = typeof states[number]
 export type AgentStates = Record<string, AgentState>
 

@@ -425,7 +425,7 @@ function MessageRow({ message, eager, viewer, workspace, agent, name, state, una
     const timer = window.setTimeout(() => setDraft(''), 3000)
     return () => window.clearTimeout(timer)
   }, [finishing])
-  if (!message && (!draft || (!live && state !== 'waiting'))) return null
+  if (!message && (!draft || (!live && state !== 'idle'))) return null
   const kind = message?.kind ?? 'assistant'
   const [sender, avatar] = {
     user: [message?.from_agent ?? 'You', message?.from_agent ? '↳' : 'Y'],

@@ -23,17 +23,14 @@ type Model struct {
 var _ modelcontext.Model = (*Model)(nil)
 
 func New(client Client, options Options) (*Model, error) {
-	if client == nil || options.Model == "" || options.WaitToolName == "" || options.ContinuationInstruction == "" {
-		return nil, fmt.Errorf("chat client, model, wait tool and continuation instruction are required")
+	if client == nil || options.Model == "" || options.ContinuationInstruction == "" {
+		return nil, fmt.Errorf("chat client, model and continuation instruction are required")
 	}
 	model := &Model{client: client, options: options, async: make(map[string]bool)}
 	seen := make(map[string]bool)
 	for _, tool := range options.Tools {
 		if tool.Name == "" || seen[tool.Name] {
 			return nil, fmt.Errorf("empty or duplicate tool name %q", tool.Name)
-		}
-		if tool.Name == options.WaitToolName && tool.Async {
-			return nil, fmt.Errorf("wait tool must be synchronous")
 		}
 		seen[tool.Name] = true
 		if tool.Async {
@@ -44,9 +41,6 @@ func New(client Client, options Options) (*Model, error) {
 			Description: openai.String(tool.Description),
 			Parameters:  shared.FunctionParameters(tool.Parameters),
 		}))
-	}
-	if !seen[options.WaitToolName] {
-		return nil, fmt.Errorf("wait tool %q is missing", options.WaitToolName)
 	}
 	return model, nil
 }
@@ -85,7 +79,7 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 	if choice.FinishReason == "length" {
 		return output, fmt.Errorf("%w: chat completion truncated", protocol.ErrModelProtocol)
 	}
-	decoded, err := m.decode(choice.Message)
+	decoded, err := m.decode(choice.Message, choice.FinishReason == "stop")
 	if err != nil {
 		return output, err
 	}
@@ -134,7 +128,7 @@ func formatAPIError(err error) error {
 	return err
 }
 
-func (m *Model) decode(message openai.ChatCompletionMessage) (modelcontext.Output, error) {
+func (m *Model) decode(message openai.ChatCompletionMessage, stopped bool) (modelcontext.Output, error) {
 	var output modelcontext.Output
 	if message.Refusal != "" && len(message.ToolCalls) == 0 {
 		payload, _ := json.Marshal(message.Refusal)
@@ -155,12 +149,11 @@ func (m *Model) decode(message openai.ChatCompletionMessage) (modelcontext.Outpu
 			CallID:   fn.ID,
 			Payload:  json.RawMessage(fn.Function.Arguments),
 		}
-		if fn.Function.Name == m.options.WaitToolName {
-			msg.Kind = protocol.Wait
-		}
 		output.Messages = append(output.Messages, msg)
 	}
-	if len(output.Messages) == 0 {
+	if len(output.Messages) == 0 && stopped && message.JSON.Content.Valid() && message.Role == "assistant" {
+		output.Silent = true
+	} else if len(output.Messages) == 0 {
 		return modelcontext.Output{}, fmt.Errorf("%w: empty chat completion", protocol.ErrModelProtocol)
 	}
 	return output, nil
@@ -197,7 +190,7 @@ func (m *Model) replay(ctx context.Context, hist modelcontext.History, summary s
 				return nil, fmt.Errorf("replay assistant message: %w", err)
 			}
 			messages = append(messages, openai.ChatCompletionMessageParamOfAssistant(text))
-		case protocol.ToolCall, protocol.Wait:
+		case protocol.ToolCall, protocol.LegacyWait:
 			latestOutput = true
 			ackWait()
 			assistant := openai.ChatCompletionAssistantMessageParam{
@@ -212,7 +205,7 @@ func (m *Model) replay(ctx context.Context, hist modelcontext.History, summary s
 				}},
 			}
 			messages = append(messages, openai.ChatCompletionMessageParamUnion{OfAssistant: &assistant})
-			if message.Kind == protocol.Wait {
+			if message.Kind == protocol.LegacyWait {
 				waitCallID = message.CallID
 			} else if m.async[message.ToolName] && (i+1 == len(entries) || entries[i+1].Kind != protocol.ToolResult || entries[i+1].CallID != message.CallID) {
 				payload, _ := json.Marshal(map[string]string{"status": "pending", "call_id": message.CallID})

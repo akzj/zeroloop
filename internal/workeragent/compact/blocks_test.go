@@ -38,7 +38,7 @@ func TestCallsToSameJobAreIndependent(t *testing.T) {
 		{Seq: 701, Message: protocol.Message{Kind: protocol.ExternalEvent, Payload: json.RawMessage(`{"type":"job_finished","executor_id":"edge","job_id":"job"}`)}},
 		{Seq: 702, Message: protocol.Message{Kind: protocol.ToolResult, CallID: "read", Payload: json.RawMessage(result)}},
 		{Seq: 710, Message: protocol.Message{Kind: protocol.ToolCall, ToolName: "read_job", CallID: "latest"}},
-		{Seq: 711, Message: protocol.Message{Kind: protocol.Wait, CallID: "wait"}},
+		{Seq: 711, Message: protocol.Message{Kind: protocol.LegacyWait, CallID: "wait"}},
 		{Seq: 712, Message: protocol.Message{Kind: protocol.ToolResult, CallID: "latest", Payload: json.RawMessage(result)}},
 	}
 	r, err := compact.Compact(t.Context(), compact.Input{Entries: entries, LastModelInputThrough: 711, RequestIntent: intent, Completer: completer(func(user string) (string, error) {
@@ -52,7 +52,7 @@ func TestCallsToSameJobAreIndependent(t *testing.T) {
 		if len(p.Blocks) != 7 || !slices.Equal(p.Allowed, []string{"B1", "B2", "B3", "B4", "B5", "B6"}) {
 			t.Fatalf("unexpected blocks %+v", p)
 		}
-		for i, kind := range []protocol.MessageKind{protocol.ToolCall, protocol.ExternalEvent, protocol.UserMessage, protocol.ToolCall, protocol.ExternalEvent, protocol.ToolCall, protocol.Wait} {
+		for i, kind := range []protocol.MessageKind{protocol.ToolCall, protocol.ExternalEvent, protocol.UserMessage, protocol.ToolCall, protocol.ExternalEvent, protocol.ToolCall, protocol.LegacyWait} {
 			b := p.Blocks[i]
 			if b.Kind != string(kind) || b.Protected != (i == 5) || (b.ID == "") != b.Protected {
 				t.Fatalf("block %d: %+v", i, b)

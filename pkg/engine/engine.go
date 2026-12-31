@@ -136,7 +136,7 @@ func (e *engine) CreateAgent(ctx context.Context, ref AgentRef) error {
 	if ref.WorkspaceID == "" || ref.AgentID == "" {
 		return fmt.Errorf("%w: workspace and agent IDs are required", ErrInvalid)
 	}
-	return e.options.Store.CreateAgent(ctx, ref, Checkpoint{State: Waiting})
+	return e.options.Store.CreateAgent(ctx, ref, Checkpoint{State: Idle})
 }
 
 func (e *engine) Post(ctx context.Context, ref AgentRef, event Event) (EventSeq, error) {
@@ -240,12 +240,12 @@ func (e *engine) Status(ctx context.Context, ref AgentRef) (Status, error) {
 		if status.Activity == "" {
 			// Interrupted and deferred deliveries retain the checkpoint claim
 			// while waiting for dispatch. No model or tool is active yet.
-			status.Activity = protocol.AgentWaiting
+			status.Activity = protocol.AgentIdle
 		}
 	}
 	if err != nil {
 		if a.failure != "" {
-			status.State, status.Failure = Waiting, a.failure
+			status.State, status.Failure = Idle, a.failure
 			return status, nil
 		}
 		return status, err
@@ -300,8 +300,8 @@ func (e *engine) ApplyActiveContext(ctx context.Context, ref AgentRef, summary s
 	cp := record.Checkpoint
 	// Checkpoint state is authoritative; cancel may still be set briefly after
 	// accept parks the agent while the run unwinds.
-	if cp.State != Waiting {
-		return fmt.Errorf("%w: agent must be waiting to apply context (state %q)", ErrInvalidState, cp.State)
+	if cp.State != Idle {
+		return fmt.Errorf("%w: agent must be idle to apply context (state %q)", ErrInvalidState, cp.State)
 	}
 	if len(cp.Deliveries) != 0 {
 		return fmt.Errorf("%w: outstanding deliveries", ErrInvalidState)
@@ -371,7 +371,7 @@ func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool) err
 	}
 	next := record.Checkpoint
 	if resume {
-		if next.State != Stopped && next.Failure == "" && a.failure == "" && !(next.State == Waiting && (next.Recovery != nil || !next.CompactRetryAt.IsZero())) {
+		if next.State != Stopped && next.Failure == "" && a.failure == "" && !(next.State == Idle && (next.Recovery != nil || !next.CompactRetryAt.IsZero())) {
 			return ErrInvalidState
 		}
 		if next.StopReason == "run_tokens" || next.StopReason == "run_seconds" {
@@ -379,7 +379,7 @@ func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool) err
 		}
 		next.CompactRetryAt = time.Time{}
 		next.StopReason, next.RetryAfter = "", time.Time{}
-		next.State, next.ResumeRequested, next.Failure = Waiting, !next.PausedIdle && !next.CompactOnly, ""
+		next.State, next.ResumeRequested, next.Failure = Idle, !next.PausedIdle && !next.CompactOnly, ""
 		next.PausedIdle = false
 		next.FailureCode = ""
 		if next.Recovery != nil {
@@ -391,7 +391,7 @@ func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool) err
 		}
 		next.CompactRetryAt = time.Time{}
 		next.StopReason, next.RetryAfter = "", time.Time{}
-		next.PausedIdle = (next.State == Waiting && !next.ResumeRequested && next.Failure == "" && next.Recovery == nil && len(next.Deliveries) == 0) || next.CompactOnly
+		next.PausedIdle = (next.State == Idle && !next.ResumeRequested && next.Failure == "" && next.Recovery == nil && len(next.Deliveries) == 0) || next.CompactOnly
 		if next.FailureNoticeCode == "model_recovering" {
 			next.FailureNoticeID, next.FailureNoticeCode = "", ""
 			next.RetryAfter = time.Time{}
@@ -406,7 +406,7 @@ func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool) err
 	}
 	a.failure = ""
 	if resume {
-		e.reportState(ref, protocol.AgentWaiting)
+		e.reportState(ref, protocol.AgentIdle)
 		e.notify()
 	} else {
 		if a.cancel != nil {

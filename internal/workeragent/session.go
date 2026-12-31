@@ -85,12 +85,7 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 		DeliveryGroup:  toolDeliveryGroup,
 		ContextNotes:   notes,
 		WorkspaceLimit: limit, Model: guard, Handler: handler, Store: st, MaxActive: c.MaxActive, UpdateContext: update,
-		OnStateChange: c.OnStateChange,
-		OnWait: func(ctx context.Context, ref engine.AgentRef, d engine.Delivery) {
-			call := summarizeToolCall(d)
-			call.State = centerprotocol.ToolCompleted
-			handler.recordToolCall(ctx, ref, d.SourceEventID, call)
-		},
+		OnStateChange:    c.OnStateChange,
 		ReportRunFailure: reportFailure,
 	}
 	// projectDeepSeekState ignores non-Messages state and returns nil for Responses.
@@ -319,7 +314,7 @@ func (s *Session) Control(ctx context.Context, ref protocol.AgentRef, action str
 	st, err := s.eng.Status(ctx, ref)
 	out.Instance, out.Sequence = st.Instance, st.Sequence
 	if errors.Is(err, engine.ErrNotFound) {
-		out.State = protocol.AgentWaiting
+		out.State = protocol.AgentIdle
 		out.CanStop = true
 		return out
 	}
@@ -339,11 +334,11 @@ func (s *Session) Control(ctx context.Context, ref protocol.AgentRef, action str
 			out.Failure = "internal"
 		}
 	}
-	if rec := st.Recovery; rec != nil && st.State == engine.Waiting {
+	if rec := st.Recovery; rec != nil && st.State == engine.Idle {
 		out.State = protocol.AgentRecovering
 		out.Failure, out.RetryAt, out.Attempts = rec.Code, rec.Next, rec.Attempts
 	}
-	if !st.CompactRetryAt.IsZero() && st.State == engine.Waiting {
+	if !st.CompactRetryAt.IsZero() && st.State == engine.Idle {
 		out.State, out.Failure, out.RetryAt = protocol.AgentRecovering, "compact_failed", st.CompactRetryAt
 	}
 	if u := st.ContextUsage; u != nil {

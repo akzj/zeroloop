@@ -14,10 +14,24 @@ import (
 type State string
 
 const (
-	Waiting State = "waiting"
+	Idle    State = "idle"
 	Running State = "running"
 	Stopped State = "stopped"
 )
+
+// Older stores use "waiting" for the same durable idle boundary.
+func (s *State) UnmarshalJSON(data []byte) error {
+	var name string
+	if err := json.Unmarshal(data, &name); err != nil {
+		return err
+	}
+	if name == "waiting" {
+		*s = Idle
+	} else {
+		*s = State(name)
+	}
+	return nil
+}
 
 type Recovery struct {
 	Code     string    `json:"code"`
@@ -67,10 +81,11 @@ type SnapshotReader interface {
 }
 
 type Checkpoint struct {
-	CompactRetryAt    time.Time         `json:"compact_retry_at,omitzero"`
-	StopReason        string            `json:"stop_reason,omitempty"`
-	RunStarted        time.Time         `json:"run_started,omitzero"`
-	WaitAfterDelivery bool              `json:"wait_after_delivery,omitempty"`
+	CompactRetryAt time.Time `json:"compact_retry_at,omitzero"`
+	StopReason     string    `json:"stop_reason,omitempty"`
+	RunStarted     time.Time `json:"run_started,omitzero"`
+	// Keep the on-disk key so an interrupted final delivery still parks on replay.
+	ParkAfterDelivery bool              `json:"wait_after_delivery,omitempty"`
 	Recovery          *Recovery         `json:"model_recovery,omitempty"`
 	FailureCode       string            `json:"failure_code,omitempty"`
 	PausedIdle        bool              `json:"paused_idle,omitempty"`

@@ -1,7 +1,6 @@
 package centerprotocol
 
 const (
-	ToolWait   = "wait"
 	ToolSendTo = "send_to"
 
 	ToolExecCommand    = "exec_command"

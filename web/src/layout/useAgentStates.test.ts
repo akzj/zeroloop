@@ -31,9 +31,9 @@ it('reconciles a dropped SSE update and a restarted worker after reconnect', asy
       stream.onmessage({ data: JSON.stringify(current) })
       expect(data[key].state).toBe(state)
     }
-    current = { ...current, state: 'waiting', sequence: current.sequence + 1 }
+    current = { ...current, state: 'idle', sequence: current.sequence + 1 }
     await vi.advanceTimersByTimeAsync(30000)
-    expect(data[key].state).toBe('waiting')
+    expect(data[key].state).toBe('idle')
     stream.onerror()
     expect(data[key].state).toBe('unknown')
     current = { ...current, state: 'stopped', instance: 'second', sequence: 1 }

@@ -95,9 +95,6 @@ func (m conversationModel) Generate(ctx context.Context, in engine.ModelInput) (
 			}
 		}
 	}
-	if textOnly && len(out.Messages) > 0 {
-		out.ParkIfIdle = out.Messages[len(out.Messages)-1].Phase == protocol.FinalAnswer
-	}
 	return out, nil
 }
 

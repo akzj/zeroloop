@@ -238,7 +238,7 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	worker := &centerworker.Client{Profiles: true,
 		HTTP: workerHTTP, BaseURL: "https://" + cfg.Worker.Address, Post: func(_ context.Context, msg storeprotocol.InboxDelivery) error { inbox <- msg; return nil },
 		Control: func(_ context.Context, ref protocol.AgentRef, action string) protocol.AgentSnapshot {
-			state := protocol.AgentWaiting
+			state := protocol.AgentIdle
 			if action == "stop" {
 				state = protocol.AgentStopped
 			}
@@ -610,7 +610,7 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		}
 	}
 	readFrame(": connected")
-	for _, state := range []string{"invalid", "running", "thinking", "responding", "executing", "compacting", "waiting", "stopped"} {
+	for _, state := range []string{"invalid", "running", "thinking", "responding", "executing", "compacting", "idle", "stopped"} {
 		if err := worker.PublishState(ctx, protocol.AgentStateChange{AgentRef: protocol.AgentRef{WorkspaceID: "ws1", AgentID: "agent"}, State: protocol.AgentState(state)}); err != nil {
 			t.Fatal(err)
 		}

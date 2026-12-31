@@ -15,7 +15,7 @@ func TestEnvironmentInstructions(t *testing.T) {
 				got := env.Instructions("")
 				for phrase, want := range map[string]bool{
 					"agent in ZeroLoop": true,
-					"Calling wait":      true,
+					"Calling wait":      false,
 					"send_to":           communication,
 					"only for authorized messages to another agent": communication,
 					"delivered directly to the user":                communication,

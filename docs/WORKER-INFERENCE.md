@@ -59,7 +59,7 @@ Worker 顶层的 `model_profile` 决定行为，`model` 仍为上游模型 ID。
 | `job_list`、`job_output`、`job_kill` | `jobs`、`read_job`、`cancel_job` | 保留原作业 ID 和输出游标 |
 | `send_message` | `send_to` | 用于已授权的 Agent 间消息 |
 
-ZeroLoop 额外提供 `list_executors`、日志查询、Intent 和 `wait`。机器操作仍需指定授权的 executor_id。DSH 的本地沙箱、插件、子 Agent、标题生成及其他独有功能不随此配置启用。
+ZeroLoop 额外提供 `list_executors`、日志查询和 Intent。机器操作仍需指定授权的 executor_id。DSH 的本地沙箱、插件、子 Agent、标题生成及其他独有功能不随此配置启用。
 
 按原顺序回放 thinking、签名、可见文本和 tool_use，同轮结果按调用 ID 配对为 user 下的 tool_result。只有可见文字进入预览，收到终止原因和 message_stop 后才允许提交通常的流式输出。私有块保存在 Worker 的 ModelState 内，成功压缩后重建工作记忆前缀，清除旧前缀产生的私有推理块，保留仍在上下文中的原生工具映射。此配置不保存完整请求响应到 LastExchange。使用 Vault 保护状态，明文开发模式下需保护本机检查点。配置只处理文本，遇到图片传文字和不可用提示。
 
@@ -117,11 +117,11 @@ Responses 压缩使用独立的总超时，默认 300 秒。可在 Codex TOML �
 
 ### 长任务与错误处理
 
-在原有配置或 `codex` 行为下，模型名为 `gpt-6.3-astra` 时，Worker 保留 [Codex CLI 0.180.0 公开模板](../internal/workeragent/prompts/CODEX-SOURCE.md) 原文，再附加 ZeroLoop 运行环境说明。其他模型使用从 `gpt-6.2-sol` 适配的行为基底。通信、授权、作业与等待以 ZeroLoop 规则为准。提示词随 Worker 构建，不依赖本机 Codex CLI。分析请求保持只读，复杂执行任务先说明方案和预期效果，过程中报告关键进展，结束时提供验收证据、遗漏和后续建议。遇到反对意见先核对事实，遇到可恢复错误继续诊断和推进已授权工作。任务交付、用户暂停、没有活跃任务或确实依赖外部事件、信息或权限时才建议等待。这些是模型行为指引，Engine 仍尊重模型发出的 `wait`。
+在原有配置或 `codex` 行为下，模型名为 `gpt-6.3-astra` 时，Worker 保留 [Codex CLI 0.180.0 公开模板](../internal/workeragent/prompts/CODEX-SOURCE.md) 原文，再附加 ZeroLoop 运行环境说明。其他模型使用从 `gpt-6.2-sol` 适配的行为基底。通信、授权、作业与等待以 ZeroLoop 规则为准。提示词随 Worker 构建，不依赖本机 Codex CLI。分析请求保持只读，复杂执行任务先说明方案和预期效果，过程中报告关键进展，结束时提供验收证据、遗漏和后续建议。遇到反对意见先核对事实，遇到可恢复错误继续诊断和推进已授权工作。任务交付、用户暂停、没有活跃任务或确实依赖外部事件、信息或权限时才建议等待。中途收到问题时应答复并继续未完成的工作，除非用户改变目标或要求停止。
 
 `intent_enabled` 默认开启。多阶段任务用 `intent_set` 保存目标、约束和原因，目标变化时更新已有节点，恢复后可用 `intent_get` 核对焦点。完成或被替代的叶节点用 `intent_clear` 清理，阻塞时保留未完成目标。简单问答跳过记录。关闭该选项后同时移除相关工具和提示。Intent 不授予权限。行为评测见[评测说明](../evals/README.md)。
 
-Agent 每轮执行没有模型调用次数上限。最终回答交付后或模型调用 `wait` 后，邮箱为空时 Agent 进入等待状态。新事件可继续唤醒。停止或取消任务会中断重试。
+Agent 每轮执行没有模型调用次数上限。普通文本或最终回答交付后，或显式静默结束时，邮箱和待投递队列均为空才进入 `idle`。含工具调用或以 `commentary` 收尾的响应继续推理。新事件可继续唤醒。停止或取消任务会中断重试。
 
 同一次推理遇到超时、连接中断或 HTTP 408、429、500、502、503、504 时默认最多重试 5 次，含首次请求共 6 次。每次重试前分别等待至少 250 毫秒、500 毫秒、1 秒、2 秒和 4 秒。服务端要求更久时遵循 `Retry-After`，超过一分钟转为持久化等待。若上游明确禁止重试，则停止自动重试。重试只覆盖推理请求，不重放工具。上游可能对每次推理分别计费。
 
@@ -144,7 +144,7 @@ Worker 的 `model.response` 日志按每次尝试记录本轮任务中的模型�
 
 所有接口都要求登录并校验归属。POST 使用同源 Origin 和 JSON 空对象。任务列表和单任务取消由 Center 直接访问 Store，无需 Worker 在线。普通 Agent 控制在无绑定或 Worker 离线时显示 `offline`，不可用的控制返回 503，不排队。超时后界面重新查询。Worker 返回状态、实例、观察序号、版本、待处理事件数、未确认投递数、用量、失败分类、重试时间和可用操作。快照不含请求正文或原始错误。
 
-- Agent 快照和 SSE 的 `state` 展示当前活动。准备推理、等待模型返回可见文本时为 `thinking`，首次收到可见文本及投递回答时为 `responding`，处理工具调用时为 `executing`。私有推理和工具参数不触发回答预览。`executing` 仅表示 Agent 正在处理工具调用，异步任务的生命周期单独查询。压缩、恢复和失败分别显示 `compacting`、`recovering`、`failed`。空闲和停止仍为 `waiting`、`stopped`。检查点的 `running` 仅供内部调度与中断恢复使用，不向客户端发送。SSE 中断时标记为 `unknown`。恢复连接、Worker 重连、页面重新可见时补取快照，可见时每 30 秒校准。只有快照能切换 Worker 实例，同实例按观察序号合并。
+- Agent 快照和 SSE 的 `state` 展示当前活动。准备推理、等待模型返回可见文本时为 `thinking`，首次收到可见文本及投递回答时为 `responding`，处理工具调用时为 `executing`。私有推理和工具参数不触发回答预览。`executing` 仅表示 Agent 正在处理工具调用，异步任务的生命周期单独查询。压缩、恢复和失败分别显示 `compacting`、`recovering`、`failed`。空闲和停止仍为 `idle`、`stopped`。检查点的 `running` 仅供内部调度与中断恢复使用，不向客户端发送。SSE 中断时标记为 `unknown`。恢复连接、Worker 重连、页面重新可见时补取快照，可见时每 30 秒校准。只有快照能切换 Worker 实例，同实例按观察序号合并。
 - Status 展开后每 5 秒刷新当前任务页。工具详情和任务列表均可使用 Cancel job。排队任务直接取消。已派发任务显示 Cancelling，直到 Executor 确认退出。已执行的命令保留 `finished` 及加密输出，`result.cancelled=true` 表示 Executor 确认取消。退出码 130 本身不能证明取消。结果未知保留最后快照，迟到回报更新原任务。
 - Stop & cancel all jobs 需要二次确认。Center 先请求 Worker 停止，再由 Store 跨页取消并复查一次。响应的 `stopped` 表示停止已确认，`confirmed` 表示 Store 两次处理成功，`jobs` 分别统计本次直接取消的排队任务、仍在取消及结果未知的任务。Worker 离线或超时时仍处理已知任务，后续新提交的任务可能继续运行。普通 Stop 和 `/stop` 仍只停止 Agent。
 - Stop 后新消息仍写入邮箱。已派发的命令可能继续执行。恢复时沿用原 Delivery ID 和 Job ID，检查原任务状态。结果未知时不要重复执行。授权到期需重新授权。普通空闲 Agent 停止再恢复不会额外推理。
@@ -163,7 +163,7 @@ python3 deploy/dev/e2e.py
 
 隔离集成测试需要 Docker Compose 和 Node.js 24 或更新版本，使用独立数据卷、加密聊天、模拟 Responses 和实际 Executor。测试结束只清理临时项目。
 
-真实模型单次评测默认关闭。显式设置 `ZEROLOOP_EVAL_BASE_URL`（HTTPS Responses 基址）、`ZEROLOOP_EVAL_MODEL` 和 `ZEROLOOP_EVAL_API_KEY` 后可执行以下命令。它会产生模型费用，只发送固定测试输入并验证 wait，不开放命令和消息工具。
+真实模型单次评测默认关闭。显式设置 `ZEROLOOP_EVAL_BASE_URL`（HTTPS Responses 基址）、`ZEROLOOP_EVAL_MODEL` 和 `ZEROLOOP_EVAL_API_KEY` 后可执行以下命令。它会产生模型费用，只发送固定测试输入并验证自然结束，不开放命令和消息工具。
 
 ```sh
 ZEROLOOP_LIVE_EVAL=1 go test -count=1 -v ./internal/workeragent -run '^TestLiveModelEval$'
@@ -237,10 +237,10 @@ mTLS 凭据走 CLI（或 Admin 下发的 PEM）；`worker.json` 的 `base_url` /
 
 - `base_url` 和 `model` 必填。`provider` 默认 `chat`，可选 `responses` 或配合 DeepSeek 使用 `messages`。Responses 不启用远端响应存储。模型必须支持对应 API 和函数工具调用。
 - 每个工具调用都必须提供 `intent`。用用户的语言写一句不超过 160 个字符的单行说明，说明本次操作的目的。说明会显示在工具历史中，不要包含凭据、私有笔记或内部推理。这个字段不受 `intent_enabled` 开关影响。DeepSeek 的 `bash` 也使用 `intent`，仍可读取旧的 `description`。任务卡片保留创建任务时的说明，查询、取消操作单独显示。
-- Center 对话提供 `wait(intent)` 和 `send_to(id, message, intent)`。模型用普通文本向用户说话，`send_to` 用于同一 Workspace 内的 Agent 通信。旧版 `send_to(id="user")` 仍可交付。发给 Agent 的消息进入 Workspace 的持久入站队列。
+- Center 对话提供 `send_to(id, message, intent)`。模型用普通文本向用户说话，`send_to` 用于同一 Workspace 内的 Agent 通信。旧版 `send_to(id="user")` 仍可交付。发给 Agent 的消息进入 Workspace 的持久入站队列。
 - 启用 `-sign-key` 后，模型可调用 `list_executors`、`read_file`、`edit_file`、`exec_command`、`jobs`、`read_job`、`query_job_output` 和 `cancel_job`。Executor 列表按当前用户和 Agent 的授权过滤，任务查询与取消按用户、Workspace、Agent 和 Executor 匹配。
 - Agent 自行安排命令。只有 `exec_command` 占用 8 个命令槽。新版连接上 `read_file` 和 `edit_file` 共享独立的 8 个文件槽。查询和取消各自独立，命令满载时仍可操作。对同一文件的多次编辑应分轮执行，每次使用最新版本。发消息和意图更新保留顺序。需要前一步结果时应分轮调用，先确认前置 Job 成功。工具返回只代表调用已结束，实际执行进度由 Job 单独报告。
-- `exec_command(executor_id, shell, intent, timeout_sec, preview_bytes, yield_ms)` 要求用一句不超过 160 字符的话描述命令的目的。工具历史从调用开始显示这句话。提交后默认最多等 2 秒，`yield_ms` 可选 0–15000 毫秒。设为 0 时读取一次当前状态后返回 `job_id`，不改变执行超时。Agent 可继续其他工作，或调用 `wait` 等待 `job_finished`。仅在需要实时输出时查询。`read_job(executor_id, job_id, offset, size, timeout_sec, intent)` 按字节读取 stdout 和 stderr 的合并输出，返回 `next_offset`；`timeout_sec` 留空或传 `null` 时默认五秒，最大单次读取 8 KiB，保留前 64 KiB 输出。`cancel_job` 取消排队任务或请求 Executor 停止正在运行的任务。
+- `exec_command(executor_id, shell, intent, timeout_sec, preview_bytes, yield_ms)` 要求用一句不超过 160 字符的话描述命令的目的。工具历史从调用开始显示这句话。提交后默认最多等 2 秒，`yield_ms` 可选 0–15000 毫秒。设为 0 时读取一次当前状态后返回 `job_id`，不改变执行超时。Agent 可继续其他工作，或结束本轮，随后由 `job_finished` 唤醒。仅在需要实时输出时查询。`read_job(executor_id, job_id, offset, size, timeout_sec, intent)` 按字节读取 stdout 和 stderr 的合并输出，返回 `next_offset`；`timeout_sec` 留空或传 `null` 时默认五秒，最大单次读取 8 KiB，保留前 64 KiB 输出。`cancel_job` 取消排队任务或请求 Executor 停止正在运行的任务。
 - `preview_bytes` 只限制命令初次返回的输出正文，范围 256–8192 字节，传 `null` 或省略时为 4096。过长的终态输出分首尾展示，`omitted_bytes` 表示当前预览省略的字节数。先用 `query_job_output` 做搜索或统计，需要原文时从 `next_offset` 读到 `tail_offset` 之前。检查覆盖标记，存储达到上限时可能缺少真正的结尾。文件工具仍使用 8 KiB 预算，同机独立范围可合并读取，同文件兼容修改可合并提交。
 - `exec_command` 的 `shell` 支持多行 Bash 脚本，可用 `cat <<'EOF' > file` 写入文件。整个脚本（含 heredoc 内容）按 JSON 解码后的 UTF-8 字节计，最多 128 KiB。
 - `exec_command` 需要对应用户、Agent、Executor 的 `shell` 授权。Executor 在宿主机使用 Bash 执行，工作目录由 `-shell-dir` 指定，默认为进程启动目录，默认超时 600 秒。脚本适用 Executor 服务账号的文件和网络权限。Worker 签名并密封传输脚本，Executor 将输出密封后写入 Center Store。开发聊天和 Worker 会话文件会保留对话与工具调用结果。
@@ -360,7 +360,7 @@ ZEROLOOP_COMPACT_LIVE=1 go test -count=1 -run '^TestDeepSeekLiveCompactSnapshot$
 打开 WebUI 的工具详情，点击默认折叠的 **Trace** 查看明细。时间按秒显示到三位小数。小于半毫秒的正数显示为 `<0.001s`。未记录的阶段不显示，历史调用不会补算。
 
 - LLM 统计本轮 Worker 生成请求的总时间，含输入准备和短期重试。同一轮并行调用共享这段时间。
-- Worker 排队从模型输出被接受算到开始投递。Tool 从开始处理算到结果写入本地队列。单独的 `wait` 不生成工具回执。
+- Worker 排队从模型输出被接受算到开始投递。Tool 从开始处理算到结果写入本地队列。
 - HTTP 往返包含请求、Center 处理和响应读取。展开后可见 Store 调用与等待 Job 事件的累计耗时。重复请求用次数标注。单向估算带 ≈，依赖两端时钟同步。遇到时间倒序，隐藏对应的单向拆分。
 - Job 记录排队、派发、Executor 准备与执行、输出封装、日志上传和结果回传。从 Store 领取 Job 到收到 ACK、最终结果的时长分别记录。后台任务可晚于 Tool 返回。查询和取消保留自己的耗时，原任务的执行信息只附在创建任务的调用上。
 - 各层计时存在包含和重叠关系，不能直接求和。Trace 使用固定字段，以纳秒存储耗时，不包含模型内容、命令或工具输出。旧 Executor 不提供的细分项会自动省略。

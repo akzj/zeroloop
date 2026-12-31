@@ -45,7 +45,7 @@ func TestLongOutage(t *testing.T) {
 			if len(in.Messages) != 2 {
 				t.Errorf("lost mail: %d", len(in.Messages))
 			}
-			return wait(), nil
+			return finishTurn(), nil
 		})
 		options.ReportRunFailure = func(_ context.Context, _ engine.AgentRef, _, code string) error {
 			mu.Lock()
@@ -89,7 +89,7 @@ func TestLongOutage(t *testing.T) {
 		mu.Lock()
 		defer mu.Unlock()
 		attempts := count.Load()
-		if attempts != 6 || status.Recovery != nil || status.State != engine.Waiting || len(notices) != 2 || notices[0] != "model_recovering" || notices[1] != "model_recovered" {
+		if attempts != 6 || status.Recovery != nil || status.State != engine.Idle || len(notices) != 2 || notices[0] != "model_recovering" || notices[1] != "model_recovered" {
 			t.Fatalf("attempts %d notices %v state %+v", attempts, notices, status)
 		}
 		t.Logf("simulated outage=30m recovered by %s probes=%d", time.Since(start), attempts-1)
@@ -99,13 +99,16 @@ func TestLongOutage(t *testing.T) {
 func TestPausedIdleAndConcurrentResume(t *testing.T) {
 	ctx := t.Context()
 	seen := make(chan modelInput, 4)
-	eng := newEngine(t, optionsFor(openStore(t, t.TempDir()), func(_ context.Context, in modelInput) (engine.ModelOutput, error) { seen <- in; return wait(), nil }))
+	eng := newEngine(t, optionsFor(openStore(t, t.TempDir()), func(_ context.Context, in modelInput) (engine.ModelOutput, error) {
+		seen <- in
+		return finishTurn(), nil
+	}))
 	createAgent(t, eng, agent)
 	must(t, eng.Stop(ctx, agent))
 	must(t, eng.Resume(ctx, agent))
 	st, err := eng.Status(ctx, agent)
 	must(t, err)
-	if st.ResumeRequested || st.State != engine.Waiting {
+	if st.ResumeRequested || st.State != engine.Idle {
 		t.Fatalf("idle resume %+v", st)
 	}
 	must(t, eng.Stop(ctx, agent))
@@ -122,7 +125,7 @@ func TestPausedIdleAndConcurrentResume(t *testing.T) {
 	if len(receive(t, seen).Messages) != 1 {
 		t.Fatal("unexpected idle inference")
 	}
-	awaitState(t, eng, agent, engine.Waiting)
+	awaitState(t, eng, agent, engine.Idle)
 	if len(seen) > 0 {
 		t.Fatal("duplicate inference")
 	}
@@ -170,9 +173,9 @@ func TestThousandTurns(t *testing.T) {
 		}
 		if calls == 1000 {
 			close(done)
-			return wait(), nil
+			return finishTurn(), nil
 		}
-		result := output(engine.Message{Kind: engine.AssistantMessage, Payload: json.RawMessage(`"progress"`)})
+		result := output(engine.Message{Kind: engine.AssistantMessage, Phase: "commentary", Payload: json.RawMessage(`"progress"`)})
 		if calls%100 == 99 {
 			result = output(engine.Message{Kind: engine.ToolCall, CallID: fmt.Sprint(calls), ToolName: "fixture"})
 		}
@@ -223,7 +226,7 @@ func TestThousandTurns(t *testing.T) {
 	case <-time.After(4 * time.Minute):
 		t.Fatal("long evaluation timed out")
 	}
-	awaitState(t, eng, agent, engine.Waiting)
+	awaitState(t, eng, agent, engine.Idle)
 	must(t, eng.Close(t.Context()))
 	r, err := store.Load(t.Context(), agent)
 	must(t, err)
@@ -253,7 +256,7 @@ func TestRecoveryCapacityAndStop(t *testing.T) {
 			}
 			time.Sleep(time.Second)
 			completed.Add(1)
-			return wait(), nil
+			return finishTurn(), nil
 		})
 		opts.MaxActive = 1
 		eng, err := engine.New(ctx, opts)
@@ -290,13 +293,15 @@ func TestRecoveryCapacityAndStop(t *testing.T) {
 	})
 }
 
-func TestWaitDeliveryLostAck(t *testing.T) {
+func TestToolDeliveryLostAck(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var calls, attempts atomic.Int32
 		effects := sync.Map{}
 		opts := optionsFor(openStore(t, t.TempDir()), func(context.Context, modelInput) (engine.ModelOutput, error) {
-			calls.Add(1)
-			return output(engine.Message{Kind: engine.ToolCall, ToolName: "fixture", CallID: "job"}, engine.Message{Kind: engine.Wait, ToolName: "wait"}), nil
+			if calls.Add(1) > 1 {
+				return finishTurn(), nil
+			}
+			return output(engine.Message{Kind: engine.ToolCall, ToolName: "fixture", CallID: "job"}), nil
 		})
 		opts.Handler = handlerFunc(func(_ context.Context, _ engine.AgentRef, d engine.Delivery) error {
 			attempts.Add(1)
@@ -313,14 +318,14 @@ func TestWaitDeliveryLostAck(t *testing.T) {
 		synctest.Wait()
 		retry, err := eng.Status(t.Context(), agent)
 		must(t, err)
-		if retry.Activity != protocol.AgentWaiting || retry.Deliveries != 1 {
+		if retry.Activity != protocol.AgentIdle || retry.Deliveries != 1 {
 			t.Fatalf("deferred delivery: %+v", retry)
 		}
 		time.Sleep(4 * time.Second)
 		synctest.Wait()
 		st, err := eng.Status(t.Context(), agent)
 		must(t, err)
-		if st.State != engine.Waiting || st.Failure != "" || st.Deliveries != 0 || calls.Load() != 1 || attempts.Load() != 2 {
+		if st.State != engine.Idle || st.Failure != "" || st.Deliveries != 0 || calls.Load() != 2 || attempts.Load() != 2 {
 			t.Fatalf("state=%+v calls=%d deliveries=%d", st, calls.Load(), attempts.Load())
 		}
 	})
@@ -341,7 +346,7 @@ func TestBudgetRestart(t *testing.T) {
 			case 2:
 				engine.PauseBudget(ctx, "run_tokens", time.Time{})
 			default:
-				return wait(), nil
+				return finishTurn(), nil
 			}
 			return engine.ModelOutput{}, errors.New("provider wrapper")
 		})
@@ -390,7 +395,7 @@ func TestBudgetWorkspaceConcurrency(t *testing.T) {
 			defer active.Add(-1)
 			time.Sleep(time.Second)
 			completed.Add(1)
-			return wait(), nil
+			return finishTurn(), nil
 		})
 		opts.MaxActive = 3
 		opts.WorkspaceLimit = func(context.Context, engine.AgentRef) (int, error) { return 1, nil }
@@ -422,14 +427,14 @@ func TestCompactCooldownSurvivesRestart(t *testing.T) {
 				opts := optionsFor(openStore(t, root), func(_ context.Context, in modelInput) (engine.ModelOutput, error) {
 					calls.Add(1)
 					if calls.Load() == 1 {
-						out := output(engine.Message{Kind: engine.AssistantMessage, Payload: json.RawMessage(`"progress"`)})
+						out := output(engine.Message{Kind: engine.AssistantMessage, Phase: "commentary", Payload: json.RawMessage(`"progress"`)})
 						out.Usage = &modelcontext.Usage{TotalTokens: 200000}
 						return out, nil
 					}
 					if updates.Load() != 2 || in.RecoveryProbe {
 						t.Error("inference before context update")
 					}
-					return wait(), nil
+					return finishTurn(), nil
 				})
 				opts.UpdateContext = func(ctx context.Context, in engine.ModelInput, u *modelcontext.Usage, apply func(string, []history.Seq) error) {
 					updates.Add(1)
@@ -444,7 +449,7 @@ func TestCompactCooldownSurvivesRestart(t *testing.T) {
 				synctest.Wait()
 				st, err := eng.Status(ctx, agent)
 				must(t, err)
-				if st.CompactRetryAt.IsZero() || st.State != engine.Waiting || st.Recovery != nil || calls.Load() != 1 {
+				if st.CompactRetryAt.IsZero() || st.State != engine.Idle || st.Recovery != nil || calls.Load() != 1 {
 					t.Fatalf("unexpected status %+v", st)
 				}
 				must(t, eng.Close(ctx))

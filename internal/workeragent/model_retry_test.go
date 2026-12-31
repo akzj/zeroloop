@@ -45,7 +45,7 @@ func TestModelRetryRecoversBeforeNotice(t *testing.T) {
 			io.WriteString(w, `{"error":{"message":"private detail"}}`)
 			return
 		}
-		io.WriteString(w, `{"id":"ok","status":"completed","output":[{"type":"function_call","call_id":"wait","name":"wait","arguments":"{\"intent\":\"Wait for input\"}"}]}`)
+		io.WriteString(w, `{"id":"ok","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":""}]}]}`)
 	}))
 	defer server.Close()
 	ca := filepath.Join(t.TempDir(), "ca.pem")
@@ -149,14 +149,14 @@ func TestLiveModelEval(t *testing.T) {
 	input := compactFixture()
 	input.LastModelInputThrough = 0
 	input.Turn = 1
-	input.History.(imageTestHistory)[0].Message.Payload = []byte(`"Call wait now. No other action is needed."`)
+	input.History.(imageTestHistory)[0].Message.Payload = []byte(`"Answer done. No other action is needed."`)
 	start := time.Now()
 	out, err := model.Generate(t.Context(), input)
 	if err != nil {
 		t.Fatal(classifyModelError(err).code)
 	}
-	if len(out.Messages) == 0 || out.Messages[len(out.Messages)-1].Kind != engine.Wait {
-		t.Fatal("model did not wait")
+	if !out.EndsTurn() {
+		t.Fatal("model did not finish")
 	}
 	t.Logf("elapsed=%s usage=%+v", time.Since(start), out.Usage)
 }

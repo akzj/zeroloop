@@ -188,7 +188,8 @@ func testSessionJob(t *testing.T, tool, operation, input string, interrupted boo
 				break
 			}
 		}
-		fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":"done","tool_calls":[{"type":"function","id":"call_wait","function":{"name":"wait","arguments":"{\"intent\":\"Wait for input\"}"}}]}}]}`)
+
+		fmt.Fprint(w, `{"id":"c","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"done"}}]}`)
 	}))
 	defer model.Close()
 	ca := filepath.Join(t.TempDir(), "ca.pem")
@@ -243,7 +244,7 @@ func testSessionJob(t *testing.T, tool, operation, input string, interrupted boo
 	if gotBody["executor_id"] != "node-a" {
 		t.Fatalf("submit body: %+v", gotBody)
 	}
-	if len(history) != 3 || history[2].Name != "wait" || history[2].Intent != "Wait for input" || history[0].State != centerprotocol.ToolRunning ||
+	if len(history) != 2 || history[0].State != centerprotocol.ToolRunning ||
 		history[1].State != centerprotocol.ToolCompleted || history[0].ID != history[1].ID ||
 		history[0].Intent != intent || history[1].Intent != intent ||
 		history[1].Name != tool || history[1].ExecutorID != "node-a" || history[1].JobID != gotBody["id"] {

@@ -207,7 +207,7 @@ func (m *dsModel) replay(ctx context.Context, in engine.ModelInput, private bool
 			if !used[e.CallID] {
 				appendBlock("user", dsText("Background tool result for "+e.CallID+": "+string(e.Payload)))
 			}
-		case protocol.AssistantMessage, protocol.Wait, protocol.ToolCall:
+		case protocol.AssistantMessage, protocol.LegacyWait, protocol.ToolCall:
 			turn := dsTurn{First: e.Seq, Last: e.Seq}
 			for ti < len(prev.Turns) && prev.Turns[ti].Last < e.Seq {
 				ti++
@@ -235,14 +235,14 @@ func (m *dsModel) replay(ctx context.Context, in engine.ModelInput, private bool
 						return nil, state, protocol.ErrModelProtocol
 					}
 					appendBlock("assistant", dsText(text))
-				case protocol.ToolCall, protocol.Wait:
+				case protocol.ToolCall, protocol.LegacyWait:
 					b, ok := turn.Native[idx]
 					if !ok {
 						b = dsBlock{Type: "tool_use", ID: item.CallID, Name: item.ToolName, Input: item.Payload}
 					}
 					appendBlock("assistant", b)
 					payload := results[item.CallID]
-					if item.Kind == protocol.Wait {
+					if item.Kind == protocol.LegacyWait {
 						payload = json.RawMessage(`{"status":"resumed"}`)
 					} else if payload == nil {
 						payload = json.RawMessage(`{"status":"pending"}`)
@@ -320,19 +320,20 @@ func (m *dsModel) Generate(ctx context.Context, in engine.ModelInput) (engine.Mo
 			if msg.ToolName != b.Name {
 				turn.Native[idx] = b
 			}
-			if b.Name == "wait" {
-				msg.Kind = protocol.Wait
-			}
+
 		default:
 			return out, protocol.ErrModelProtocol
 		}
 		out.Messages = append(out.Messages, msg)
 	}
-	if len(out.Messages) == 0 || (calls > 0) != (r.Stop == "tool_use") {
+	out.Silent = len(out.Messages) == 0 && r.Stop == "end_turn" && len(r.Content) == 1 && r.Content[0].Type == "text"
+	if len(out.Messages) == 0 && !out.Silent || (calls > 0) != (r.Stop == "tool_use") {
 		return out, protocol.ErrModelProtocol
 	}
 	turn.Last = turn.First + history.Seq(len(out.Messages)) - 1
-	state.Turns = append(state.Turns, turn)
+	if !out.Silent {
+		state.Turns = append(state.Turns, turn)
+	}
 	out.ModelState, err = json.Marshal(state)
 	u := r.Usage
 	input := u.Input + u.Cached + u.Created

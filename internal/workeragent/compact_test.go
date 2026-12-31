@@ -87,7 +87,7 @@ func testCompact(t *testing.T, manual, dev bool) {
 			if !manual && !found {
 				t.Error("next-turn was not marked as protected new input")
 			}
-			text = `{"blocks_to_remove":["B1","B7"],"summary":"saved memory"}`
+			text = `{"blocks_to_remove":["B1","B5"],"summary":"saved memory"}`
 		case 9:
 			input := string(body.Input)
 			if !strings.Contains(input, "saved memory") || !strings.Contains(input, "recent-six") ||
@@ -96,13 +96,8 @@ func testCompact(t *testing.T, manual, dev bool) {
 			}
 		}
 		output := fmt.Sprintf(`{"type":"message","content":[{"type":"output_text","text":%q}]}`, text)
-		if n != 7 && n != 8 {
-			if len(body.Tools) != 1 || !body.Tools[0].Strict || string(body.Tools[0].Parameters.Required) != `["intent"]` {
-				t.Error("strict wait tool must require intent")
-			}
-			output += fmt.Sprintf(`,{"type":"function_call","call_id":"call_%d","name":"wait","arguments":"{\"intent\":\"Wait for input\"}"}`, n)
-		} else if len(body.Tools) != 0 {
-			t.Error("compaction must not expose tools")
+		if len(body.Tools) != 0 {
+			t.Error("unexpected tools in text-only session")
 		}
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintf(w, `{"id":"r%d","status":"completed","output":[%s],"usage":{"total_tokens":%d}}`, n, output, tokens)
@@ -186,14 +181,14 @@ func testCompact(t *testing.T, manual, dev bool) {
 		return snap
 	}
 	before, after := read("before.json"), read("after.json")
-	if before.LastModelInputThrough != after.LastModelInputThrough || after.Intent != "preserve middle" || after.Summary != "saved memory" || fmt.Sprint(after.Removed) != "[1 7]" || fmt.Sprint(after.BlocksToRemove) != "[B1 B7]" || len(before.Entries) != len(after.Entries)+2 {
+	if before.LastModelInputThrough != after.LastModelInputThrough || after.Intent != "preserve middle" || after.Summary != "saved memory" || fmt.Sprint(after.Removed) != "[1 5]" || fmt.Sprint(after.BlocksToRemove) != "[B1 B5]" || len(before.Entries) != len(after.Entries)+2 {
 		t.Fatal("unexpected IGC decision or context delta")
 	}
 	if !manual && before.Protected[before.Entries[len(before.Entries)-1].Seq] != "new_input" {
 		t.Error("missing new input protection")
 	}
 	for i, e := range after.Entries {
-		if e.Seq == 1 || e.Seq == 7 || (i > 0 && e.Seq <= after.Entries[i-1].Seq) {
+		if e.Seq == 1 || e.Seq == 5 || (i > 0 && e.Seq <= after.Entries[i-1].Seq) {
 			t.Fatal("wrong retained history")
 		}
 	}

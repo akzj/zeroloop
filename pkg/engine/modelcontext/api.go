@@ -98,18 +98,32 @@ type Usage struct {
 	ReasoningTokens *int64 `json:"reasoning_tokens,omitempty"`
 }
 
-// Output contains one completed response. If Wait is present it must be last.
+// Output contains one completed response.
 // ModelState replaces the previous adapter state in the same commit as the new history.
 type Output struct {
 	// ModelDuration is measured once per generation, shared by parallel tool calls.
 	ModelDuration time.Duration
-	// ParkIfIdle ends this response after durable delivery without synthesizing
-	// a tool call. Queued events still take precedence.
-	ParkIfIdle bool
+	// Silent is an explicit, successfully completed empty assistant response.
+	// A missing or malformed provider response must never set this flag.
+	Silent     bool
 	Messages   []protocol.Message
 	ModelState json.RawMessage
 	Exchange   Exchange
 	Usage      *Usage
+}
+
+// EndsTurn is independent of outstanding background jobs. Tool results
+// and explicit progress messages require another inference.
+func (o Output) EndsTurn() bool {
+	if len(o.Messages) == 0 {
+		return o.Silent
+	}
+	for _, m := range o.Messages {
+		if m.Kind != protocol.AssistantMessage {
+			return false
+		}
+	}
+	return o.Messages[len(o.Messages)-1].Phase != protocol.Commentary
 }
 
 // Model generates a complete response without dispatching tools itself.

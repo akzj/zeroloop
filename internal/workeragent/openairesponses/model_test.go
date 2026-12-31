@@ -47,11 +47,11 @@ func TestSynchronousGatewayCanAcknowledgeBackgroundWork(t *testing.T) {
 			if len(items) != 1 || items[0].CallID != callID || !strings.Contains(items[0].Output, `"status":"pending"`) {
 				t.Fatalf("gateway did not receive the immediate receipt: %s", encoded)
 			}
-			raw = `{"id":"second","status":"completed","output":[{"type":"function_call","call_id":"wait_call","name":"wait","arguments":"{}"}]}`
+			raw = `{"id":"second","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Submitted"}]}]}`
 		case 3:
-			if len(items) != 2 || items[0].CallID != "" || !strings.Contains(string(items[0].Content), "background_tool_result") ||
-				!strings.Contains(string(items[0].Content), callID) || items[1].CallID != "wait_call" {
-				t.Fatalf("late result and wait ack have incorrect format: %s", encoded)
+			if len(items) != 1 || items[0].CallID != "" || !strings.Contains(string(items[0].Content), "background_tool_result") ||
+				!strings.Contains(string(items[0].Content), callID) {
+				t.Fatalf("late result has incorrect format: %s", encoded)
 			}
 			raw = `{"id":"third","status":"completed","output":[]}`
 		default:
@@ -64,8 +64,8 @@ func TestSynchronousGatewayCanAcknowledgeBackgroundWork(t *testing.T) {
 		return &response, nil
 	})
 	model, err := openairesponses.New(client, openairesponses.Options{
-		RemoteStoreResponses: true, Model: "test", WaitToolName: "wait", ContinuationInstruction: "continue", BackgroundReceipts: true,
-		Tools: []openairesponses.Tool{{Name: "run_bash", Async: true}, {Name: "wait"}},
+		RemoteStoreResponses: true, Model: "test", ContinuationInstruction: "continue", BackgroundReceipts: true,
+		Tools: []openairesponses.Tool{{Name: "run_bash", Async: true}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -110,7 +110,7 @@ func TestLocalReplayWithoutRemoteStore(t *testing.T) {
 	log := &testHistory{messages: []protocol.Message{
 		{Kind: protocol.UserMessage, Payload: json.RawMessage(`"first"`)},
 		{Kind: protocol.ToolCall, CallID: "cmd", ToolName: "run_bash", Payload: json.RawMessage(`{}`)},
-		{Kind: protocol.Wait, CallID: "wait1", ToolName: "wait", Payload: json.RawMessage(`{}`)},
+		{Kind: protocol.LegacyWait, CallID: "wait1", ToolName: "wait", Payload: json.RawMessage(`{}`)},
 		{Kind: protocol.ToolResult, CallID: "cmd", Payload: json.RawMessage(`{"stdout":"ok"}`)},
 		{Kind: protocol.AssistantMessage, Payload: json.RawMessage(`"answer"`)},
 	}}
@@ -147,7 +147,7 @@ func TestLocalReplayWithoutRemoteStore(t *testing.T) {
 		}
 		return &responses.Response{ID: "new", Status: "completed"}, nil
 	})
-	model, err := openairesponses.New(client, openairesponses.Options{Model: "test", WaitToolName: "wait", ContinuationInstruction: "continue", Tools: []openairesponses.Tool{{Name: "run_bash", Async: true}, {Name: "wait"}}})
+	model, err := openairesponses.New(client, openairesponses.Options{Model: "test", ContinuationInstruction: "continue", Tools: []openairesponses.Tool{{Name: "run_bash", Async: true}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,8 +195,7 @@ func TestLocalReplayPersistsEncryptedReasoning(t *testing.T) {
 		}
 	})
 	model, err := openairesponses.New(client, openairesponses.Options{
-		Model: "test", WaitToolName: "wait", ContinuationInstruction: "continue",
-		Tools: []openairesponses.Tool{{Name: "wait"}},
+		Model: "test", ContinuationInstruction: "continue",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -220,8 +219,7 @@ func TestLocalReplayRejectsReasoningWithoutEncryptedContent(t *testing.T) {
 		return unmarshalOutput(t, `{"id":"r1","status":"completed","output":[{"type":"reasoning","id":"rsn","summary":[]}]}`)
 	})
 	model, err := openairesponses.New(client, openairesponses.Options{
-		Model: "test", WaitToolName: "wait", ContinuationInstruction: "continue",
-		Tools: []openairesponses.Tool{{Name: "wait"}},
+		Model: "test", ContinuationInstruction: "continue",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -248,8 +246,8 @@ func TestResponsesReplaysSummaryWithoutRawHistory(t *testing.T) {
 			return unmarshalOutput(t, `{"id":"r1","status":"completed","output":[]}`)
 		})
 		model, err := openairesponses.New(client, openairesponses.Options{
-			Model: "test", WaitToolName: "wait", ContinuationInstruction: "resume from memory",
-			Tools: []openairesponses.Tool{{Name: "wait"}}, RemoteStoreResponses: remote,
+			Model: "test", ContinuationInstruction: "resume from memory",
+			RemoteStoreResponses: remote,
 		})
 		if err != nil {
 			t.Fatal(err)

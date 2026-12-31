@@ -42,14 +42,14 @@ func (f handlerFunc) Handle(ctx context.Context, ref engine.AgentRef, delivery e
 
 var agent = engine.AgentRef{WorkspaceID: "workspace", AgentID: "agent"}
 
-func TestEngineContinuesUntilWaitAndDeliversToolResults(t *testing.T) {
+func TestEngineContinuesThroughCommentaryToolsAndPendingMail(t *testing.T) {
 	ctx := t.Context()
 	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
 	second := engine.AgentRef{WorkspaceID: "another", AgentID: agent.AgentID}
 	calls := make(chan modelInput, 10)
 	peerCalls := make(chan modelInput, 1)
 	result := engine.Event{ID: "result", Kind: engine.ToolResult, CallID: "search-call"}
-	pendingAtWait := engine.Event{ID: "at-wait", Kind: engine.UserMessage}
+	pendingAtFinish := engine.Event{ID: "at-wait", Kind: engine.UserMessage}
 	var eng engine.Engine
 	deliveries := make(chan engine.Delivery, 5)
 	firstCalls := 0
@@ -57,21 +57,21 @@ func TestEngineContinuesUntilWaitAndDeliversToolResults(t *testing.T) {
 	options := optionsFor(store, func(ctx context.Context, input modelInput) (engine.ModelOutput, error) {
 		if input.Agent == second {
 			peerCalls <- input
-			return wait(), nil
+			return finishTurn(), nil
 		}
 		calls <- input
 		firstCalls++
 		switch firstCalls {
 		case 1:
-			return output(engine.Message{Kind: engine.AssistantMessage, Payload: json.RawMessage(`"working"`)}), nil
+			return output(engine.Message{Kind: engine.AssistantMessage, Phase: "commentary", Payload: json.RawMessage(`"working"`)}), nil
 		case 2:
 			return output(engine.Message{Kind: engine.ToolCall, ToolName: "search", CallID: result.CallID}), nil
 		case 3:
-			if _, err := eng.Post(ctx, agent, pendingAtWait); err != nil {
+			if _, err := eng.Post(ctx, agent, pendingAtFinish); err != nil {
 				return engine.ModelOutput{}, err
 			}
 		}
-		return wait(), nil
+		return finishTurn(), nil
 	})
 	options.Handler = handlerFunc(func(ctx context.Context, ref engine.AgentRef, d engine.Delivery) error {
 		deliveries <- d
@@ -104,7 +104,7 @@ func TestEngineContinuesUntilWaitAndDeliversToolResults(t *testing.T) {
 			t.Fatalf("expected %q to be delivered, got %+v", kind, delivered)
 		}
 	}
-	awaitState(t, eng, agent, engine.Waiting)
+	awaitState(t, eng, agent, engine.Idle)
 	if seq := post(t, eng, agent, result); seq != 2 {
 		t.Fatalf("duplicate result sequence = %d, want 2", seq)
 	}
@@ -117,7 +117,7 @@ func TestEngineContinuesUntilWaitAndDeliversToolResults(t *testing.T) {
 	if got := input.Messages[len(input.Messages)-1].EventID; got != "wake" {
 		t.Fatalf("wake input = %q", got)
 	}
-	awaitState(t, eng, agent, engine.Waiting)
+	awaitState(t, eng, agent, engine.Idle)
 }
 
 func TestStartupRecoversPendingBeforeNotificationAndKeepsStoppedAgent(t *testing.T) {
@@ -126,7 +126,7 @@ func TestStartupRecoversPendingBeforeNotificationAndKeepsStoppedAgent(t *testing
 	store := openStore(t, path)
 	stopped := engine.AgentRef{WorkspaceID: agent.WorkspaceID, AgentID: "stopped"}
 	must(t, store.CreateWorkspace(ctx, agent.WorkspaceID))
-	must(t, store.CreateAgent(ctx, agent, engine.Checkpoint{State: engine.Waiting}))
+	must(t, store.CreateAgent(ctx, agent, engine.Checkpoint{State: engine.Idle}))
 	must(t, store.CreateAgent(ctx, stopped, engine.Checkpoint{State: engine.Stopped}))
 	event := engine.Event{ID: "saved", Kind: engine.UserMessage, Payload: json.RawMessage(`{"body": "saved"}`)}
 	for _, ref := range []engine.AgentRef{agent, stopped} {
@@ -140,13 +140,13 @@ func TestStartupRecoversPendingBeforeNotificationAndKeepsStoppedAgent(t *testing
 	calls := make(chan modelInput, 3)
 	eng := newEngine(t, optionsFor(openStore(t, path), func(_ context.Context, input modelInput) (engine.ModelOutput, error) {
 		calls <- input
-		return wait(), nil
+		return finishTurn(), nil
 	}))
 	input := receive(t, calls)
 	if input.Agent != agent || len(input.Messages) != 1 || input.Messages[0].EventID != event.ID || input.Messages[0].At.IsZero() {
 		t.Fatalf("waiting agent did not recover pending input: %+v", input)
 	}
-	awaitState(t, eng, agent, engine.Waiting)
+	awaitState(t, eng, agent, engine.Idle)
 	status, err := eng.Status(ctx, stopped)
 	must(t, err)
 	if status.State != engine.Stopped {
@@ -157,7 +157,7 @@ func TestStartupRecoversPendingBeforeNotificationAndKeepsStoppedAgent(t *testing
 		t.Fatalf("stopped agent did not recover pending input: %+v", input)
 	}
 	// Dedupe metadata must survive both consumption and reopening the file.
-	awaitState(t, eng, stopped, engine.Waiting)
+	awaitState(t, eng, stopped, engine.Idle)
 	must(t, eng.Close(ctx))
 	seq, err := openStore(t, path).Append(ctx, stopped, event)
 	must(t, err)
@@ -171,7 +171,7 @@ func TestPostPersistsRunnableAgentAndRejectsConflictingEvent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "agents")
 	store := openStore(t, path)
 	must(t, store.CreateWorkspace(ctx, agent.WorkspaceID))
-	must(t, store.CreateAgent(ctx, agent, engine.Checkpoint{State: engine.Waiting}))
+	must(t, store.CreateAgent(ctx, agent, engine.Checkpoint{State: engine.Idle}))
 	_, err := store.Append(ctx, agent, engine.Event{ID: "committed", Kind: engine.UserMessage})
 	must(t, err)
 	reopened := openStore(t, path)
@@ -196,7 +196,7 @@ func TestCloseKeepsInterruptedRunRecoverable(t *testing.T) {
 		entered <- struct{}{}
 		select {
 		case <-block:
-			return wait(), nil
+			return finishTurn(), nil
 		case <-ctx.Done():
 			return engine.ModelOutput{}, ctx.Err()
 		}
@@ -242,7 +242,7 @@ func TestStartupReplaysUnacknowledgedDeliveryWithOriginalID(t *testing.T) {
 
 	replayed := make(chan engine.Delivery, 1)
 	options = optionsFor(openStore(t, path), func(context.Context, modelInput) (engine.ModelOutput, error) {
-		return wait(), nil
+		return finishTurn(), nil
 	})
 	options.Handler = handlerFunc(func(_ context.Context, _ engine.AgentRef, delivery engine.Delivery) error {
 		replayed <- delivery
@@ -252,7 +252,7 @@ func TestStartupReplaysUnacknowledgedDeliveryWithOriginalID(t *testing.T) {
 	if next := receive(t, replayed); next.ID != original.ID || next.Message.CallID != original.Message.CallID {
 		t.Fatalf("delivery identity changed on replay: original=%+v replayed=%+v", original, next)
 	}
-	awaitState(t, eng, agent, engine.Waiting)
+	awaitState(t, eng, agent, engine.Idle)
 }
 
 func TestStopAndResumeWaitForPreviousRunToRelease(t *testing.T) {
@@ -267,7 +267,7 @@ func TestStopAndResumeWaitForPreviousRunToRelease(t *testing.T) {
 			<-release
 			return output(engine.Message{Kind: engine.AssistantMessage}), nil
 		}
-		return wait(), nil
+		return finishTurn(), nil
 	})
 	eng := newEngine(t, options)
 	defer deferFunc()
@@ -279,14 +279,14 @@ func TestStopAndResumeWaitForPreviousRunToRelease(t *testing.T) {
 	must(t, eng.Resume(ctx, agent))
 	status, err := eng.Status(ctx, agent)
 	must(t, err)
-	if status.State != engine.Waiting {
+	if status.State != engine.Idle {
 		t.Fatalf("resume should be queued behind old ownership: %+v", status)
 	}
 	deferFunc()
 	if got := messageIDs(receive(t, calls)); !reflect.DeepEqual(got, []string{"first", "stopped"}) {
 		t.Fatalf("obsolete run committed or input was lost: %v", got)
 	}
-	awaitState(t, eng, agent, engine.Waiting)
+	awaitState(t, eng, agent, engine.Idle)
 }
 
 type failingStore struct {
@@ -305,13 +305,13 @@ func TestCheckpointFailurePreventsModelCall(t *testing.T) {
 	calls := make(chan modelInput, 1)
 	options := optionsFor(store, func(_ context.Context, input modelInput) (engine.ModelOutput, error) {
 		calls <- input
-		return wait(), nil
+		return finishTurn(), nil
 	})
 	options.Store = &failingStore{Store: store}
 	eng := newEngine(t, options)
 	createAgent(t, eng, agent)
 	post(t, eng, agent, engine.Event{ID: "pending", Kind: engine.UserMessage})
-	if status := awaitFailure(t, eng, agent); status.State != engine.Waiting {
+	if status := awaitFailure(t, eng, agent); status.State != engine.Idle {
 		t.Fatalf("state after failure: %+v", status)
 	}
 	select {
@@ -326,12 +326,12 @@ func TestCheckpointFailurePreventsModelCall(t *testing.T) {
 	}
 }
 
-func TestWaitBeforeToolDoesNotDispatch(t *testing.T) {
+func TestLegacyWaitCannotBeGenerated(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
 	dispatched := make(chan engine.Delivery, 1)
 	options := optionsFor(store, func(context.Context, modelInput) (engine.ModelOutput, error) {
 		return output(
-			engine.Message{Kind: engine.Wait, CallID: "wait-1", ToolName: "wait"},
+			engine.Message{Kind: protocol.LegacyWait, CallID: "wait-1", ToolName: "wait"},
 			engine.Message{Kind: engine.ToolCall, ToolName: "tool", CallID: "one"},
 		), nil
 	})
@@ -342,7 +342,7 @@ func TestWaitBeforeToolDoesNotDispatch(t *testing.T) {
 	eng := newEngine(t, options)
 	createAgent(t, eng, agent)
 	post(t, eng, agent, engine.Event{ID: "first", Kind: engine.UserMessage})
-	if status := awaitFailure(t, eng, agent); status.State != engine.Waiting {
+	if status := awaitFailure(t, eng, agent); status.State != engine.Idle {
 		t.Fatalf("state after failure: %+v", status)
 	}
 	select {
@@ -384,7 +384,7 @@ func TestToolActivityMatchesSnapshotAndClearsOnStop(t *testing.T) {
 	}
 }
 
-func TestTextAndToolThenWaitAreDelivered(t *testing.T) {
+func TestTextAndToolAreDelivered(t *testing.T) {
 	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
 	dispatched := make(chan engine.Delivery, 2)
 	step := 0
@@ -392,12 +392,11 @@ func TestTextAndToolThenWaitAreDelivered(t *testing.T) {
 		step++
 		if step == 1 {
 			return output(
-				engine.Message{Kind: engine.AssistantMessage, Payload: json.RawMessage(`"working"`)},
+				engine.Message{Kind: engine.AssistantMessage, Phase: "commentary", Payload: json.RawMessage(`"working"`)},
 				engine.Message{Kind: engine.ToolCall, ToolName: "tool", CallID: "one", Payload: json.RawMessage(`{}`)},
-				engine.Message{Kind: engine.Wait, CallID: "wait-1", ToolName: "wait"},
 			), nil
 		}
-		return wait(), nil
+		return finishTurn(), nil
 	})
 	options.Handler = handlerFunc(func(_ context.Context, _ engine.AgentRef, d engine.Delivery) error {
 		dispatched <- d
@@ -412,7 +411,7 @@ func TestTextAndToolThenWaitAreDelivered(t *testing.T) {
 		t.Fatalf("unexpected deliveries: %+v %+v", first, second)
 	}
 	post(t, eng, agent, engine.Event{ID: "result", Kind: engine.ToolResult, CallID: "one"})
-	awaitState(t, eng, agent, engine.Waiting)
+	awaitState(t, eng, agent, engine.Idle)
 }
 
 func TestLastExchangePersistsOnSuccessAndFailure(t *testing.T) {
@@ -426,7 +425,7 @@ func TestLastExchangePersistsOnSuccessAndFailure(t *testing.T) {
 		if n == 1 {
 			out.Exchange.Request = json.RawMessage(`{"n":1}`)
 			out.Exchange.Response = json.RawMessage(`{"ok":true}`)
-			out.Messages = wait().Messages
+			out.Silent = true
 			return out, nil
 		}
 		out.Exchange.Request = json.RawMessage(`{"n":2}`)
@@ -438,7 +437,7 @@ func TestLastExchangePersistsOnSuccessAndFailure(t *testing.T) {
 	if got := receive(t, calls); got != 1 {
 		t.Fatalf("first call = %d", got)
 	}
-	awaitState(t, eng, agent, engine.Waiting)
+	awaitState(t, eng, agent, engine.Idle)
 	record, err := store.Load(t.Context(), agent)
 	must(t, err)
 	assertExchange(t, record.Checkpoint.LastExchange, `{"n":1}`, `{"ok":true}`)
@@ -565,8 +564,8 @@ func output(messages ...engine.Message) engine.ModelOutput {
 	return engine.ModelOutput{Messages: messages}
 }
 
-func wait() engine.ModelOutput {
-	return output(engine.Message{Kind: engine.Wait})
+func finishTurn() engine.ModelOutput {
+	return engine.ModelOutput{Silent: true}
 }
 
 func must(t *testing.T, err error) {
@@ -583,7 +582,7 @@ func TestParkIfIdlePreservesMailDuringDelivery(t *testing.T) {
 	opts := optionsFor(store, func(_ context.Context, in modelInput) (engine.ModelOutput, error) {
 		calls <- in
 		out := output(engine.Message{Kind: engine.AssistantMessage, Payload: json.RawMessage(`"answer"`)})
-		out.ParkIfIdle = true
+
 		return out, nil
 	})
 	opts.Handler = handlerFunc(func(ctx context.Context, ref engine.AgentRef, d engine.Delivery) error {
@@ -598,7 +597,7 @@ func TestParkIfIdlePreservesMailDuringDelivery(t *testing.T) {
 	post(t, eng, agent, engine.Event{ID: "first", Kind: engine.UserMessage})
 	for _, id := range []string{"first", "during", "after"} {
 		if id == "after" {
-			awaitState(t, eng, agent, engine.Waiting)
+			awaitState(t, eng, agent, engine.Idle)
 			post(t, eng, agent, engine.Event{ID: id, Kind: engine.UserMessage})
 		}
 		in := receive(t, calls)
@@ -606,7 +605,7 @@ func TestParkIfIdlePreservesMailDuringDelivery(t *testing.T) {
 			t.Fatalf("event %q, want %q", got, id)
 		}
 	}
-	awaitState(t, eng, agent, engine.Waiting)
+	awaitState(t, eng, agent, engine.Idle)
 	if len(calls) != 0 {
 		t.Fatal("extra inference after final delivery")
 	}
@@ -617,7 +616,7 @@ func TestDeliveryBatchAcknowledgesOnlySuccessfulSiblings(t *testing.T) {
 	first := true
 	opts := optionsFor(store, func(context.Context, modelInput) (engine.ModelOutput, error) {
 		if !first {
-			return wait(), nil
+			return finishTurn(), nil
 		}
 		first = false
 		return output(engine.Message{Kind: engine.ToolCall, ToolName: "read", CallID: "slow"}, engine.Message{Kind: engine.ToolCall, ToolName: "read", CallID: "fast"}, engine.Message{Kind: engine.ToolCall, ToolName: "edit", CallID: "barrier"}), nil
@@ -676,7 +675,7 @@ func TestReplayUsesDurableToolReceipt(t *testing.T) {
 			t.Error("missing result")
 		}
 		done <- struct{}{}
-		return wait(), nil
+		return finishTurn(), nil
 	})
 	calls := make(chan string, 2)
 	opts.Handler = handlerFunc(func(ctx context.Context, ref engine.AgentRef, d engine.Delivery) error {
@@ -704,7 +703,7 @@ func TestControlDeliveryBypassesFullGroups(t *testing.T) {
 	first := true
 	opts := optionsFor(store, func(context.Context, modelInput) (engine.ModelOutput, error) {
 		if !first {
-			return wait(), nil
+			return finishTurn(), nil
 		}
 		first = false
 		return output(calls...), nil

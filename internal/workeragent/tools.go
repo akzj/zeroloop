@@ -60,7 +60,7 @@ func status(job centerprotocol.Job) jobStatus {
 	result := jobStatus{ID: job.Spec.ID, ExecutorID: job.Spec.ExecutorID, State: job.State, CancelRequested: job.CancelRequested}
 	switch job.State {
 	case centerprotocol.Accepted, centerprotocol.Claimed, centerprotocol.Pending:
-		result.Guidance = "Background job. Continue independent work or call wait for job_finished. Query only when you need live output. Do not resubmit."
+		result.Guidance = "Background job. Continue independent work or end this turn. job_finished wakes you. Query only when you need live output. Do not resubmit."
 	}
 	if job.State == centerprotocol.Finished {
 		result.TimedOut = job.Result.TimedOut
@@ -239,7 +239,7 @@ func summarizeToolCall(d engine.Delivery) centerprotocol.ToolCallUpdate {
 	}
 	if json.Unmarshal(d.Message.Payload, &args) == nil {
 		update.Intent, _ = centerprotocol.NormalizeExecIntent(args.Intent)
-		if intent.IsTool(update.Name) || update.Name == centerprotocol.ToolWait {
+		if intent.IsTool(update.Name) {
 			return update
 		}
 		if idPattern.MatchString(args.ExecutorID) {

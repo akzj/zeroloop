@@ -69,7 +69,7 @@ func (m *Model) replay(ctx context.Context, hist modelcontext.History, reasoning
 	for i, entry := range entries {
 		message := entry.Message
 		switch message.Kind {
-		case protocol.AssistantMessage, protocol.ToolCall, protocol.Wait:
+		case protocol.AssistantMessage, protocol.ToolCall, protocol.LegacyWait:
 			latestOutput = true
 			ackWait()
 			// Chunks are keyed by the committed history prefix before this item.
@@ -85,9 +85,9 @@ func (m *Model) replay(ctx context.Context, hist modelcontext.History, reasoning
 				item := responses.ResponseInputItemParamOfMessage(text, responses.EasyInputMessageRoleAssistant)
 				item.OfMessage.Phase = responses.EasyInputMessagePhase(message.Phase)
 				items = append(items, item)
-			case protocol.ToolCall, protocol.Wait:
+			case protocol.ToolCall, protocol.LegacyWait:
 				items = append(items, responses.ResponseInputItemParamOfFunctionCall(string(message.Payload), message.CallID, message.ToolName))
-				if message.Kind == protocol.Wait {
+				if message.Kind == protocol.LegacyWait {
 					state.WaitCallID = message.CallID
 				} else if m.async[message.ToolName] && (i+1 == len(entries) || entries[i+1].Kind != protocol.ToolResult || entries[i+1].CallID != message.CallID) {
 					payload, _ := json.Marshal(map[string]string{"status": "pending", "call_id": message.CallID})

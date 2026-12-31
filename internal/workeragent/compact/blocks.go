@@ -85,7 +85,7 @@ func buildBlocks(entries []history.Entry, limits PreviewLimits, protection map[h
 					Content: content, IsError: isErr,
 				},
 			})
-		case protocol.ToolCall, protocol.Wait:
+		case protocol.ToolCall, protocol.LegacyWait:
 			content := toolCallContentProjected(entry, limits.ToolCallChars)
 			pos := PositionedBlock{
 				Entries: []history.Seq{entry.Seq},

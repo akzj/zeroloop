@@ -30,7 +30,7 @@ it('shows the compaction notice only for the current agent while compacting', ()
   const html = renderChat('compacting')
   expect(html).toContain('role="status"')
   expect(html).toContain(notice)
-  for (const state of ['thinking', 'responding', 'executing', 'waiting', 'stopped', undefined] as const) {
+  for (const state of ['thinking', 'responding', 'executing', 'idle', 'stopped', undefined] as const) {
     expect(renderChat(state)).not.toContain(notice)
   }
 })

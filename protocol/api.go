@@ -26,7 +26,7 @@ const (
 	ToolResult       MessageKind = "tool_result"
 	AssistantMessage MessageKind = "assistant"
 	ToolCall         MessageKind = "tool_call"
-	Wait             MessageKind = "wait"
+	LegacyWait       MessageKind = "wait" // Read-only historical tool entry.
 )
 
 // Event is an inbound message. ID must remain stable when the sender retries.
@@ -83,7 +83,7 @@ const (
 	AgentThinking   AgentState = "thinking"
 	AgentResponding AgentState = "responding"
 	AgentExecuting  AgentState = "executing"
-	AgentWaiting    AgentState = "waiting"
+	AgentIdle       AgentState = "idle"
 	AgentStopped    AgentState = "stopped"
 	AgentCompacting AgentState = "compacting"
 )

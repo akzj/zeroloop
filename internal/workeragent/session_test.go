@@ -52,9 +52,10 @@ func TestSessionTurnReusesAndIsolatesAgents(t *testing.T) {
 			}
 			text = "three"
 		}
-		id := fmt.Sprintf("call_%d", n)
+
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":%q,"tool_calls":[{"type":"function","id":%q,"function":{"name":"wait","arguments":"{\"intent\":\"Wait for input\"}"}}]}}]}`, text, id)
+
+		fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":%q}}]}`, text)
 	}))
 	defer s.Close()
 	ca := filepath.Join(t.TempDir(), "ca.pem")
@@ -116,9 +117,10 @@ func TestSessionPersistsAcrossOpen(t *testing.T) {
 			}
 			text = "two"
 		}
-		id := fmt.Sprintf("call_%d", n)
+
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":%q,"tool_calls":[{"type":"function","id":%q,"function":{"name":"wait","arguments":"{\"intent\":\"Wait for input\"}"}}]}}]}`, text, id)
+
+		fmt.Fprintf(w, `{"id":"c","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":%q}}]}`, text)
 	}))
 	defer s.Close()
 	dir := t.TempDir()
@@ -237,7 +239,7 @@ func (s *Session) testMessage(ctx context.Context, workspace, agent, text string
 		if status.Failure != "" {
 			return "", errors.New(status.Failure)
 		}
-		if status.State == engine.Waiting && status.Pending == 0 {
+		if status.State == engine.Idle && status.Pending == 0 {
 			record, err := s.st.Load(ctx, ref)
 			if err != nil {
 				return "", err

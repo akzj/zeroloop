@@ -165,7 +165,7 @@ func TestLiveDSHComparison(t *testing.T) {
 					raw, _ := json.Marshal(result)
 					add(protocol.Message{Kind: protocol.ToolResult, CallID: m.CallID, Payload: raw})
 				}
-				if out.ParkIfIdle {
+				if out.EndsTurn() {
 					break
 				}
 			}

@@ -62,7 +62,8 @@ class Fixture(BaseHTTPRequestHandler):
                 output.append(tool(number, "read_job", {"intent": "check job output", "executor_id": "dev-executor", "job_id": value,
                                                        "offset": 0, "size": 4096, "timeout_sec": 0}))
             break
-        output.append(tool(number, "wait", {"intent": "wait for the next event"}))
+        if not output:
+            output.append({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": ""}]})
         raw = json.dumps({
             "id": f"fixture-{number}", "status": "completed", "output": output,
             "usage": {"input_tokens": 32, "output_tokens": 8, "total_tokens": 40},

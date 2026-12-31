@@ -18,7 +18,7 @@ func TestHistoryAndCheckpointCommitTogether(t *testing.T) {
 	check(t, err)
 	ref := protocol.AgentRef{WorkspaceID: "w", AgentID: "a"}
 	check(t, store.CreateWorkspace(ctx, ref.WorkspaceID))
-	check(t, store.CreateAgent(ctx, ref, checkpoint.Checkpoint{State: checkpoint.Waiting}))
+	check(t, store.CreateAgent(ctx, ref, checkpoint.Checkpoint{State: checkpoint.Idle}))
 	_, err = store.Append(ctx, ref, protocol.Event{ID: "1", Kind: protocol.UserMessage})
 	check(t, err)
 	next := checkpoint.Checkpoint{State: checkpoint.Running, HistoryThrough: 1, ConsumedThrough: 1}
@@ -40,7 +40,7 @@ func TestHistoryAndCheckpointCommitTogether(t *testing.T) {
 	check(t, err)
 	snapshot := modelcontext.Snapshot(store, ref, 1, nil)
 	next.HistoryThrough++
-	if _, err := store.Commit(ctx, ref, rev, next, []protocol.Message{{Kind: protocol.Wait}}); err != nil {
+	if _, err := store.Commit(ctx, ref, rev, next, []protocol.Message{{Kind: protocol.LegacyWait}}); err != nil {
 		t.Fatal(err)
 	}
 	first, err := snapshot.ReadAfter(ctx, 0)
@@ -54,7 +54,7 @@ func TestHistoryAndCheckpointCommitTogether(t *testing.T) {
 	check(t, err)
 	suffix, err := store.ReadHistory(ctx, ref, 1, record.Checkpoint.HistoryThrough)
 	check(t, err)
-	if record.Checkpoint.ConsumedThrough != 1 || len(suffix) != 1 || suffix[0].Seq != 2 || suffix[0].Kind != protocol.Wait {
+	if record.Checkpoint.ConsumedThrough != 1 || len(suffix) != 1 || suffix[0].Seq != 2 || suffix[0].Kind != protocol.LegacyWait {
 		t.Fatalf("incorrect durable state: %+v, %+v", record, suffix)
 	}
 }

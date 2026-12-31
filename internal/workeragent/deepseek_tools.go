@@ -24,7 +24,7 @@ func dsTools(c Config) []dsTool {
 		requireToolIntent(schema)
 		tools = append(tools, dsTool{name, desc, schema})
 	}
-	add("wait", "Suspend for an external event or an explicit pause. A normal answer ends the turn automatically.", nil)
+
 	for _, t := range agentToolDefinitions(c) {
 		switch t.name {
 		case "read_file":

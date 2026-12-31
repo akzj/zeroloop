@@ -31,7 +31,7 @@ import (
 
 func TestConversationInstructionsAndLongRunsReachBothProviders(t *testing.T) {
 	// A single activation must continue past both former limits (4 and 12)
-	// until the model explicitly calls wait.
+	// until a final response.
 	testConversationInstructions(t, 20)
 }
 
@@ -39,15 +39,15 @@ func TestConversationPromptDelivery(t *testing.T) {
 	testConversationInstructions(t, 2)
 }
 
-func testConversationInstructions(t *testing.T, waitAt int32) {
+func testConversationInstructions(t *testing.T, finalAt int32) {
 	t.Helper()
 	for _, provider := range []string{"chat", "responses"} {
 		t.Run(provider, func(t *testing.T) {
 			for _, withCenter := range []bool{true, false} {
 				t.Run(map[bool]string{true: "with Center", false: "without Center"}[withCenter], func(t *testing.T) {
 					var requests, replies atomic.Int32
-					expected := waitAt
-					if withCenter && provider == "chat" {
+					expected := finalAt
+					if provider == "chat" {
 						expected = 1
 					} // Plain Chat content ends a turn.
 
@@ -92,18 +92,14 @@ func testConversationInstructions(t *testing.T, waitAt int32) {
 							t.Error("unexpected continuation instruction")
 						}
 						w.Header().Set("Content-Type", "application/json")
-						if turn < waitAt {
-							if provider == "chat" {
-								io.WriteString(w, `{"id":"c","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"draft"}}]}`)
-							} else {
-								io.WriteString(w, `{"id":"r","status":"completed","output":[{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"draft"}]}]}`)
-							}
-							return
-						}
 						if provider == "chat" {
-							io.WriteString(w, `{"id":"c","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"type":"function","id":"call_wait","function":{"name":"wait","arguments":"{\"intent\":\"Wait for input\"}"}}]}}]}`)
+							io.WriteString(w, `{"id":"c","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"draft"}}]}`)
 						} else {
-							io.WriteString(w, `{"id":"r","status":"completed","output":[{"type":"function_call","call_id":"call_wait","name":"wait","arguments":"{\"intent\":\"Wait for input\"}"}]}`)
+							phase := "commentary"
+							if turn == finalAt {
+								phase = "final_answer"
+							}
+							fmt.Fprintf(w, `{"id":"r","status":"completed","output":[{"type":"message","role":"assistant","phase":%q,"content":[{"type":"output_text","text":"draft"}]}]}`, phase)
 						}
 					}))
 					defer model.Close()
@@ -128,7 +124,7 @@ func testConversationInstructions(t *testing.T, waitAt int32) {
 					if _, err := sess.testMessage(t.Context(), "ws", "agent", "Investigate the feature", centerpolicy.Subject{}); err != nil {
 						t.Fatal(err)
 					}
-					if withCenter && replies.Load() != map[string]int32{"chat": 1, "responses": waitAt - 1}[provider] {
+					if withCenter && replies.Load() != map[string]int32{"chat": 1, "responses": finalAt}[provider] {
 						t.Fatalf("replies %d", replies.Load())
 					}
 					if requests.Load() != expected {
@@ -145,7 +141,7 @@ func TestConversationDeliverySequence(t *testing.T) {
 		name, args, after string
 	}
 	opening := turn{"send_to", `{"intent":"汇报结果","id":"user","message":"我会检查在线 Executor，并汇报名称。"}`, ""}
-	wait := turn{"wait", `{"intent":"等待下一条消息"}`, ""}
+	silent := turn{}
 	for _, scenario := range []struct {
 		name  string
 		turns []turn
@@ -154,21 +150,22 @@ func TestConversationDeliverySequence(t *testing.T) {
 		{"plain", []turn{{"", "42", ""}}, []string{"send:42"}},
 		{"progress", []turn{{"commentary", "正在核对", ""}, {"final_answer", "已完成", `"phase":"commentary"`}}, []string{"send:正在核对", "send:已完成"}},
 		{"large", []turn{{"final_answer", strings.Repeat("文", 12000), ""}}, []string{"send:" + strings.Repeat("文", 12000)}},
-		{"direct", []turn{{"send_to", `{"intent":"汇报结果","id":"user","message":"42"}`, ""}, wait}, []string{"send:42"}},
+		{"direct", []turn{{"send_to", `{"intent":"汇报结果","id":"user","message":"42"}`, ""}, silent}, []string{"send:42"}},
 		{"investigation", []turn{
 			{"list_executors", `{"intent":"检查可用节点"}`, ""},
-			{"send_to", `{"intent":"汇报结果","id":"user","message":"已核对，在线节点是 fixture。"}`, "fixture"}, wait,
+			{"send_to", `{"intent":"汇报结果","id":"user","message":"已核对，在线节点是 fixture。"}`, "fixture"}, silent,
 		}, []string{"lookup", "send:已核对，在线节点是 fixture。"}},
 		{"tool failure", []turn{
 			opening, {"list_executors", `{"intent":"检查可用节点"}`, "delivered"},
-			{"send_to", `{"intent":"汇报结果","id":"user","message":"查询被拒绝，在线节点无法确认。"}`, "403"}, wait,
+			{"send_to", `{"intent":"汇报结果","id":"user","message":"查询被拒绝，在线节点无法确认。"}`, "403"}, silent,
 		}, []string{"send:我会检查在线 Executor，并汇报名称。", "lookup", "send:查询被拒绝，在线节点无法确认。"}},
 		{"async completion", []turn{
 			{"send_to", `{"intent":"汇报结果","id":"user","message":"我会提交 hello 并汇报退出码。"}`, ""},
 			{"exec_command", `{"executor_id":"fixture","intent":"Print hello.","shell":"echo hello"}`, "delivered"},
-			{"wait", `{"intent":"等待下一条消息"}`, "accepted"},
-			{"send_to", `{"intent":"汇报结果","id":"user","message":"hello 已结束，退出码 0。"}`, "job_finished"}, wait,
-		}, []string{"send:我会提交 hello 并汇报退出码。", "submit", "send:hello 已结束，退出码 0。"}},
+			{"", "", "accepted"},
+			{"final_answer", "正在执行。", "progress-check"},
+			{"send_to", `{"intent":"汇报结果","id":"user","message":"hello 已结束，退出码 0。"}`, "job_finished"}, silent,
+		}, []string{"send:我会提交 hello 并汇报退出码。", "submit", "send:正在执行。", "send:hello 已结束，退出码 0。"}},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
@@ -290,9 +287,18 @@ func TestConversationDeliverySequence(t *testing.T) {
 					t.Fatalf("before completion: %v", before)
 				}
 				ref := engine.AgentRef{WorkspaceID: "ws", AgentID: "agent"}
+				if got := session.Control(ctx, ref, "status"); got.State != protocol.AgentIdle {
+					t.Fatalf("background job kept agent active: %s", got.State)
+				}
+				if _, err := session.testMessage(ctx, "ws", "agent", "progress-check", centerpolicy.Subject{}); err != nil {
+					t.Fatal(err)
+				}
+				if got := session.Control(ctx, ref, "status"); got.State != protocol.AgentIdle {
+					t.Fatalf("side conversation left agent %s", got.State)
+				}
 				d := storeprotocol.InboxDelivery{
 					ChatRef: storeprotocol.ChatRef{WorkspaceID: "ws", AgentID: "agent"},
-					Event: engine.Event{ID: "job:" + id, OriginID: origin, Kind: engine.ExternalEvent, WorkspaceSeq: 2, AgentSeq: 2,
+					Event: engine.Event{ID: "job:" + id, OriginID: origin, Kind: engine.ExternalEvent, WorkspaceSeq: 3, AgentSeq: 3,
 						Payload: json.RawMessage(fmt.Sprintf(`{"type":"job_finished","job_id":%q,"executor_id":"fixture","state":"finished","exit_code":0}`, id))},
 				}
 				if err := session.Post(ctx, d); err != nil {
@@ -303,7 +309,7 @@ func TestConversationDeliverySequence(t *testing.T) {
 					if err != nil || status.Failure != "" {
 						t.Fatalf("asynchronous continuation: %v %v", status, err)
 					}
-					if status.State == engine.Waiting && status.Pending == 0 {
+					if status.State == engine.Idle && status.Pending == 0 {
 						break
 					}
 					select {

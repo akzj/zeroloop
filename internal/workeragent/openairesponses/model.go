@@ -40,8 +40,8 @@ type reasoningChunk struct {
 var _ modelcontext.Model = (*Model)(nil)
 
 func New(client Client, options Options) (*Model, error) {
-	if client == nil || options.Model == "" || options.WaitToolName == "" || options.ContinuationInstruction == "" {
-		return nil, fmt.Errorf("Responses client, model, wait tool and continuation instruction are required")
+	if client == nil || options.Model == "" || options.ContinuationInstruction == "" {
+		return nil, fmt.Errorf("Responses client, model and continuation instruction are required")
 	}
 	if options.CacheBreakpoints && options.RemoteStoreResponses {
 		return nil, fmt.Errorf("cache breakpoints require local replay")
@@ -51,9 +51,6 @@ func New(client Client, options Options) (*Model, error) {
 	for _, tool := range options.Tools {
 		if tool.Name == "" || seen[tool.Name] {
 			return nil, fmt.Errorf("empty or duplicate tool name %q", tool.Name)
-		}
-		if tool.Name == options.WaitToolName && tool.Async {
-			return nil, fmt.Errorf("wait tool must be synchronous")
 		}
 		seen[tool.Name] = true
 		schema, err := json.Marshal(tool.Parameters)
@@ -71,9 +68,6 @@ func New(client Client, options Options) (*Model, error) {
 			model.async[tool.Name] = true
 		}
 		model.tools = append(model.tools, param)
-	}
-	if !seen[options.WaitToolName] {
-		return nil, fmt.Errorf("wait tool %q is missing", options.WaitToolName)
 	}
 	return model, nil
 }
@@ -209,6 +203,9 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 			}
 			text := messageText(message)
 			if text == "" {
+				if len(response.Output) == 1 && phase != protocol.Commentary && len(message.Content) == 1 && message.Content[0].Type == "output_text" && message.Content[0].JSON.Text.Valid() {
+					output.Silent = true
+				}
 				continue
 			}
 			flushReasoning()
@@ -224,10 +221,7 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 			message := protocol.Message{
 				Kind: protocol.ToolCall, ToolName: call.Name, CallID: call.CallID, Payload: payload,
 			}
-			if call.Name == m.options.WaitToolName {
-				message.Kind = protocol.Wait
-				next.WaitCallID = call.CallID
-			} else if m.options.BackgroundReceipts && m.async[call.Name] && !call.Async {
+			if m.options.BackgroundReceipts && m.async[call.Name] && !call.Async {
 				next.ReceiptDue = append(next.ReceiptDue, call.CallID)
 			}
 			output.Messages = append(output.Messages, message)

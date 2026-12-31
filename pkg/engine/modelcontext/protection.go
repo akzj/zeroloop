@@ -23,7 +23,7 @@ func ProtectedEntries(entries []history.Entry, lastInputThrough history.Seq) map
 	protected := make(map[history.Seq]ProtectionReason)
 	for _, entry := range entries {
 		switch entry.Kind {
-		case protocol.ToolCall, protocol.Wait:
+		case protocol.ToolCall, protocol.LegacyWait:
 			if entry.CallID != "" {
 				calls[entry.CallID] = call{seq: entry.Seq, pending: entry.Kind == protocol.ToolCall}
 			}

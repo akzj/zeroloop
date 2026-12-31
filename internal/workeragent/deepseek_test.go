@@ -54,7 +54,7 @@ func TestLiveDeepSeek(t *testing.T) {
 				h = append(h, history.Entry{Seq: h.Through() + 1, Message: protocol.Message{Kind: protocol.ToolResult, CallID: m.CallID, Payload: json.RawMessage(`{"executors":[{"id":"fixture-731","online":true}]}`)}})
 			}
 		}
-		if i == 0 && calls != 1 || i == 1 && (!out.ParkIfIdle || !strings.Contains(string(out.Messages[len(out.Messages)-1].Payload), "fixture-731")) {
+		if i == 0 && calls != 1 || i == 1 && (!out.EndsTurn() || !strings.Contains(string(out.Messages[len(out.Messages)-1].Payload), "fixture-731")) {
 			t.Fatal("failed simulated tool workflow")
 		}
 	}
@@ -127,7 +127,7 @@ func TestDeepSeekProfile(t *testing.T) {
 	defer closeModel()
 	in := compactFixture()
 	out, err := model.Generate(t.Context(), in)
-	if err != nil || len(out.Messages) != 3 || out.Messages[0].Phase != protocol.Commentary || out.ParkIfIdle || out.Usage == nil || out.Usage.TotalTokens != 22 || len(out.Exchange.Response) != 0 || !strings.Contains(string(out.ModelState), "private-marker") {
+	if err != nil || len(out.Messages) != 3 || out.Messages[0].Phase != protocol.Commentary || out.EndsTurn() || out.Usage == nil || out.Usage.TotalTokens != 22 || len(out.Exchange.Response) != 0 || !strings.Contains(string(out.ModelState), "private-marker") {
 		t.Fatalf("first response: %v", err)
 	}
 	h := in.History.(imageTestHistory)
@@ -149,7 +149,7 @@ func TestDeepSeekProfile(t *testing.T) {
 	in.History = h
 	in.ModelState = out.ModelState
 	out, err = model.Generate(t.Context(), in)
-	if err != nil || !out.ParkIfIdle || strings.Contains(string(out.Exchange.Request), "private-marker") {
+	if err != nil || !out.EndsTurn() || strings.Contains(string(out.Exchange.Request), "private-marker") {
 		t.Fatalf("final response: %v", err)
 	}
 	if strings.Contains(string(projectDeepSeekState(out.ModelState, []history.Seq{2, 3, 4})), "private-marker") {

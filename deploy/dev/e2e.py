@@ -164,7 +164,7 @@ for path in ('/runtime/keys/service.sock', '/stack/enroll-key.pem', '/stack/secr
     send("warmup", "Wait for the next message.")
     def idle():
         snap = control("status")
-        return snap["state"] == "waiting" and snap.get("total_tokens") == 40
+        return snap["state"] == "idle" and snap.get("total_tokens") == 40
     wait_for(idle, "idle Agent")
     assert control("stop")["state"] == "stopped"
     assert control("stop")["state"] == "stopped"
@@ -178,7 +178,7 @@ for path in ('/runtime/keys/service.sock', '/stack/enroll-key.pem', '/stack/secr
         return (current["state"] == "stopped" and current["pending"] == 1
                 and current["instance"] != paused["instance"])
     wait_for(restored, "durable stop after Worker restart")
-    assert control("resume")["state"] in ("waiting", "thinking", "responding", "executing", "compacting")
+    assert control("resume")["state"] in ("idle", "thinking", "responding", "executing", "compacting")
     first = wait_for(lambda: new_job(previous), "submitted job")
     first_id = first["spec"]["id"]
     wait_for(lambda: job(first_id).get("output_bytes"), "running output snapshot")

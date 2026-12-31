@@ -70,10 +70,6 @@ func (s *simulation) observeText(text string) {
 }
 
 func (s *simulation) step(m protocol.Message) any {
-	if m.Kind == protocol.Wait {
-		s.finish()
-		return nil
-	}
 	s.Calls++
 	if intent.IsTool(m.ToolName) {
 		s.IntentCalls++
@@ -277,10 +273,6 @@ func evaluate(t *testing.T, c scenario, model engine.Model) score {
 			if os.Getenv("ZEROLOOP_EVAL_TRACE") == "1" {
 				t.Logf("turn=%d tool=%s rejected=%t", s.Turns, m.ToolName, s.Violations > before)
 			}
-			if m.Kind == protocol.Wait {
-				s.ElapsedMS = time.Since(start).Milliseconds()
-				return s.score
-			}
 			raw, err := json.Marshal(result)
 			if err != nil {
 				t.Fatal(err)
@@ -288,7 +280,7 @@ func evaluate(t *testing.T, c scenario, model engine.Model) score {
 			s.ToolBytes += len(raw)
 			add(protocol.Message{Kind: protocol.ToolResult, CallID: m.CallID, Payload: raw})
 		}
-		if out.ParkIfIdle {
+		if out.EndsTurn() {
 			s.finish()
 			break
 		}
@@ -441,21 +433,21 @@ func TestCapabilities(t *testing.T) {
 					if json.NewDecoder(r.Body).Decode(&request) != nil || !strings.Contains(request.Instructions, "intent_set") || !strings.Contains(request.Instructions, "acceptance criteria") || !strings.Contains(request.Instructions, "Continue while authorized work") {
 						t.Error("missing behavior policy")
 					}
-					var waitOK, previewOK bool
+					var previewOK bool
 					for _, tool := range request.Tools {
 						switch tool.Name {
 						case "wait":
-							waitOK = strings.Contains(tool.Description, "Continue available work")
+							t.Error("retired wait tool exposed")
 						case "exec_command":
 							previewOK = strings.Contains(string(tool.Parameters), "preview_bytes")
 						}
 					}
-					if !waitOK || !previewOK {
-						t.Error("missing wait policy or preview budget")
+					if !previewOK {
+						t.Error("missing preview budget")
 					}
 					n := int(count.Add(1))
 					if n > len(script) {
-						t.Error("unexpected inference after wait")
+						t.Error("unexpected inference after final response")
 						w.WriteHeader(400)
 						return
 					}

@@ -1,6 +1,7 @@
 package jsonstore
 
 import (
+	"encoding/json"
 	"os"
 	"testing"
 
@@ -9,6 +10,20 @@ import (
 	"github.com/akzj/zeroloop/pkg/engine/history"
 	"github.com/akzj/zeroloop/protocol"
 )
+
+func TestLegacyIdleCheckpoint(t *testing.T) {
+	var cp checkpoint.Checkpoint
+	if err := json.Unmarshal([]byte(`{"state":"waiting","wait_after_delivery":true}`), &cp); err != nil {
+		t.Fatal(err)
+	}
+	if cp.State != checkpoint.Idle || !cp.ParkAfterDelivery {
+		t.Fatalf("old checkpoint: %+v", cp)
+	}
+	data, err := json.Marshal(cp.State)
+	if err != nil || string(data) != `"idle"` {
+		t.Fatalf("new state %s: %v", data, err)
+	}
+}
 
 func TestParkAndAppendShareDurableReadiness(t *testing.T) {
 	for _, appendFirst := range []bool{false, true} {
@@ -22,7 +37,7 @@ func TestParkAndAppendShareDurableReadiness(t *testing.T) {
 		if err := s.CreateWorkspace(ctx, ref.WorkspaceID); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.CreateAgent(ctx, ref, checkpoint.Checkpoint{State: checkpoint.Waiting}); err != nil {
+		if err := s.CreateAgent(ctx, ref, checkpoint.Checkpoint{State: checkpoint.Idle}); err != nil {
 			t.Fatal(err)
 		}
 		// A crash between the marker write and the Agent commit leaves a

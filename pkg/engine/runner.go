@@ -101,7 +101,7 @@ func (e *engine) runDispatched(ref AgentRef, a *agent) {
 		} else if errors.Is(err, ErrRetryDelivery) {
 			recheck = e.deferDelivery(ctx, ref) == nil
 			if recheck {
-				e.reportState(ref, protocol.AgentWaiting)
+				e.reportState(ref, protocol.AgentIdle)
 			}
 		} else {
 			recheck = e.failLocked(ref, a, err)
@@ -136,7 +136,7 @@ func (e *engine) claim(ref AgentRef, a *agent) (context.Context, bool) {
 		return nil, recheck
 	}
 	if cp.State == Stopped && cp.StopReason != "" && !cp.RetryAfter.IsZero() {
-		cp.State, cp.ResumeRequested, cp.StopReason, cp.RetryAfter = Waiting, !cp.CompactOnly, "", time.Time{}
+		cp.State, cp.ResumeRequested, cp.StopReason, cp.RetryAfter = Idle, !cp.CompactOnly, "", time.Time{}
 	}
 	if cp.State == Stopped || cp.Failure != "" || (cp.Recovery != nil && time.Now().Before(cp.Recovery.Next)) {
 		return nil, true
@@ -163,7 +163,7 @@ func (e *engine) claim(ref AgentRef, a *agent) (context.Context, bool) {
 	}
 	ctx, cancel := context.WithCancel(e.ctx)
 	a.cancel = cancel
-	if len(cp.Deliveries) == 0 && !cp.CompactOnly && !cp.WaitAfterDelivery {
+	if len(cp.Deliveries) == 0 && !cp.CompactOnly && !cp.ParkAfterDelivery {
 		e.setActivityLocked(ref, a, protocol.AgentThinking)
 	}
 	return context.WithValue(ctx, budgetKey{}, &budgetState{started: cp.RunStarted}), true
@@ -177,13 +177,13 @@ func (e *engine) deferCompaction(ctx context.Context, ref AgentRef, a *agent, un
 		return err
 	}
 	cp := r.Checkpoint
-	cp.State, cp.ResumeRequested = Waiting, true
+	cp.State, cp.ResumeRequested = Idle, true
 	if !cp.CompactRequested {
 		cp.CompactRetryAt = until.UTC()
 	}
 	if _, err = e.options.Store.Commit(ctx, ref, r.Revision, cp, nil); err == nil {
 		if cp.CompactRequested {
-			e.reportState(ref, protocol.AgentWaiting)
+			e.reportState(ref, protocol.AgentIdle)
 		} else {
 			e.reportState(ref, protocol.AgentRecovering)
 		}
@@ -214,7 +214,7 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if prepared.Checkpoint.State == Waiting {
+		if prepared.Checkpoint.State == Idle {
 			return nil
 		}
 		input := e.modelInput(ref, prepared.Checkpoint)
@@ -268,21 +268,15 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 		if err != nil {
 			return fmt.Errorf("generate model response: %w", err)
 		}
-		hasWait, err := e.accept(ctx, ref, a, input.History.Through(), output)
+		endsTurn, err := e.accept(ctx, ref, a, input.History.Through(), output)
 		if err != nil {
 			return fmt.Errorf("commit model response: %w", err)
 		}
-		// Deliver text/tool calls from this turn before parking on wait.
+		// Deliver text/tool calls from this turn before checking for idle.
 		if err := e.deliver(ctx, ref, a, false); err != nil {
 			return fmt.Errorf("deliver output: %w", err)
 		}
-		if e.options.OnWait != nil && endsWithWait(output.Messages) {
-			e.options.OnWait(ctx, ref, Delivery{
-				ID:            strconv.FormatUint(uint64(input.History.Through())+uint64(len(output.Messages)), 10),
-				ModelDuration: output.ModelDuration, Message: output.Messages[len(output.Messages)-1], SourceEventID: prepared.Checkpoint.SourceEventID,
-			})
-		}
-		if hasWait {
+		if endsTurn {
 			parked, err := e.parkIfIdle(ctx, ref, a)
 			if err != nil {
 				return err
@@ -312,15 +306,15 @@ func (e *engine) finishCompact(ctx context.Context, ref AgentRef, a *agent) erro
 		}
 		if pending == 0 {
 			cp.RunStarted = time.Time{}
-			cp.State = Waiting
+			cp.State = Idle
 		}
 	}
 	cp.CompactOnly, cp.CompactRequested = false, false
 	if _, err = e.options.Store.Commit(ctx, ref, record.Revision, cp, nil); err != nil {
 		return err
 	}
-	if cp.State == Waiting {
-		e.reportState(ref, protocol.AgentWaiting)
+	if cp.State == Idle {
+		e.reportState(ref, protocol.AgentIdle)
 	}
 	return nil
 }
@@ -384,17 +378,17 @@ func (e *engine) prepare(ctx context.Context, ref AgentRef, a *agent) (AgentReco
 	}
 	next := record.Checkpoint
 	// A restart or a lost ACK can interrupt the gap between accept and Park.
-	if next.WaitAfterDelivery && !next.CompactRequested {
+	if next.ParkAfterDelivery && !next.CompactRequested {
 		parked, err := e.options.Store.Park(ctx, ref, record.Revision)
 		if err != nil {
 			return AgentRecord{}, err
 		}
 		if parked {
-			e.reportState(ref, protocol.AgentWaiting)
-			return AgentRecord{Checkpoint: checkpoint.Checkpoint{State: Waiting}}, nil
+			e.reportState(ref, protocol.AgentIdle)
+			return AgentRecord{Checkpoint: checkpoint.Checkpoint{State: Idle}}, nil
 		}
 	}
-	next.WaitAfterDelivery = false
+	next.ParkAfterDelivery = false
 	events, err := e.options.Store.ReadAfter(ctx, ref, next.ConsumedThrough)
 	if err != nil {
 		return AgentRecord{}, err
@@ -470,7 +464,7 @@ func (e *engine) accept(ctx context.Context, ref AgentRef, a *agent, inputThroug
 	next.ModelState = output.ModelState
 	next.ContextUsage = output.Usage
 	next.LastExchange = modelExchange(output.Exchange)
-	if err := validateModelOutput(output.Messages); err != nil {
+	if err := validateModelOutput(output); err != nil {
 		return false, err
 	}
 	acceptedAt := time.Now().UTC()
@@ -486,13 +480,13 @@ func (e *engine) accept(ctx context.Context, ref AgentRef, a *agent, inputThroug
 			next.FailureNoticeID, next.FailureNoticeCode = rand.Text(), "model_recovered"
 		}
 	}
-	hasWait := output.ParkIfIdle || endsWithWait(output.Messages)
-	next.WaitAfterDelivery = hasWait
+	endsTurn := output.EndsTurn()
+	next.ParkAfterDelivery = endsTurn
 	_, err = e.options.Store.Commit(ctx, ref, record.Revision, next, output.Messages)
-	return hasWait, err
+	return endsTurn, err
 }
 
-// parkIfIdle moves a post-wait turn into Waiting once deliveries are flushed and
+// parkIfIdle moves a completed turn into Idle once deliveries are flushed and
 // the mailbox is empty. Returns false when pending events require another loop.
 func (e *engine) parkIfIdle(ctx context.Context, ref AgentRef, a *agent) (bool, error) {
 	a.mu.Lock()
@@ -503,28 +497,16 @@ func (e *engine) parkIfIdle(ctx context.Context, ref AgentRef, a *agent) (bool, 
 	}
 	parked, err := e.options.Store.Park(ctx, ref, record.Revision)
 	if parked && err == nil {
-		e.reportState(ref, protocol.AgentWaiting)
+		e.reportState(ref, protocol.AgentIdle)
 	}
 	return parked, err
 }
 
-func validateModelOutput(messages []Message) error {
-	if len(messages) == 0 {
-		return fmt.Errorf("%w: empty model output", ErrModelProtocol)
-	}
-	for i, message := range messages {
-		if message.Kind != Wait {
-			continue
-		}
-		if i != len(messages)-1 {
-			return fmt.Errorf("%w: wait must be the final output item", ErrModelProtocol)
-		}
+func validateModelOutput(out ModelOutput) error {
+	if (len(out.Messages) == 0) != out.Silent {
+		return fmt.Errorf("%w: missing or conflicting model output", ErrModelProtocol)
 	}
 	return nil
-}
-
-func endsWithWait(messages []Message) bool {
-	return len(messages) > 0 && messages[len(messages)-1].Kind == Wait
 }
 
 func (e *engine) recordExchange(ctx context.Context, ref AgentRef, a *agent, exchange modelcontext.Exchange) error {
@@ -556,7 +538,6 @@ func appendOutput(next *Checkpoint, message Message, elapsed time.Duration) erro
 		return fmt.Errorf("%w: invalid output message", ErrModelProtocol)
 	}
 	switch message.Kind {
-	case Wait:
 	case ToolCall:
 		if message.CallID == "" || message.ToolName == "" {
 			return fmt.Errorf("%w: tool call requires an ID and name", ErrModelProtocol)
@@ -574,11 +555,9 @@ func appendOutput(next *Checkpoint, message Message, elapsed time.Duration) erro
 	}
 
 	next.HistoryThrough++
-	if message.Kind != Wait {
-		next.Deliveries = append(next.Deliveries, Delivery{
-			ModelDuration: elapsed, ID: strconv.FormatUint(uint64(next.HistoryThrough), 10), Message: message, SourceEventID: next.SourceEventID,
-		})
-	}
+	next.Deliveries = append(next.Deliveries, Delivery{
+		ModelDuration: elapsed, ID: strconv.FormatUint(uint64(next.HistoryThrough), 10), Message: message, SourceEventID: next.SourceEventID,
+	})
 	return nil
 }
 
@@ -748,7 +727,7 @@ func (e *engine) failLocked(ref AgentRef, a *agent, failure error) bool {
 	// explicit Stop. Only Stop() parks an agent in stopped.
 	next := record.Checkpoint
 	next.CompactRequested, next.CompactOnly = false, false
-	next.State, next.ResumeRequested, next.Failure = Waiting, false, message
+	next.State, next.ResumeRequested, next.Failure = Idle, false, message
 	var coded interface{ FailureCode() string }
 	next.FailureCode = ""
 	if errors.As(failure, &coded) {

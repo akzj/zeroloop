@@ -44,7 +44,7 @@ func compactHook(t *testing.T, cfg Config, f compactStub) engine.UpdateContext {
 
 func compactClientHook(t *testing.T, cfg Config, f openairesponses.Client) engine.UpdateContext {
 	t.Helper()
-	agent, err := openairesponses.New(f, openairesponses.Options{Model: "fixture", WaitToolName: "wait", ContinuationInstruction: "continue", Tools: []openairesponses.Tool{{Name: "wait", Parameters: map[string]any{"type": "object"}}}})
+	agent, err := openairesponses.New(f, openairesponses.Options{Model: "fixture", ContinuationInstruction: "continue", Tools: []openairesponses.Tool{{Name: "lookup", Parameters: map[string]any{"type": "object"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}

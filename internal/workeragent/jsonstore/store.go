@@ -131,7 +131,7 @@ func (s *Store) CreateAgent(ctx context.Context, ref protocol.AgentRef, initial 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if (initial.State != checkpoint.Waiting && initial.State != checkpoint.Stopped) || initial.HistoryThrough != 0 || initial.ConsumedThrough != 0 ||
+	if (initial.State != checkpoint.Idle && initial.State != checkpoint.Stopped) || initial.HistoryThrough != 0 || initial.ConsumedThrough != 0 ||
 		initial.ResumeRequested || initial.Failure != "" || len(initial.Deliveries) != 0 {
 		return protocol.ErrInvalid
 	}
@@ -208,7 +208,7 @@ func (s *Store) ContextUsage(ctx context.Context, ref protocol.AgentRef) (*model
 
 func runnable(r *record) bool {
 	cp := r.Checkpoint
-	return (cp.State == checkpoint.Stopped && cp.StopReason != "" && !cp.RetryAfter.IsZero()) || cp.FailureNoticeID != "" || cp.State == checkpoint.Running || (cp.State == checkpoint.Waiting && cp.Failure == "" &&
+	return (cp.State == checkpoint.Stopped && cp.StopReason != "" && !cp.RetryAfter.IsZero()) || cp.FailureNoticeID != "" || cp.State == checkpoint.Running || (cp.State == checkpoint.Idle && cp.Failure == "" &&
 		(cp.CompactRequested || cp.ResumeRequested || len(r.Pending) != 0))
 }
 
@@ -283,8 +283,8 @@ func (s *Store) Park(ctx context.Context, ref protocol.AgentRef, expected protoc
 		return false, nil
 	}
 	r.Checkpoint.RunStarted = time.Time{}
-	r.Checkpoint.WaitAfterDelivery = false
-	r.Checkpoint.State = checkpoint.Waiting
+	r.Checkpoint.ParkAfterDelivery = false
+	r.Checkpoint.State = checkpoint.Idle
 	r.Revision++
 	if err := s.save(ctx, r); err != nil {
 		return false, err

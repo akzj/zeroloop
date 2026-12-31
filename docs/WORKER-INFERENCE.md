@@ -144,7 +144,7 @@ Worker 的 `model.response` 日志按每次尝试记录本轮任务中的模型�
 
 所有接口都要求登录并校验归属。POST 使用同源 Origin 和 JSON 空对象。任务列表和单任务取消由 Center 直接访问 Store，无需 Worker 在线。普通 Agent 控制在无绑定或 Worker 离线时显示 `offline`，不可用的控制返回 503，不排队。超时后界面重新查询。Worker 返回状态、实例、观察序号、版本、待处理事件数、未确认投递数、用量、失败分类、重试时间和可用操作。快照不含请求正文或原始错误。
 
-- `running`、`waiting`、`stopped` 对应持久状态。`compacting`、`recovering`、`failed` 由运行现场和检查点派生。SSE 中断时标记为 `unknown`。恢复连接、Worker 重连、页面重新可见时补取快照，可见时每 30 秒校准。只有快照能切换 Worker 实例，同实例按观察序号合并。
+- Agent 快照和 SSE 的 `state` 展示当前活动。准备推理、等待模型返回可见文本时为 `thinking`，首次收到可见文本及投递回答时为 `responding`，处理工具调用时为 `executing`。私有推理和工具参数不触发回答预览。`executing` 仅表示 Agent 正在处理工具调用，异步任务的生命周期单独查询。压缩、恢复和失败分别显示 `compacting`、`recovering`、`failed`。空闲和停止仍为 `waiting`、`stopped`。检查点的 `running` 仅供内部调度与中断恢复使用，不向客户端发送。SSE 中断时标记为 `unknown`。恢复连接、Worker 重连、页面重新可见时补取快照，可见时每 30 秒校准。只有快照能切换 Worker 实例，同实例按观察序号合并。
 - Status 展开后每 5 秒刷新当前任务页。工具详情和任务列表均可使用 Cancel job。排队任务直接取消。已派发任务显示 Cancelling，直到 Executor 确认退出。已执行的命令保留 `finished` 及加密输出，`result.cancelled=true` 表示 Executor 确认取消。退出码 130 本身不能证明取消。结果未知保留最后快照，迟到回报更新原任务。
 - Stop & cancel all jobs 需要二次确认。Center 先请求 Worker 停止，再由 Store 跨页取消并复查一次。响应的 `stopped` 表示停止已确认，`confirmed` 表示 Store 两次处理成功，`jobs` 分别统计本次直接取消的排队任务、仍在取消及结果未知的任务。Worker 离线或超时时仍处理已知任务，后续新提交的任务可能继续运行。普通 Stop 和 `/stop` 仍只停止 Agent。
 - Stop 后新消息仍写入邮箱。已派发的命令可能继续执行。恢复时沿用原 Delivery ID 和 Job ID，检查原任务状态。结果未知时不要重复执行。授权到期需重新授权。普通空闲 Agent 停止再恢复不会额外推理。

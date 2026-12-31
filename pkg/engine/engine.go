@@ -33,10 +33,10 @@ type engine struct {
 }
 
 type agent struct {
-	compacting bool // protected by mu
-	mu         sync.Mutex
-	cancel     context.CancelFunc
-	failure    string
+	activity protocol.AgentState // protected by mu
+	mu       sync.Mutex
+	cancel   context.CancelFunc
+	failure  string
 
 	// Protected by the engine mutex. Short API operations borrow the same
 	// record as the runner so same-Agent changes remain serialized.
@@ -70,6 +70,14 @@ func New(ctx context.Context, options Options) (Engine, error) {
 func (e *engine) reportState(ref AgentRef, state protocol.AgentState) {
 	if observe := e.options.OnStateChange; observe != nil {
 		observe(protocol.AgentStateChange{Instance: e.instance, Sequence: e.sequence.Add(1), AgentRef: ref, State: state})
+	}
+}
+
+// setActivityLocked serializes live transitions with status snapshots and Stop.
+func (e *engine) setActivityLocked(ref AgentRef, a *agent, activity protocol.AgentState) {
+	if a.activity != activity {
+		a.activity = activity
+		e.reportState(ref, activity)
 	}
 }
 
@@ -170,7 +178,7 @@ func (e *engine) RequestCompact(ctx context.Context, ref AgentRef) error {
 	if cp.State == Stopped || cp.Failure != "" || cp.Recovery != nil {
 		return ErrInvalidState
 	}
-	if cp.CompactRequested || a.compacting {
+	if cp.CompactRequested || a.activity == protocol.AgentCompacting {
 		return nil
 	}
 	if cp.HistoryThrough == 0 {
@@ -226,7 +234,15 @@ func (e *engine) Status(ctx context.Context, ref AgentRef) (Status, error) {
 			status.Pending, err = e.options.Store.PendingCount(ctx, ref, consumed)
 		}
 	}
-	status.Instance, status.Sequence, status.Compacting = e.instance, e.sequence.Add(1), a.compacting && status.State == Running
+	status.Instance, status.Sequence = e.instance, e.sequence.Add(1)
+	if status.State == Running {
+		status.Activity = a.activity
+		if status.Activity == "" {
+			// Interrupted and deferred deliveries retain the checkpoint claim
+			// while waiting for dispatch. No model or tool is active yet.
+			status.Activity = protocol.AgentWaiting
+		}
+	}
 	if err != nil {
 		if a.failure != "" {
 			status.State, status.Failure = Waiting, a.failure

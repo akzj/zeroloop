@@ -18,15 +18,20 @@ it('reconciles a dropped SSE update and a restarted worker after reconnect', asy
   vi.stubGlobal('EventSource', class { constructor() { return stream } })
   vi.stubGlobal('document', new EventTarget())
   vi.stubGlobal('window', Object.assign(new EventTarget(), { setInterval, clearInterval, setTimeout, clearTimeout }))
-  let current = { workspace_id: 'ws', agent_id: 'a', state: 'running', instance: 'first', sequence: 1 }
+  let current = { workspace_id: 'ws', agent_id: 'a', state: 'thinking', instance: 'first', sequence: 1 }
   vi.stubGlobal('fetch', async () => Response.json([current]))
   let data: Record<string, AgentSnapshot> = {}
   const key = agentStateKey('ws', 'a')
   const close = subscribeAgentStates(['ws'], new Set(), 'ws', fn => { data = fn(data) })
   try {
     await vi.advanceTimersByTimeAsync(1)
-    expect(data[key].state).toBe('running')
-    current = { ...current, state: 'waiting', sequence: 2 }
+    expect(data[key].state).toBe('thinking')
+    for (const state of ['responding', 'executing', 'thinking']) {
+      current = { ...current, state, sequence: current.sequence + 1 }
+      stream.onmessage({ data: JSON.stringify(current) })
+      expect(data[key].state).toBe(state)
+    }
+    current = { ...current, state: 'waiting', sequence: current.sequence + 1 }
     await vi.advanceTimersByTimeAsync(30000)
     expect(data[key].state).toBe('waiting')
     stream.onerror()
@@ -35,7 +40,7 @@ it('reconciles a dropped SSE update and a restarted worker after reconnect', asy
     stream.onopen()
     await vi.advanceTimersByTimeAsync(1)
     expect(data[key].state).toBe('stopped')
-    stream.onmessage({ data: JSON.stringify({ ...current, instance: 'first', sequence: 50, state: 'running' }) })
+    stream.onmessage({ data: JSON.stringify({ ...current, instance: 'first', sequence: 50, state: 'thinking' }) })
     expect(data[key].state).toBe('stopped')
     current = { ...current, state: 'recovering', sequence: 2 }
     document.dispatchEvent(new Event('visibilitychange'))

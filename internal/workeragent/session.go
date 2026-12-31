@@ -329,8 +329,8 @@ func (s *Session) Control(ctx context.Context, ref protocol.AgentRef, action str
 	out.Revision = st.Revision
 	out.Pending, out.Deliveries = st.Pending, st.Deliveries
 	out.State = protocol.AgentState(st.State)
-	if st.Compacting {
-		out.State = protocol.AgentCompacting
+	if st.State == engine.Running {
+		out.State = st.Activity
 	}
 	if st.Failure != "" {
 		out.State = protocol.AgentFailed
@@ -361,6 +361,6 @@ func (s *Session) Control(ctx context.Context, ref protocol.AgentRef, action str
 	}
 	out.CanStop = out.State != protocol.AgentStopped || !out.RetryAt.IsZero()
 	out.CanResume = out.State == protocol.AgentStopped || out.State == protocol.AgentRecovering || out.State == protocol.AgentFailed
-	out.CanCompact = st.HistoryThrough > 0 && !out.CanResume && !st.Compacting && st.Recovery == nil
+	out.CanCompact = st.HistoryThrough > 0 && !out.CanResume && st.Activity != protocol.AgentCompacting && st.Recovery == nil
 	return out
 }

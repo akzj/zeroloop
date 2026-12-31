@@ -178,7 +178,7 @@ for path in ('/runtime/keys/service.sock', '/stack/enroll-key.pem', '/stack/secr
         return (current["state"] == "stopped" and current["pending"] == 1
                 and current["instance"] != paused["instance"])
     wait_for(restored, "durable stop after Worker restart")
-    assert control("resume")["state"] in ("waiting", "running")
+    assert control("resume")["state"] in ("waiting", "thinking", "responding", "executing", "compacting")
     first = wait_for(lambda: new_job(previous), "submitted job")
     first_id = first["spec"]["id"]
     wait_for(lambda: job(first_id).get("output_bytes"), "running output snapshot")

@@ -30,7 +30,7 @@ type Status struct {
 	RetryAfter     time.Time `json:"retry_after,omitzero"`
 	Instance       string
 	Sequence       uint64
-	Compacting     bool
+	Activity       protocol.AgentState // Live only, never restored from a checkpoint.
 	Deliveries     int
 	HistoryThrough history.Seq
 	FailureCode    string

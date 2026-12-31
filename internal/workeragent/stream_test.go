@@ -20,6 +20,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
+	"github.com/akzj/zeroloop/protocol"
 )
 
 type testPreviews chan draftFrame
@@ -66,6 +67,15 @@ func TestStreamingConversation(t *testing.T) {
 }
 func testStreamingConversation(t *testing.T, profile string) {
 	var calls, replies atomic.Int32
+	states := make(chan protocol.AgentState, 8)
+	var session atomic.Pointer[Session]
+	checkState := func(want protocol.AgentState) {
+		ref := protocol.AgentRef{WorkspaceID: "ws", AgentID: "agent"}
+		got := session.Load().Control(t.Context(), ref, "status")
+		if got.State != want {
+			t.Errorf("snapshot state = %s, want %s", got.State, want)
+		}
+	}
 	previews := make(testPreviews, 10)
 	peer := &testPeer{previews: previews}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -74,6 +84,7 @@ func testStreamingConversation(t *testing.T, profile string) {
 			checkTextReply(t, w, r, "你好")
 			return
 		}
+		checkState(protocol.AgentThinking)
 		var q struct{ Stream bool }
 		if json.NewDecoder(r.Body).Decode(&q) != nil || !q.Stream || calls.Add(1) != 1 {
 			t.Error("expected one streaming request")
@@ -104,6 +115,7 @@ func testStreamingConversation(t *testing.T, profile string) {
 					t.Errorf("preview=%+v", p)
 				}
 				attempt = p.Attempt
+				checkState(protocol.AgentResponding)
 			case <-time.After(time.Second):
 				t.Error("no live text")
 				return
@@ -136,13 +148,31 @@ func testStreamingConversation(t *testing.T, profile string) {
 	if profile == DeepSeekProfile {
 		provider = "messages"
 	}
-	sess, err := Open(t.Context(), Config{Profile: profile, Provider: provider, Model: "fixture", BaseURL: server.URL + "/v1", CAFile: ca, IdleTimeout: 850 * time.Millisecond, ToolHTTP: server.Client(), ToolBaseURL: server.URL, ReplyKeys: testReplyKeys{}, Previews: &PreviewChannel{Keys: peer, Sender: peer}})
+	sess, err := Open(t.Context(), Config{OnStateChange: func(change protocol.AgentStateChange) {
+		select {
+		case states <- change.State:
+		default:
+			t.Error("too many state changes")
+		}
+	}, Profile: profile, Provider: provider, Model: "fixture", BaseURL: server.URL + "/v1", CAFile: ca, IdleTimeout: 850 * time.Millisecond, ToolHTTP: server.Client(), ToolBaseURL: server.URL, ReplyKeys: testReplyKeys{}, Previews: &PreviewChannel{Keys: peer, Sender: peer}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer sess.Close(t.Context())
+	session.Store(sess)
 	if _, err = sess.testMessage(t.Context(), "ws", "agent", "hello", centerpolicy.Subject{}); err != nil {
 		t.Fatal(err)
+	}
+	checkState(protocol.AgentWaiting)
+	for _, want := range []protocol.AgentState{protocol.AgentThinking, protocol.AgentResponding, protocol.AgentWaiting} {
+		select {
+		case got := <-states:
+			if got != want {
+				t.Fatalf("live state = %s, want %s", got, want)
+			}
+		default:
+			t.Fatalf("missing state %s", want)
+		}
 	}
 	if calls.Load() != 1 || replies.Load() != 1 || len(previews) != 1 || !(<-previews).Clear {
 		t.Fatal("expected one inference, one encrypted reply and cleared preview")

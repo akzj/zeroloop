@@ -132,7 +132,7 @@ func providerCompactHook(cfg Config, client openairesponses.Client, agent *opena
 		mu.Unlock()
 		outcome := run.report(cfg, in, started, elapsed, input, result, err)
 		if in.ManualCompact && cfg.OnStateChange != nil && parent.Err() == nil {
-			cfg.OnStateChange(protocol.AgentStateChange{AgentRef: in.Agent, State: protocol.AgentRunning, CompactResult: outcome})
+			cfg.OnStateChange(protocol.AgentStateChange{AgentRef: in.Agent, State: protocol.AgentCompacting, CompactResult: outcome})
 		}
 	}
 }

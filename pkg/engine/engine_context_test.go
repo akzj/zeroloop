@@ -142,14 +142,14 @@ func TestContextUpdateUsesFixedInputBeforeModel(t *testing.T) {
 			post(t, eng, agent, engine.Event{ID: "u1", Kind: engine.UserMessage})
 			_ = receive(t, seen)
 			awaitState(t, eng, agent, engine.Waiting)
-			wantLive(protocol.AgentRunning)
+			wantLive(protocol.AgentThinking)
 			wantLive(protocol.AgentWaiting)
 
 			post(t, eng, agent, engine.Event{ID: "u2", Kind: engine.ExternalEvent})
 			if in := receive(t, entered); in.History.Through() != 3 || in.LastModelInputThrough != 1 {
 				t.Fatalf("wrong input boundary: through=%d last=%d", in.History.Through(), in.LastModelInputThrough)
 			}
-			wantLive(protocol.AgentRunning)
+			wantLive(protocol.AgentThinking)
 			wantLive(protocol.AgentCompacting)
 			if action == "stop" {
 				if err := eng.Stop(t.Context(), agent); err != nil {
@@ -191,7 +191,7 @@ func TestContextUpdateUsesFixedInputBeforeModel(t *testing.T) {
 				t.Fatalf("mailbox event missed next batch: %+v (%v)", thirdEntries, err)
 			}
 			awaitState(t, eng, agent, engine.Waiting)
-			wantLive(protocol.AgentRunning)
+			wantLive(protocol.AgentThinking)
 			record, err := store.Load(t.Context(), agent)
 			if err != nil || !slices.Equal(record.Checkpoint.ContextRemoved, []history.Seq{1}) || record.Checkpoint.LastModelInputThrough != third.History.Through() {
 				t.Fatalf("wrong checkpoint: %+v (%v)", record.Checkpoint, err)

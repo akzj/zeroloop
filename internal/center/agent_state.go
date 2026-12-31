@@ -127,7 +127,7 @@ func (b *agentStateBroker) publish(user centerpolicy.Subject, event protocol.Age
 		select {
 		case ch <- event:
 		default:
-			// A gap can leave a running badge stuck forever. End only this
+			// A gap can leave an activity badge stuck forever. End only this
 			// subscription so EventSource clears stale observations and reconnects.
 			delete(b.streams[user], ch)
 			close(ch)
@@ -196,7 +196,7 @@ func validState(update protocol.AgentStateChange) bool {
 		return false
 	}
 	switch update.State {
-	case protocol.AgentFailed, protocol.AgentRecovering, protocol.AgentRunning, protocol.AgentWaiting, protocol.AgentStopped, protocol.AgentCompacting:
+	case protocol.AgentFailed, protocol.AgentRecovering, protocol.AgentThinking, protocol.AgentResponding, protocol.AgentExecuting, protocol.AgentWaiting, protocol.AgentStopped, protocol.AgentCompacting:
 	default:
 		return false
 	}

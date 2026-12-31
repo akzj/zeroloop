@@ -218,7 +218,9 @@
   background: currentColor;
 }
 
-.agentState[data-state="running"] { color: #9bd3a9; }
+.agentState[data-state="thinking"] { color: #9fcaff; }
+.agentState[data-state="responding"] { color: #9bd3a9; }
+.agentState[data-state="executing"] { color: #f0c589; }
 .agentState[data-state="compacting"] { color: #c9b3fb; }
 .agentState[data-state="stopped"] { color: #f1a89f; }
 

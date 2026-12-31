@@ -12,10 +12,10 @@ func TestAgentStateOverflowEndsOnlySlowSubscription(t *testing.T) {
 	slow, detach := broker.subscribe(user)
 	fast, stop := broker.subscribe(user)
 	for i := 0; i <= cap(slow); i++ {
-		broker.publish(user, protocol.AgentStateChange{State: protocol.AgentRunning})
+		broker.publish(user, protocol.AgentStateChange{State: protocol.AgentThinking})
 		select {
 		case update, ok := <-fast:
-			if !ok || update.State != protocol.AgentRunning {
+			if !ok || update.State != protocol.AgentThinking {
 				t.Fatal("healthy subscriber lost update")
 			}
 		default:

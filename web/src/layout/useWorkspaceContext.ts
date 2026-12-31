@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { listWorkspaceContext, type AgentContext } from '../api'
 
-export function useWorkspaceContext(workspace: string, open: boolean, activity: string, running: boolean) {
+export function useWorkspaceContext(workspace: string, open: boolean, activity: string, active: boolean) {
   const [usage, setUsage] = useState(() => new Map<string, AgentContext>())
   useEffect(() => {
     if (!open) return
@@ -22,11 +22,11 @@ export function useWorkspaceContext(workspace: string, open: boolean, activity: 
       }
     }
     void refresh()
-    const timer = running ? window.setInterval(() => void refresh(), 5000) : undefined
+    const timer = active ? window.setInterval(() => void refresh(), 5000) : undefined
     return () => {
       controller.abort()
       window.clearInterval(timer)
     }
-  }, [workspace, open, activity, running])
+  }, [workspace, open, activity, active])
   return usage
 }

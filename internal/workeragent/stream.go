@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
+	"github.com/akzj/zeroloop/pkg/engine"
 )
 
 type previewPublisher interface {
@@ -105,6 +106,13 @@ func readModelStream(ctx context.Context, reader io.Reader, sink previewPublishe
 	if idle != nil {
 		defer idle.Stop()
 	}
+	responding := false
+	visible := func(delta string) {
+		if !responding && delta != "" {
+			responding = true
+			engine.SetResponding(ctx, true)
+		}
+	}
 	var draft strings.Builder
 	var item, attempt string
 	var index int
@@ -138,6 +146,7 @@ func readModelStream(ctx context.Context, reader io.Reader, sink previewPublishe
 			if native.done {
 				return json.Marshal(native.result)
 			}
+			visible(delta)
 			if delta != "" && updates != nil && native.content.Len() <= centerprotocol.MaxPreviewBytes {
 				if attempt == "" {
 					attempt = rand.Text()
@@ -182,7 +191,11 @@ func readModelStream(ctx context.Context, reader io.Reader, sink previewPublishe
 				item = ""
 			}
 		case "response.output_text.delta":
-			if item == "" || event.ItemID != item || event.Index != index || updates == nil {
+			if item == "" || event.ItemID != item || event.Index != index {
+				continue
+			}
+			visible(event.Delta)
+			if updates == nil {
 				continue
 			}
 			if draft.Len()+len(event.Delta) > centerprotocol.MaxPreviewBytes {

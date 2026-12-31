@@ -94,6 +94,16 @@ type Handler interface {
 // invocation and rejects a stopped run or a changed checkpoint.
 type UpdateContext func(ctx context.Context, input ModelInput, usage *modelcontext.Usage, apply func(summary string, remove []history.Seq) error)
 
+type responseContextKey struct{}
+
+// SetResponding marks the first visible assistant text, or resets on a new
+// inference attempt. Private reasoning and tool arguments are never previews.
+func SetResponding(ctx context.Context, responding bool) {
+	if report, ok := ctx.Value(responseContextKey{}).(func(bool)); ok {
+		report(responding)
+	}
+}
+
 type compactionContextKey struct{}
 type compactDelayKey struct{}
 

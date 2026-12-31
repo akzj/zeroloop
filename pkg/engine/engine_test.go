@@ -12,6 +12,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/workeragent/jsonstore"
 	"github.com/akzj/zeroloop/pkg/engine"
+	"github.com/akzj/zeroloop/protocol"
 )
 
 type modelInput struct {
@@ -348,6 +349,38 @@ func TestWaitBeforeToolDoesNotDispatch(t *testing.T) {
 	case delivery := <-dispatched:
 		t.Fatalf("dispatched invalid turn: %+v", delivery)
 	default:
+	}
+}
+
+func TestToolActivityMatchesSnapshotAndClearsOnStop(t *testing.T) {
+	states := make(chan protocol.AgentState, 8)
+	options := optionsFor(openStore(t, t.TempDir()), func(context.Context, modelInput) (engine.ModelOutput, error) {
+		return output(engine.Message{Kind: engine.ToolCall, ToolName: "tool", CallID: "1"}), nil
+	})
+	options.OnStateChange = func(c protocol.AgentStateChange) { states <- c.State }
+	options.Handler = handlerFunc(func(ctx context.Context, _ engine.AgentRef, _ engine.Delivery) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	eng := newEngine(t, options)
+	createAgent(t, eng, agent)
+	post(t, eng, agent, engine.Event{ID: "input", Kind: engine.UserMessage})
+	for _, want := range []protocol.AgentState{protocol.AgentThinking, protocol.AgentExecuting} {
+		if got := receive(t, states); got != want {
+			t.Fatalf("got %s, want %s", got, want)
+		}
+	}
+	st, err := eng.Status(t.Context(), agent)
+	must(t, err)
+	if st.Activity != protocol.AgentExecuting {
+		t.Fatalf("snapshot activity = %s", st.Activity)
+	}
+	must(t, eng.Stop(t.Context(), agent))
+	if got := receive(t, states); got != protocol.AgentStopped {
+		t.Fatalf("got %s", got)
+	}
+	if st := awaitState(t, eng, agent, engine.Stopped); st.Activity != "" {
+		t.Fatalf("stale activity = %s", st.Activity)
 	}
 }
 

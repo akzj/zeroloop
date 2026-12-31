@@ -610,11 +610,11 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		}
 	}
 	readFrame(": connected")
-	for _, state := range []string{"invalid", "running", "compacting", "waiting", "stopped"} {
+	for _, state := range []string{"invalid", "running", "thinking", "responding", "executing", "compacting", "waiting", "stopped"} {
 		if err := worker.PublishState(ctx, protocol.AgentStateChange{AgentRef: protocol.AgentRef{WorkspaceID: "ws1", AgentID: "agent"}, State: protocol.AgentState(state)}); err != nil {
 			t.Fatal(err)
 		}
-		if state != "invalid" {
+		if state != "invalid" && state != "running" {
 			readFrame("data: " + statusBody(state))
 		}
 	}

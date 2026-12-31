@@ -9,7 +9,7 @@ import type { AgentEvents } from '../layout/useAgentEvents'
 import { useCatalog } from '../layout/catalog'
 import { AgentExecutorDialog } from '../layout/AgentExecutorDialog'
 import { AgentStateBadge } from '../layout/AgentStateBadge'
-import { agentStateKey, type AgentState } from '../layout/useAgentStates'
+import { agentStateKey, hasLiveReply, type AgentState } from '../layout/useAgentStates'
 import styles from './Chat.module.css'
 import { checkViewerLogin } from '../viewerLogin'
 import { replyRows } from './transcript'
@@ -408,7 +408,7 @@ function MessageRow({ message, eager, viewer, workspace, agent, name, state, una
 }) {
   const [draft, setDraft] = useState('')
   const [complete, setComplete] = useState(false)
-  const live = !message && state === 'running'
+  const live = !message && hasLiveReply(state)
   useEffect(() => {
     if (!live) return
     return subscribeReply(viewer, workspace, agent, text => {

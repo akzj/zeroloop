@@ -156,6 +156,7 @@ func (m *guardedModel) request(ctx context.Context, in engine.ModelInput) (engin
 			}
 			return engine.ModelOutput{}, failure
 		}
+		engine.SetResponding(ctx, false)
 		delay := max(f.delay, 250*time.Millisecond<<(attempt-1))
 		slog.Warn("model.response", append(attrs, "retry_after_ms", delay.Milliseconds())...)
 		select {

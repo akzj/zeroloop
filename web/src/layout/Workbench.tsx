@@ -4,7 +4,7 @@ import { type Agent, type ToolCall } from '../api'
 import { toolCallProgress } from './toolCallProgress'
 import { loadCatalog, type Catalog, type WorkspaceRow } from './catalog'
 import { AgentStateBadge } from './AgentStateBadge'
-import { agentStateKey, useAgentStates, type AgentStates } from './useAgentStates'
+import { agentStateKey, hasLiveReply, useAgentStates, type AgentStates } from './useAgentStates'
 import styles from './Workbench.module.css'
 import { CreateAgentDialog } from './CreateAgentDialog'
 import { ToolPreviewCard } from './ToolPreviewCard'
@@ -140,8 +140,11 @@ function WorkspaceAgents({ workspace, agents, open, states, selectChat }: {
   states: AgentStates
   selectChat: () => void
 }) {
-  const activity = agents.map(agent => states[agentStateKey(workspace, agent.agent_id)] || '').join(',')
-  const usage = useWorkspaceContext(workspace, open && agents.length > 0, activity, activity.includes('running') || activity.includes('compacting'))
+  const activity = agents.map(agent => {
+    const state = states[agentStateKey(workspace, agent.agent_id)]
+    return hasLiveReply(state) ? 'active' : state
+  })
+  const usage = useWorkspaceContext(workspace, open && agents.length > 0, activity.join(','), activity.includes('active') || activity.includes('compacting'))
   if (!open) return null
   return (
     <ul className={styles.agents}>

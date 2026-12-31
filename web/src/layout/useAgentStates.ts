@@ -2,9 +2,13 @@ import { useEffect, useState } from 'react'
 import { agentSnapshots, type AgentSnapshot } from '../api'
 import type { WorkspaceRow } from './catalog'
 
-const states = ['running', 'waiting', 'stopped', 'compacting', 'recovering', 'failed', 'offline', 'unknown'] as const
+const states = ['thinking', 'responding', 'executing', 'waiting', 'stopped', 'compacting', 'recovering', 'failed', 'offline', 'unknown'] as const
 export type AgentState = typeof states[number]
 export type AgentStates = Record<string, AgentState>
+
+export function hasLiveReply(state?: AgentState) {
+  return state === 'thinking' || state === 'responding' || state === 'executing'
+}
 
 export function agentStateKey(workspace: string, agent: string) {
   return JSON.stringify([workspace, agent])
@@ -48,7 +52,7 @@ export function subscribeAgentStates(workspaces: string[], collapsed: Set<string
         const next = { ...prev }
         for (const item of result) {
           const key = agentStateKey(ws, item.agent_id)
-          if (item.workspace_id === ws && newer(prev[key], item, true)) next[key] = item
+          if (item.workspace_id === ws && states.includes(item.state) && newer(prev[key], item, true)) next[key] = item
         }
         return next
       })

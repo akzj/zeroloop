@@ -17,6 +17,7 @@ import (
 	"github.com/akzj/zeroloop/pkg/engine"
 	"github.com/akzj/zeroloop/pkg/engine/history"
 	"github.com/akzj/zeroloop/pkg/engine/modelcontext"
+	"github.com/akzj/zeroloop/protocol"
 )
 
 type temporaryModelError struct{}
@@ -309,6 +310,12 @@ func TestWaitDeliveryLostAck(t *testing.T) {
 		defer eng.Close(t.Context())
 		createAgent(t, eng, agent)
 		post(t, eng, agent, engine.Event{ID: "start", Kind: engine.UserMessage})
+		synctest.Wait()
+		retry, err := eng.Status(t.Context(), agent)
+		must(t, err)
+		if retry.Activity != protocol.AgentWaiting || retry.Deliveries != 1 {
+			t.Fatalf("deferred delivery: %+v", retry)
+		}
 		time.Sleep(4 * time.Second)
 		synctest.Wait()
 		st, err := eng.Status(t.Context(), agent)

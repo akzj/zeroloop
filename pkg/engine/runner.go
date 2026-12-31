@@ -111,6 +111,7 @@ func (e *engine) runDispatched(ref AgentRef, a *agent) {
 	}
 	a.cancel()
 	a.cancel = nil
+	a.activity = ""
 }
 
 // claim acquires ownership with the same lock used by mailbox and lifecycle operations.
@@ -162,7 +163,9 @@ func (e *engine) claim(ref AgentRef, a *agent) (context.Context, bool) {
 	}
 	ctx, cancel := context.WithCancel(e.ctx)
 	a.cancel = cancel
-	e.reportState(ref, protocol.AgentRunning)
+	if len(cp.Deliveries) == 0 && !cp.CompactOnly && !cp.WaitAfterDelivery {
+		e.setActivityLocked(ref, a, protocol.AgentThinking)
+	}
 	return context.WithValue(ctx, budgetKey{}, &budgetState{started: cp.RunStarted}), true
 }
 
@@ -241,8 +244,20 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 		}
 		input.ManualCompact = false
 		input.Turn = turn
+		activity := func(responding bool) {
+			state := protocol.AgentThinking
+			if responding {
+				state = protocol.AgentResponding
+			}
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if ctx.Err() == nil {
+				e.setActivityLocked(ref, a, state)
+			}
+		}
+		activity(false)
 		generationStart := time.Now()
-		output, err := e.options.Model.Generate(ctx, input)
+		output, err := e.options.Model.Generate(context.WithValue(ctx, responseContextKey{}, activity), input)
 		output.ModelDuration = time.Since(generationStart)
 		if BudgetPaused(ctx) {
 			return ErrInvalidState
@@ -330,14 +345,14 @@ func (e *engine) updateContext(ctx context.Context, ref AgentRef, a *agent, reco
 			return
 		}
 		compacting = active
-		a.compacting = active
+
 		if ctx.Err() != nil {
 			return
 		}
 		if active {
-			e.reportState(ref, protocol.AgentCompacting)
+			e.setActivityLocked(ref, a, protocol.AgentCompacting)
 		} else {
-			e.reportState(ref, protocol.AgentRunning)
+			a.activity = ""
 		}
 	}
 	defer setCompacting(false)
@@ -611,6 +626,15 @@ func (e *engine) deliver(ctx context.Context, ref AgentRef, a *agent, replay boo
 			}
 		}
 		queue := e.deliveryBatch(record.Checkpoint.Deliveries)
+		activity := protocol.AgentResponding
+		if queue[0].Message.Kind == ToolCall {
+			activity = protocol.AgentExecuting
+		}
+		a.mu.Lock()
+		if ctx.Err() == nil {
+			e.setActivityLocked(ref, a, activity)
+		}
+		a.mu.Unlock()
 		if len(queue) == 1 {
 			if err := e.dispatchDelivery(ctx, ref, a, queue[0]); err != nil {
 				return err

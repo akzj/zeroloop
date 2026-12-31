@@ -13,17 +13,18 @@ import (
 )
 
 type Entry struct {
-	CAFile        string `json:"ca_file,omitempty"`
-	Model         string `json:"model"`
-	BaseURL       string `json:"base_url"`
-	ContextWindow int64  `json:"context_window"`
-	AutoCompact   int64  `json:"auto_compact_limit"`
-	Effort        string `json:"reasoning_effort"`
+	DeepSeek      *sp.DeepSeekOptions `json:"deepseek,omitempty"`
+	CAFile        string              `json:"ca_file,omitempty"`
+	Model         string              `json:"model"`
+	BaseURL       string              `json:"base_url"`
+	ContextWindow int64               `json:"context_window"`
+	AutoCompact   int64               `json:"auto_compact_limit"`
+	Effort        string              `json:"reasoning_effort"`
 }
 type Catalog map[string]Entry
 
 func (e Entry) WireAPI() string {
-	if e.Model == sp.DeepSeekFlashModel {
+	if sp.IsDeepSeekModel(e.Model) {
 		return "messages"
 	}
 	return "responses"
@@ -32,7 +33,7 @@ func (e Entry) WireAPI() string {
 // Template contains only fields that users can copy into a profile.
 func (e Entry) Template() sp.LLMProfile {
 	return sp.LLMProfile{Model: e.Model, BaseURL: e.BaseURL, WireAPI: e.WireAPI(), ModelSettings: sp.ModelSettings{
-		Effort: e.Effort, ContextWindow: e.ContextWindow, AutoCompact: e.AutoCompact}}
+		DeepSeek: e.DeepSeek, Effort: e.Effort, ContextWindow: e.ContextWindow, AutoCompact: e.AutoCompact}}
 }
 
 func (c Catalog) MatchesPreset(id, base, api string) bool {
@@ -80,7 +81,7 @@ func Load(path string) (Catalog, error) {
 		} else {
 			allowed = append(allowed, "off", "max")
 		}
-		if !slices.Contains(allowed, e.Effort) {
+		if !e.DeepSeek.ValidFor(e.WireAPI()) || !slices.Contains(allowed, e.Effort) {
 			return nil, bad
 		}
 		e.BaseURL = strings.TrimRight(e.BaseURL, "/")

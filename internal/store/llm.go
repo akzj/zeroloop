@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -39,6 +40,7 @@ func (j *JSON) Profiles(ctx context.Context, q sp.ProfileQuery) (out sp.ProfileR
 		if !ok || p.Model != a.Model || p.ID != a.ProfileID {
 			return out, sp.ErrNotFound
 		}
+		p.LLMProfile = p.LLMProfile.Clone()
 		p.Sealed = slices.Clone(p.Sealed)
 		out.Selected = &p
 		out.Owner = ws.Owner
@@ -54,7 +56,7 @@ func (j *JSON) Profiles(ctx context.Context, q sp.ProfileQuery) (out sp.ProfileR
 			return out, sp.ErrInvalid
 		}
 		if old, ok := profiles[p.ID]; ok {
-			if old.LLMProfile != p.LLMProfile {
+			if !reflect.DeepEqual(old.LLMProfile, p.LLMProfile) {
 				return out, sp.ErrConflict
 			}
 		} else if len(profiles) >= 64 {
@@ -65,7 +67,7 @@ func (j *JSON) Profiles(ctx context.Context, q sp.ProfileQuery) (out sp.ProfileR
 		maps.Copy(next.LLMProfiles, j.state.LLMProfiles)
 		copyProfiles := make(map[string]sp.StoredProfile)
 		maps.Copy(copyProfiles, profiles)
-		copyProfiles[p.ID] = sp.StoredProfile{LLMProfile: p.LLMProfile, Sealed: slices.Clone(p.Sealed)}
+		copyProfiles[p.ID] = sp.StoredProfile{LLMProfile: p.LLMProfile.Clone(), Sealed: slices.Clone(p.Sealed)}
 		next.LLMProfiles[key] = copyProfiles
 		if err = j.publish(next); err != nil {
 			return out, err
@@ -74,7 +76,7 @@ func (j *JSON) Profiles(ctx context.Context, q sp.ProfileQuery) (out sp.ProfileR
 	}
 	out.Profiles = make([]sp.LLMProfile, 0, len(profiles))
 	for _, p := range profiles {
-		out.Profiles = append(out.Profiles, p.LLMProfile)
+		out.Profiles = append(out.Profiles, p.LLMProfile.Clone())
 	}
 	slices.SortFunc(out.Profiles, func(a, b sp.LLMProfile) int { return strings.Compare(a.ID, b.ID) })
 	return out, nil

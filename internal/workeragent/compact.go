@@ -388,7 +388,7 @@ func (c *compactRun) request(ctx context.Context, params responses.ResponseNewPa
 		if c.phase == "intent" {
 			messages = dsIntentMessages(messages, params.Instructions.Value)
 		}
-		r, err := c.flash.call(ctx, dsRequest{Model: c.model, MaxTokens: params.MaxOutputTokens.Value, System: params.Instructions.Value, Messages: messages, Thinking: map[string]string{"type": "disabled"}})
+		r, err := c.flash.call(ctx, c.ref, dsRequest{Model: c.model, MaxTokens: params.MaxOutputTokens.Value, System: params.Instructions.Value, Messages: messages, Thinking: map[string]string{"type": "disabled"}})
 		stop := r.Stop
 		switch stop {
 		case "end_turn", "stop_sequence", "tool_use", "max_tokens":

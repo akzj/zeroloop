@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import styles from './Page.module.css'
 import { api, type Login } from '../api'
 import form from './Chat.module.css'
-import { available, profileFields, useProfiles, path, type Directory, type Profile, type Profiles } from './useProfiles'
+import { available, deepSeekOptions, profileFields, useProfiles, path, type Directory, type Profile, type Profiles } from './useProfiles'
 
 export function ProfileSelect({ profiles, busy, onManage }: { profiles: Profiles; busy?: boolean; onManage?: () => void }) {
   const { data, selected, select, error } = profiles
@@ -53,13 +53,20 @@ function ProfileFields({ data, editing }: { data: Directory; editing?: Profile }
   const chat = wire === 'chat'
   const efforts = wire === 'messages' ? ['off', 'low', 'high', 'max'] : ['low', 'medium', 'high', 'xhigh']
   const endpoint = base.trim().replace(/\/+$/, '')
+  const [fill, setFill] = useState(0)
+  function applyTemplate(t?: typeof original) {
+    setValues(profileFields(t))
+    setFill(n => n + 1)
+  }
+  const ds = values.deepseek
+  const flash = ['deepseek-flash', 'deepseek-v4.1-flash'].includes(model.trim())
   const max = Number(windowSize) || 0
   return <>
     {!editing && templates.length > 0 && <div className={styles.quickFill}>
       <span>Quick fill</span>
       {templates.map(t => <button className={form.button} type="button" key={t.model}
-        onClick={() => setValues(profileFields(t))}>{t.model}</button>)}
-      <button type="button" className={form.button} onClick={() => setValues(profileFields())}>Clear settings</button>
+        onClick={() => applyTemplate(t)}>{t.model}</button>)}
+      <button type="button" className={form.button} onClick={() => applyTemplate()}>Clear settings</button>
     </div>}
     <label className={form.label}>Profile name
       <input className={form.input} name="profile" required defaultValue={editing?.id} readOnly={!!editing}
@@ -101,12 +108,45 @@ function ProfileFields({ data, editing }: { data: Directory; editing?: Profile }
         value={chat ? '' : limit} placeholder={chat ? 'Unavailable for Chat Completions' : '0 disables auto compaction'}
         onChange={e => change({ limit: e.target.value })} />
     </label>
+    {wire === 'messages' && <fieldset key={fill} className={styles.deepseek} disabled={!!editing}>
+      <legend>DeepSeek Messages</legend>
+      <label className={form.label}>Image input
+        <select className={form.input} name="image_input" defaultValue={String(ds?.image_input ?? '')}>
+          <option value="">Auto ({flash ? 'on' : 'off'})</option>
+          <option value="true">On</option><option value="false">Off</option>
+        </select>
+      </label>
+      <label className={form.label}>Harness headers
+        <select className={form.input} name="harness_headers" defaultValue={String(ds?.harness_headers ?? true)}>
+          <option value="true">On (anonymous IDs)</option><option value="false">Off</option>
+        </select>
+      </label>
+      <label className={form.label}>Max output tokens
+        <input className={form.input} type="number" min={1} max={256000} name="max_tokens" defaultValue={ds?.max_tokens}
+          placeholder={flash || model.trim() === 'deepseek-v4-pro' ? '256000' : '32768'} />
+      </label>
+      <label className={form.label}>Temperature
+        <input className={form.input} type="number" min={0} max={2} step="any" name="temperature" defaultValue={ds?.temperature} placeholder="Provider default" />
+      </label>
+      <label className={form.label}>Stream idle timeout (ms)
+        <input className={form.input} type="number" min={1} max={86400000} name="stream_idle_timeout_ms" defaultValue={ds?.stream_idle_timeout_ms} placeholder="300000" />
+      </label>
+      <label className={form.label}>Images per request
+        <input className={form.input} type="number" min={1} max={600} name="max_images_per_request" defaultValue={ds?.max_images_per_request} placeholder="600" />
+      </label>
+      <label className={form.label}>Inline image budget (bytes)
+        <input className={form.input} type="number" min={1} max={20971520} name="max_inline_request_image_bytes" defaultValue={ds?.max_inline_request_image_bytes} placeholder="20971520" />
+      </label>
+      <label className={form.label}>Stop sequences
+        <textarea className={form.input} name="stop_sequences" rows={2} defaultValue={ds?.stop_sequences?.join('\n')} placeholder="One per line" />
+      </label>
+    </fieldset>}
     <label className={form.label}>API key
       <input key={wire + endpoint} className={form.input} name="key" type="password" autoComplete="new-password" maxLength={3072} required />
     </label>
     <small className={styles.endpointHint}>
       {chat && <>Chat Completions does not support automatic compaction. </>}
-      {endpoint && <>Your API key and conversation will be sent to <code>{endpoint}{suffixes[wire]}</code>.</>}
+      {endpoint && <>Your API key and conversation will be sent to <code>{endpoint}{wire === 'messages' && endpoint.endsWith('/anthropic') ? '/v1' : ''}{suffixes[wire]}</code>.</>}
     </small>
   </>
 }
@@ -131,7 +171,7 @@ export function ProfileSettings({ profiles }: { profiles: Profiles }) {
     const base = String(values.get('base_url') ?? '').trim().replace(/\/+$/, '')
     const wire = values.get('wire_api')
     const route = editing ?? {
-      base_url: base, wire_api: wire, reasoning_effort: values.get('reasoning_effort'),
+      base_url: base, wire_api: wire, deepseek: deepSeekOptions(values), reasoning_effort: values.get('reasoning_effort'),
       context_window: Number(values.get('context_window')), auto_compact_limit: Number(values.get('auto_compact_limit')),
     }
     if (!editing && data?.profiles.some(p => p.id === id)) {

@@ -28,6 +28,7 @@ import (
 	"github.com/akzj/zeroloop/internal/noderenewal"
 	"github.com/akzj/zeroloop/internal/servicehttp"
 	"github.com/akzj/zeroloop/internal/storeclient"
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/internal/telemetry"
 	"github.com/akzj/zeroloop/internal/workeragent"
 	"github.com/akzj/zeroloop/internal/workeragent/centerworker"
@@ -257,16 +258,17 @@ func loadSignKey(path string) (ed25519.PrivateKey, error) {
 const maxConfigBytes = 16 << 10
 
 type configFile struct {
-	Profile                string `json:"model_profile"`
-	ReasoningEffort        string `json:"model_reasoning_effort"`
-	IntentEnabled          *bool  `json:"intent_enabled"`
-	PromptCacheBreakpoints *bool  `json:"prompt_cache_breakpoints"`
-	BaseURL                string `json:"base_url"`
-	Model                  string `json:"model"`
-	Provider               string `json:"provider"`
-	APIKeyEnv              string `json:"api_key_env"`
-	CAFile                 string `json:"ca_file"`
-	TimeoutSeconds         int    `json:"timeout_seconds"`
+	DeepSeek               *storeprotocol.DeepSeekOptions `json:"deepseek"`
+	Profile                string                         `json:"model_profile"`
+	ReasoningEffort        string                         `json:"model_reasoning_effort"`
+	IntentEnabled          *bool                          `json:"intent_enabled"`
+	PromptCacheBreakpoints *bool                          `json:"prompt_cache_breakpoints"`
+	BaseURL                string                         `json:"base_url"`
+	Model                  string                         `json:"model"`
+	Provider               string                         `json:"provider"`
+	APIKeyEnv              string                         `json:"api_key_env"`
+	CAFile                 string                         `json:"ca_file"`
+	TimeoutSeconds         int                            `json:"timeout_seconds"`
 }
 
 func cacheBreakpointsEnabled(provider string, configured *bool) bool {
@@ -301,6 +303,7 @@ func readConfig(path string) (workeragent.Config, error) {
 		c.CAFile = filepath.Join(filepath.Dir(path), c.CAFile)
 	}
 	cfg = workeragent.Config{
+		DeepSeek:               c.DeepSeek,
 		Profile:                c.Profile,
 		IntentEnabled:          c.IntentEnabled == nil || *c.IntentEnabled,
 		PromptCacheBreakpoints: cacheBreakpointsEnabled(c.Provider, c.PromptCacheBreakpoints),

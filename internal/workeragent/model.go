@@ -33,6 +33,7 @@ const (
 )
 
 type Config struct {
+	DeepSeek                                    *storeprotocol.DeepSeekOptions
 	Catalog                                     llmcatalog.Catalog
 	RouteProfiles                               bool
 	bound, checkEndpoint                        bool
@@ -71,7 +72,7 @@ func directModel(c Config) (engine.Model, engine.UpdateContext, func(), error) {
 		Intent:        c.IntentEnabled,
 		Communication: c.ToolHTTP != nil,
 		Jobs:          c.Jobs != nil,
-		Images:        c.Images != nil,
+		Images:        c.Images != nil && (c.Profile != DeepSeekProfile || c.dsImages()),
 	}
 	return providerModel(c, env.Instructions(""))
 }
@@ -83,6 +84,9 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 	u, err := servicehttp.HTTPS(c.BaseURL)
 	if err != nil || u.RawPath != "" || strings.TrimSpace(c.Model) == "" || len(c.Model) > 256 {
 		return nil, nil, nil, errors.New("an explicit HTTPS model base URL and model name are required")
+	}
+	if d := c.DeepSeek; d != nil && d.StreamIdleTimeoutMS > 0 {
+		c.IdleTimeout = time.Duration(d.StreamIdleTimeoutMS) * time.Millisecond
 	}
 	if c.Timeout < 0 || c.Timeout > 4*time.Minute || c.IdleTimeout < 0 || (c.Timeout == 0 && c.IdleTimeout == 0) {
 		return nil, nil, nil, errors.New("invalid model request or idle timeout")
@@ -140,13 +144,32 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 			effort = "high"
 		}
 		request := dsRequest{Model: c.Model, System: instructions, Tools: dsTools(c), MaxTokens: 32768, Stream: true, Thinking: map[string]string{"type": "enabled"}, Output: map[string]string{"effort": effort}}
+		if storeprotocol.IsDeepSeekModel(c.Model) {
+			request.MaxTokens = 256000
+		}
+		harness := true
+		if d := c.DeepSeek; d != nil {
+			if d.MaxTokens > 0 {
+				request.MaxTokens = d.MaxTokens
+			}
+			request.Temperature = d.Temperature
+			request.StopSequences = d.StopSequences
+			if d.HarnessHeaders != nil {
+				harness = *d.HarnessHeaders
+			}
+		}
 		if effort == "off" {
 			request.Thinking["type"] = "disabled"
 			request.Output = nil
 		}
-		agent := &dsModel{client: client, endpoint: u.String() + "messages", key: apiKey, request: request}
+		base := u.String()
+		if strings.HasSuffix(u.Path, "/anthropic/") {
+			base += "v1/"
+		}
+		agent := &dsModel{budget: newDSImageBudget(c.DeepSeek), images: c.dsImages(), harness: harness, client: client, endpoint: base + "messages", key: apiKey, request: request}
 		model = agent
 		fork := *agent
+		fork.compact = true
 		fork.client = &http.Client{Transport: transport, CheckRedirect: client.CheckRedirect}
 		update = providerCompactHook(c, nil, nil, &fork)
 	} else if c.Provider == "chat" {

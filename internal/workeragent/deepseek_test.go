@@ -70,6 +70,9 @@ func TestDeepSeekProfile(t *testing.T) {
 			return
 		}
 		n := count.Add(1)
+		if r.Header.Get("x-deepseek-harness-user-id") == "" || r.Header.Get("x-deepseek-harness-session-id") == "" || (r.Header.Get("x-deepseek-harness-compact") == "1") != (n > 2) {
+			t.Error("missing or incorrect harness headers")
+		}
 		if n <= 2 {
 			if !req.Stream || req.Output["effort"] != "high" || req.Thinking["type"] != "enabled" || req.MaxTokens != 32768 || len(req.Tools) < 3 {
 				t.Error("bad DSH profile")
@@ -221,5 +224,58 @@ func TestFlashProjectionDropsOldPrivateStateAcrossTurns(t *testing.T) {
 	after := string(projectDeepSeekState(raw, []history.Seq{1}))
 	if strings.Contains(after, "private-marker") || !strings.Contains(after, "read") {
 		t.Fatal("invalid context projection")
+	}
+}
+
+func TestDeepSeekPriorImages(t *testing.T) {
+	m := dsModel{images: true, budget: dsImageBudget{count: 1, bytes: 3}}
+	entries := []history.Entry{
+		{Seq: 1, Message: protocol.Message{Kind: protocol.UserMessage, Payload: json.RawMessage(`{"text":"prior","input_images":["data:image/png;base64,YWJj"]}`)}},
+		{Seq: 2, Message: protocol.Message{Kind: protocol.ToolResult, Payload: json.RawMessage(`{"text":"latest","input_images":["data:image/png;base64,ZGVm"]}`)}},
+	}
+	if _, err := m.projectImages(entries, 0); err == nil {
+		t.Fatal("new images silently omitted")
+	}
+	blocks, err := m.projectImages(entries, 1)
+	if err != nil || len(blocks[1]) != 1 || !strings.Contains(blocks[1][0].Text, "prior") || len(blocks[2]) != 2 || blocks[2][1].Source.Data != "ZGVm" {
+		t.Fatal("wrong image projection")
+	}
+	if !strings.Contains(string(entries[0].Payload), "YWJj") {
+		t.Fatal("history changed")
+	}
+}
+
+func TestDeepSeekHarnessDefaults(t *testing.T) {
+	c := Config{Model: "deepseek-flash", Provider: "messages", Profile: DeepSeekProfile, BaseURL: "https://example.test/anthropic", IdleTimeout: time.Minute}
+	model, _, closeModel, err := directModel(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeModel()
+	m := model.(conversationModel).Model.(*dsModel)
+	if !m.images || m.request.MaxTokens != 256000 || m.endpoint != "https://example.test/anthropic/v1/messages" {
+		t.Fatal("incorrect Flash defaults")
+	}
+	headers := func(agent string) http.Header {
+		h := http.Header{}
+		m.harnessHeaders(h, protocol.AgentRef{WorkspaceID: "private-workspace", AgentID: protocol.AgentID(agent)}, false)
+		return h
+	}
+	a, b := headers("a"), headers("b")
+	if a.Get("x-deepseek-harness-user-id") == "" || a.Get("x-deepseek-harness-user-id") != b.Get("x-deepseek-harness-user-id") || a.Get("x-deepseek-harness-session-id") == b.Get("x-deepseek-harness-session-id") || !reflect.DeepEqual(a, headers("a")) || strings.Contains(fmt.Sprint(a), "private-workspace") {
+		t.Fatal("unexpected harness scope")
+	}
+	in := compactFixture()
+	in.History = imageTestHistory{
+		{Seq: 1, Message: protocol.Message{Kind: protocol.ToolCall, CallID: "tool", ToolName: "read", Payload: json.RawMessage(`{}`)}},
+		{Seq: 2, Message: protocol.Message{Kind: protocol.ToolResult, CallID: "tool", Payload: json.RawMessage(`{"text":"caption","input_images":["data:image/png;base64,YWJj"]}`)}},
+	}
+	messages, _, err := m.replay(t.Context(), in, true)
+	if err != nil || len(messages) != 2 || len(messages[1].Content) != 1 {
+		t.Fatal("tool replay", err)
+	}
+	block := messages[1].Content[0]
+	if block.Type != "tool_result" || len(block.Content) != 2 || block.Content[1].Type != "image" || block.Content[0].Text != "caption" {
+		t.Fatal("missing tool image")
 	}
 }

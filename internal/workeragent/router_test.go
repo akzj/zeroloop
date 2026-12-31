@@ -134,6 +134,10 @@ func TestManualModelRoutes(t *testing.T) {
 	for _, wire := range []string{"chat", "responses", "messages"} {
 		t.Run(wire, func(t *testing.T) {
 			b := sp.ModelBinding{Model: alias, BaseURL: "https://proxy.example/prefix/v1", WireAPI: wire, APIKey: "fixture", ModelSettings: sp.ModelSettings{Effort: "low"}}
+			if wire == "messages" {
+				off, zero := false, 0.0
+				b.DeepSeek = &sp.DeepSeekOptions{MaxTokens: 12345, Temperature: &zero, StopSequences: []string{"done"}, HarnessHeaders: &off}
+			}
 			c, err := r.customConfig(b)
 			if err != nil || !c.checkEndpoint || c.APIKeyEnv != "" || c.CAFile != "" || c.Model != alias || c.BaseURL != b.BaseURL {
 				t.Fatal("incorrect custom config", err)
@@ -141,10 +145,13 @@ func TestManualModelRoutes(t *testing.T) {
 			// Exercise the actual SDK against an isolated local TLS fixture.
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				var in struct {
-					Model     string
-					Reasoning struct{ Effort string }
-					Effort    string                  `json:"reasoning_effort"`
-					Output    struct{ Effort string } `json:"output_config"`
+					MaxTokens   int64 `json:"max_tokens"`
+					Temperature *float64
+					Stop        []string `json:"stop_sequences"`
+					Model       string
+					Reasoning   struct{ Effort string }
+					Effort      string                  `json:"reasoning_effort"`
+					Output      struct{ Effort string } `json:"output_config"`
 				}
 				if json.NewDecoder(req.Body).Decode(&in) != nil || in.Model != alias {
 					t.Error("model alias changed")
@@ -154,6 +161,9 @@ func TestManualModelRoutes(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				if wire == "messages" {
+					if in.MaxTokens != 12345 || in.Temperature == nil || *in.Temperature != 0 || len(in.Stop) != 1 || in.Stop[0] != "done" || req.Header.Get("x-deepseek-harness-session-id") != "" {
+						t.Error("DeepSeek options lost")
+					}
 					if req.Header.Get("x-api-key") != "fixture" || req.Header.Get("Authorization") != "" {
 						t.Error("incorrect messages headers")
 					}
@@ -284,5 +294,50 @@ func TestCustomAdapterCacheReuseAndBound(t *testing.T) {
 	r.close()
 	if r.custom != nil || r.customSeq != nil {
 		t.Fatal("cache not released")
+	}
+}
+
+func TestDeepSeekSettingsCache(t *testing.T) {
+	b := sp.ModelBinding{Model: "deepseek-flash", WireAPI: "messages", BaseURL: "https://example.com/v1"}
+	b.DeepSeek = &sp.DeepSeekOptions{StopSequences: []string{"done"}}
+	key := customRoute(b)
+	b.DeepSeek = &sp.DeepSeekOptions{StopSequences: []string{"done"}}
+	if customRoute(b) != key {
+		t.Fatal("equivalent profiles missed cache")
+	}
+	b.DeepSeek.StopSequences[0] = "other"
+	if customRoute(b) == key {
+		t.Fatal("different stop sequences shared an adapter")
+	}
+}
+
+func TestDeepSeekImagesAndLimits(t *testing.T) {
+	if !(Config{Model: "deepseek-flash"}).dsImages() || (Config{Model: "deepseek-v4-pro"}).dsImages() {
+		t.Fatal("model capabilities")
+	}
+	on := true
+	cfg := Config{Model: "alias", DeepSeek: &sp.DeepSeekOptions{ImageInput: &on, MaxImagesPerRequest: 1, MaxInlineRequestImageBytes: 3}}
+	if !cfg.dsImages() {
+		t.Fatal("custom image capability ignored")
+	}
+	b := newDSImageBudget(cfg.DeepSeek)
+	payload := []string{"data:image/jpeg;base64,YWJj"}
+	blocks, err := b.blocks(payload, "", true)
+	if err != nil || len(blocks) != 1 || blocks[0].Source == nil || blocks[0].Source.MediaType != "image/jpeg" {
+		t.Fatal("image only request")
+	}
+	if _, err = b.blocks(payload, "", true); !errors.Is(err, errImage) {
+		t.Fatal("accepted oversized request")
+	}
+	blocks, err = b.blocks(payload, "", false)
+	if err != nil || len(blocks) != 1 || blocks[0].Source != nil || blocks[0].Type != "text" {
+		t.Fatal("image sent to text profile")
+	}
+	for _, url := range []string{"https://external.example/image", "data:image/png;base64,!!!!", "data:image/png;base64,YWJjZA=="} {
+		b = newDSImageBudget(cfg.DeepSeek)
+		data := []string{url}
+		if _, err = b.blocks(data, "", true); !errors.Is(err, errImage) {
+			t.Fatal("accepted invalid or oversized image")
+		}
 	}
 }

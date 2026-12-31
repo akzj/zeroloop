@@ -90,7 +90,7 @@ func TestDeepSeekPromptIsolation(t *testing.T) {
 	before := env.Instructions("")
 	env.DeepSeek = true
 	got := env.Instructions("")
-	for _, phrase := range []string{"final_answer", "Codex", "commentary", "Images are user-provided"} {
+	for _, phrase := range []string{"final_answer", "Codex", "commentary"} {
 		if strings.Contains(got, phrase) {
 			t.Errorf("unexpected %s", phrase)
 		}
@@ -100,6 +100,14 @@ func TestDeepSeekPromptIsolation(t *testing.T) {
 			t.Errorf("missing %s", phrase)
 		}
 	}
+	if !strings.Contains(got, images) {
+		t.Error("missing image guidance")
+	}
+	env.Images = false
+	if strings.Contains(env.Instructions(""), images) {
+		t.Error("unexpected image guidance for text profile")
+	}
+	env.Images = true
 	env.DeepSeek = false
 	if before != env.Instructions("") || !strings.HasPrefix(before, astraBehavior) {
 		t.Fatal("Astra prompt changed")

@@ -47,7 +47,7 @@ Worker 顶层的 `model_profile` 决定行为，`model` 仍为上游模型 ID。
 
 ### DeepSeek Harness 行为
 
-本机 Flash 配置 `deploy/dev/deepseek.toml` 已被 Git 忽略，使用 `model_profile = "deepseek"`。TOML 的 `wire_api` 或 JSON 的 `provider` 设置为 `messages`。模型是 `deepseek-v4-flash`，在所选 provider 的 `base_url` 中填写已授权的 HTTPS 代理地址，密钥读取环境变量 `OPENAI_API_KEY`。普通推理使用 `POST /v1/messages`、`anthropic-version: 2023-06-01`、`x-api-key`、流式响应和 `max_tokens=32768`。与 DSH headless 的主推理一致，`model_reasoning_effort` 支持 `off`、`low`、`high`、`max`，默认 `high`。关闭思考时省略 `output_config`。请关闭 Responses 缓存断点。
+本机 Flash 配置 `deploy/dev/deepseek.toml` 已被 Git 忽略，使用 `model_profile = "deepseek"`。TOML 的 `wire_api` 或 JSON 的 `provider` 设置为 `messages`。模型是 `deepseek-v4-flash`，在所选 provider 的 `base_url` 中填写已授权的 HTTPS 代理地址，密钥读取环境变量 `OPENAI_API_KEY`。普通推理使用 `POST /v1/messages`、`anthropic-version: 2023-06-01`、`x-api-key`、流式响应。旧别名 `deepseek-v4-flash` 默认使用 `max_tokens=32768`，新版 `deepseek-flash` 默认支持图片并使用 `max_tokens=256000`，详见 [DeepSeek Messages 配置](LLM-PROFILES.md#deepseek-messages)。与 DSH headless 的主推理一致，`model_reasoning_effort` 支持 `off`、`low`、`high`、`max`，默认 `high`。关闭思考时省略 `output_config`。请关闭 Responses 缓存断点。
 
 [DSH 0.4.0-rc.2](https://github.com/deepseek-ai/deepseek-harness) 的 headless 配置按可用工具组合提示词。Worker 结合实际授权和远程执行方式构建提示，在首条用户输入附加工作环境说明。只声明 Worker 可以执行的工具。使用工具时，随调用产生的文字作为进展，无工具的回答交付后暂停。
 

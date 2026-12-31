@@ -6,6 +6,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/internal/workeragent"
 	"github.com/pelletier/go-toml/v2"
 )
@@ -14,15 +15,16 @@ import (
 const defaultCodexIdleTimeout = 300 * time.Second
 
 type codexConfig struct {
-	Profile                string `toml:"model_profile"`
-	IntentEnabled          *bool  `toml:"intent_enabled"`
-	PromptCacheBreakpoints *bool  `toml:"prompt_cache_breakpoints"`
-	CompactSeconds         int64  `toml:"model_compact_timeout_seconds"`
-	Model                  string `toml:"model"`
-	Provider               string `toml:"model_provider"`
-	ReasoningEffort        string `toml:"model_reasoning_effort"`
-	ContextWindow          int64  `toml:"model_context_window"`
-	AutoCompactLimit       int64  `toml:"model_auto_compact_token_limit"`
+	DeepSeek               *storeprotocol.DeepSeekOptions `toml:"deepseek"`
+	Profile                string                         `toml:"model_profile"`
+	IntentEnabled          *bool                          `toml:"intent_enabled"`
+	PromptCacheBreakpoints *bool                          `toml:"prompt_cache_breakpoints"`
+	CompactSeconds         int64                          `toml:"model_compact_timeout_seconds"`
+	Model                  string                         `toml:"model"`
+	Provider               string                         `toml:"model_provider"`
+	ReasoningEffort        string                         `toml:"model_reasoning_effort"`
+	ContextWindow          int64                          `toml:"model_context_window"`
+	AutoCompactLimit       int64                          `toml:"model_auto_compact_token_limit"`
 	Providers              map[string]struct {
 		StreamIdleTimeoutMS *int64 `toml:"stream_idle_timeout_ms"`
 		BaseURL             string `toml:"base_url"`
@@ -70,6 +72,7 @@ func readCodexConfig(path string) (workeragent.Config, error) {
 		limit = c.ContextWindow - c.ContextWindow/10
 	}
 	cfg = workeragent.Config{
+		DeepSeek:               c.DeepSeek,
 		Profile:                c.Profile,
 		IntentEnabled:          c.IntentEnabled == nil || *c.IntentEnabled,
 		PromptCacheBreakpoints: cacheBreakpointsEnabled(p.WireAPI, c.PromptCacheBreakpoints),

@@ -679,6 +679,18 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	if !bytes.Contains(templates, []byte(`"templates"`)) || !bytes.Contains(templates, []byte("https://gpt.example/v1")) || bytes.Contains(templates, []byte("ca_file")) || bytes.Contains(templates, []byte(`"id":""`)) {
 		t.Fatal("invalid templates")
 	}
+	ds := `{"id":"flash","model":"deepseek-flash","wire_api":"messages","base_url":"https://ds.example/anthropic","deepseek":{"max_tokens":2048,"temperature":0,"image_input":true,"stop_sequences":["stop"],"harness_headers":false},"api_key":"fixture-ds"}`
+	doJSON(ownerClient, http.MethodPut, profiles, strings.Replace(ds, "messages", "responses", 1), 400)
+	doJSON(ownerClient, http.MethodPut, profiles, strings.Replace(ds, "2048", "256001", 1), 400)
+	doJSON(ownerClient, http.MethodPut, profiles, ds, 200)
+	doJSON(ownerClient, http.MethodPut, profiles, strings.Replace(ds, "fixture-ds", "replacement-ds", 1), 200)
+	doJSON(ownerClient, http.MethodPut, profiles, strings.Replace(ds, "2048", "2049", 1), 409)
+	doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces/ws1/agents", `{"id":"flash","name":"flash","llm_profile_id":"flash"}`, 200)
+	rawDS := doJSON(workerHTTP, http.MethodPost, "https://"+cfg.Worker.Address+"/v1/llm-binding", `{"workspace_id":"ws1","agent_id":"flash"}`, 200)
+	var dsBinding storeprotocol.ModelBinding
+	if json.Unmarshal(rawDS, &dsBinding) != nil || dsBinding.DeepSeek == nil || dsBinding.DeepSeek.Temperature == nil || *dsBinding.DeepSeek.Temperature != 0 || dsBinding.DeepSeek.MaxTokens != 2048 || dsBinding.APIKey != "replacement-ds" {
+		t.Fatal("DeepSeek settings or key lost")
+	}
 	custom := `{"id":"proxy","model":"team/custom:latest","base_url":"https://proxy.example/v1/","wire_api":"responses","context_window":64000,"auto_compact_limit":48000,"reasoning_effort":"high","api_key":"fixture-proxy-key"}`
 	// Replacing a key must preserve an existing public route even if its
 	// endpoint is also in the current administrator catalog.

@@ -7,12 +7,17 @@ const (
 	DeepSeekFlashModel = "deepseek-v4.1-flash"
 )
 
-func SupportedModel(name string) bool { return name == AstraModel || name == DeepSeekFlashModel }
+func SupportedModel(name string) bool { return name == AstraModel || IsDeepSeekModel(name) }
+
+func IsDeepSeekModel(name string) bool {
+	return name == DeepSeekFlashModel || name == "deepseek-flash" || name == "deepseek-v4-pro"
+}
 
 type ModelSettings struct {
-	Effort        string `json:"reasoning_effort,omitempty"`
-	ContextWindow int64  `json:"context_window,omitempty"`
-	AutoCompact   int64  `json:"auto_compact_limit,omitempty"`
+	DeepSeek      *DeepSeekOptions `json:"deepseek,omitempty"`
+	Effort        string           `json:"reasoning_effort,omitempty"`
+	ContextWindow int64            `json:"context_window,omitempty"`
+	AutoCompact   int64            `json:"auto_compact_limit,omitempty"`
 }
 
 // LLMProfile is the only profile representation returned by the web API.

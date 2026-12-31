@@ -1,3 +1,4 @@
+import { deepSeekOptions } from './useProfiles'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -68,4 +69,22 @@ it('marks profiles whose preset endpoint or protocol changed as unavailable', ()
   const state = { ...profiles, selected: moved.id, data: { ...profiles.data, templates: [template], profiles: [moved] } }
   expect(renderToStaticMarkup(<ProfileSettings profiles={state} />)).toContain('Unavailable')
   expect(renderToStaticMarkup(<MemoryRouter><ProfileSelect profiles={state} /></MemoryRouter>)).toMatch(/<option value="moved" disabled=""/)
+})
+
+it('keeps DeepSeek options scoped to Messages and preserves zero temperature', () => {
+  const template = { model: 'deepseek-flash', base_url: 'https://ds.example/anthropic', wire_api: 'messages' as const,
+    deepseek: { temperature: 0, max_tokens: 8192 } }
+  const html = renderToStaticMarkup(<ProfileSettings profiles={{ ...profiles, data: { ...profiles.data, templates: [template] } }} />)
+  expect(html).toContain('Image input')
+  expect(html).toContain('Auto (on)')
+  expect(html).toContain('value="8192"')
+  expect(html).toContain('https://ds.example/anthropic/v1/messages')
+  const fields = new FormData()
+  fields.set('wire_api', 'messages')
+  fields.set('temperature', '0')
+  fields.set('harness_headers', 'false')
+  fields.set('stop_sequences', 'a\nb')
+  expect(deepSeekOptions(fields)).toMatchObject({ temperature: 0, harness_headers: false, stop_sequences: ['a', 'b'] })
+  fields.set('wire_api', 'responses')
+  expect(deepSeekOptions(fields)).toBeUndefined()
 })

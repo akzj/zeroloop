@@ -2,6 +2,7 @@ package workeragent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -52,8 +53,7 @@ type adapter struct {
 }
 type customRouteKey struct {
 	model, wire, baseURL, preset string
-	window, autoCompact          int64
-	effort                       string
+	settings                     string
 }
 
 const maxCustomRoutes = 32
@@ -120,9 +120,10 @@ func sessionModel(c Config) (engine.Model, engine.UpdateContext, func(), error) 
 func profileConfig(c Config, p llmcatalog.Entry, model string) Config {
 	c.Model, c.BaseURL, c.APIKeyEnv, c.CAFile = model, p.BaseURL, "", p.CAFile
 	c.bound = true
+	c.DeepSeek = p.DeepSeek
 	c.ContextWindow, c.AutoCompactLimit, c.ReasoningEffort = p.ContextWindow, p.AutoCompact, p.Effort
 	c.Timeout, c.IdleTimeout, c.CompactTimeout = 0, 5*time.Minute, 5*time.Minute
-	if p.Model == sp.DeepSeekFlashModel {
+	if sp.IsDeepSeekModel(p.Model) {
 		c.Profile, c.Provider, c.PromptCacheBreakpoints = DeepSeekProfile, "messages", false
 	} else {
 		c.Profile, c.Provider, c.PromptCacheBreakpoints = "codex", "responses", true
@@ -148,6 +149,7 @@ func (r *modelRouter) customConfig(b sp.ModelBinding) (Config, error) {
 	cfg := profileConfig(r.config, entry, b.Model)
 	if p.BaseURL != "" {
 		cfg.checkEndpoint = true
+		cfg.DeepSeek = b.DeepSeek
 		cfg.ContextWindow, cfg.AutoCompactLimit, cfg.ReasoningEffort = b.ContextWindow, b.AutoCompact, b.Effort
 		cfg.BaseURL, cfg.Provider, cfg.Profile, cfg.PromptCacheBreakpoints = p.BaseURL, p.WireAPI, "", false
 		switch p.WireAPI {
@@ -170,7 +172,9 @@ func (r *modelRouter) customConfig(b sp.ModelBinding) (Config, error) {
 }
 
 func customRoute(b sp.ModelBinding) customRouteKey {
-	return customRouteKey{b.Model, b.WireAPI, b.BaseURL, b.Preset, b.ContextWindow, b.AutoCompact, b.Effort}
+	// Cache settings by value, never by pointer identity or API key.
+	settings, _ := json.Marshal(b.ModelSettings)
+	return customRouteKey{b.Model, b.WireAPI, b.BaseURL, b.Preset, string(settings)}
 }
 
 func (r *modelRouter) customAdapter(b sp.ModelBinding) (adapter, error) {

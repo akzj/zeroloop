@@ -76,7 +76,7 @@ func TestDeepSeekLiveCompactSnapshot(t *testing.T) {
 		req.MaxTokens = 16
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
-		r, err := ds.call(ctx, req)
+		r, err := ds.call(ctx, input.Agent, req)
 		if err != nil && r.Stop != "max_tokens" {
 			t.Errorf("probe failed: %s", classifyModelError(err).code)
 		}

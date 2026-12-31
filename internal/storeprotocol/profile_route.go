@@ -23,7 +23,7 @@ func (p LLMProfile) CatalogKey() string {
 }
 
 func (s ModelSettings) ValidFor(api string) bool {
-	if s.ContextWindow < 0 || s.AutoCompact < 0 || s.ContextWindow > 9007199254740991 || s.AutoCompact > 9007199254740991 || (s.ContextWindow > 0 && s.AutoCompact >= s.ContextWindow) {
+	if !s.DeepSeek.ValidFor(api) || s.ContextWindow < 0 || s.AutoCompact < 0 || s.ContextWindow > 9007199254740991 || s.AutoCompact > 9007199254740991 || (s.ContextWindow > 0 && s.AutoCompact >= s.ContextWindow) {
 		return false
 	}
 	if api == "chat" && s.AutoCompact != 0 {

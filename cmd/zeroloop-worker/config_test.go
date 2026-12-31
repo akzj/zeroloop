@@ -187,3 +187,28 @@ wire_api = "messages"
 		}
 	}
 }
+
+func TestDeepSeekOptionsInConfig(t *testing.T) {
+	for name, body := range map[string]string{
+		"profile.json": `{"model_profile":"deepseek","model":"deepseek-flash","provider":"messages","base_url":"https://example.com/v1","deepseek":{"temperature":0,"image_input":true,"max_tokens":1234}}`,
+		"profile.toml": `model_profile="deepseek"
+model="deepseek-flash"
+model_provider="ds"
+[deepseek]
+temperature=0.0
+image_input=true
+max_tokens=1234
+[model_providers.ds]
+base_url="https://example.com/v1"
+wire_api="messages"`,
+	} {
+		file := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(file, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := readConfig(file)
+		if err != nil || c.DeepSeek == nil || c.DeepSeek.MaxTokens != 1234 || c.DeepSeek.ImageInput == nil || !*c.DeepSeek.ImageInput || c.DeepSeek.Temperature == nil || *c.DeepSeek.Temperature != 0 {
+			t.Fatal(name, err)
+		}
+	}
+}

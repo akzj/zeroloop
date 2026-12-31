@@ -132,15 +132,28 @@ func TestBrowserToWorkerImages(t *testing.T) {
 	}
 	delivery := storeprotocol.ChatDelivery(storeprotocol.ChatMessage{WorkspaceID: "ws", AgentID: "agent", Kind: storeprotocol.ChatUser, ID: msg.ID, Text: msg.Text, Images: &msg.Images})
 	hist := imageTestHistory{{Seq: 1, Message: protocol.Message{Kind: protocol.UserMessage, EventID: delivery.Event.ID, Payload: delivery.Event.Payload}}}
-	for _, provider := range []string{"chat", "responses"} {
+	for _, provider := range []string{"chat", "responses", "messages"} {
 		t.Run(provider, func(t *testing.T) {
 			seen := make(chan bool, 1)
 			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				b, _ := io.ReadAll(r.Body)
 				body := string(b)
-				a := strings.Index(body, urls[0])
-				z := strings.Index(body, urls[1])
-				seen <- a >= 0 && z > a && strings.Contains(body, content.Text) && !strings.Contains(body, msg.Images.Digest)
+				if provider == "messages" {
+					var request dsRequest
+					valid := json.Unmarshal(b, &request) == nil && len(request.Messages) == 1 && len(request.Messages[0].Content) == 3
+					if valid {
+						blocks := request.Messages[0].Content
+						valid = blocks[0].Text == content.Text && !strings.Contains(body, "data:image/") && !strings.Contains(body, msg.Images.Digest)
+						for i, block := range blocks[1:] {
+							valid = valid && block.Type == "image" && block.Source != nil && block.Source.Type == "base64" && block.Source.MediaType == "image/png" && block.Source.Data == base64.StdEncoding.EncodeToString(pics[i])
+						}
+					}
+					seen <- valid
+				} else {
+					a := strings.Index(body, urls[0])
+					z := strings.Index(body, urls[1])
+					seen <- a >= 0 && z > a && strings.Contains(body, content.Text) && !strings.Contains(body, msg.Images.Digest)
+				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(400)
 				w.Write([]byte(`{"error":{"message":"fixture"}}`))
@@ -150,7 +163,12 @@ func TestBrowserToWorkerImages(t *testing.T) {
 			if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw}), 0600); err != nil {
 				t.Fatal(err)
 			}
-			model, _, closeModel, err := directModel(Config{Provider: provider, BaseURL: server.URL + "/v1", Model: "fixture", CAFile: ca, Timeout: 5 * time.Second})
+			cfg := Config{Provider: provider, BaseURL: server.URL + "/v1", Model: "fixture", CAFile: ca, Timeout: 5 * time.Second}
+			if provider == "messages" {
+				cfg.Profile = DeepSeekProfile
+				cfg.Model = "deepseek-flash"
+			}
+			model, _, closeModel, err := directModel(cfg)
 			if err != nil {
 				t.Fatal(err)
 			}

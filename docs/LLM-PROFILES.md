@@ -21,7 +21,7 @@
 | --- | --- |
 | OpenAI Responses | `/responses` |
 | OpenAI Chat Completions | `/chat/completions` |
-| DeepSeek Messages | `/messages` |
+| DeepSeek Messages | `/messages`，基址以 `/anthropic` 结尾时追加 `/v1/messages` |
 
 自定义 URL 不接受凭据、查询串和片段。Worker 每次建立连接时校验解析出的实际 IP，禁止回环和链路本地地址，不跟随跳转。个人配置的网络权限独立于模型名、API 格式和 Quick fill。
 
@@ -31,6 +31,32 @@
 
 个人配置的窗口和压缩阈值按 Token 计。窗口留空表示未知，阈值留空或为 0 表示关闭自动压缩。填写窗口时阈值必须小于窗口。Chat Completions 沿用现有的非流式适配，暂不支持自动压缩。
 
+## DeepSeek Messages
+
+`deepseek-flash` 和 `deepseek-v4.1-flash` 默认启用图片。`deepseek-v4-pro` 和其他别名默认仅发送文字。使用兼容代理时可在新建配置中用 **Image input** 覆盖此选择。文字模式保留图片说明并标明图片不可用。是否能识别图片取决于实际模型和代理。
+
+Worker 在回放时读取已加密的图片，按顺序组装 Messages 的内联 `image` 内容块。不会另外使用 Files API。请求预算按解码后的字节数计，独立于浏览器单次上传限制和 Worker 的历史读取预算。超出请求预算时优先保留最新的整批图片，较早的图片改用提示文字。新输入超过预算会报告输入准备失败。
+
+个人配置、目录条目和 Worker JSON 配置可包含以下 `deepseek` 对象。TOML 用同名的 `[deepseek]` 表。只在 Messages 下生效。
+
+```json
+{
+  "deepseek": {
+    "image_input": true,
+    "max_tokens": 256000,
+    "stream_idle_timeout_ms": 300000,
+    "max_inline_request_image_bytes": 20971520,
+    "max_images_per_request": 600,
+    "harness_headers": true
+  }
+}
+```
+
+- 目录支持的 DeepSeek 型号默认输出上限为 256000，其他别名沿用 32768。可显式设置 1 至 256000。温度 `temperature` 可填 0 至 2，`stop_sequences` 是字符串数组，最多 16 项，每项最多 256 字节。个人页每行填写一项。省略时不发送这两个参数。压缩使用独立的输出限制，关闭思考且不传用户的温度和停止序列。
+- 流式空闲超时按毫秒计。图片预算可下调，上限为 20 MiB、600 张。空闲超时不能延长 Worker 另行配置的总超时。
+- 默认发送 `x-deepseek-harness-user-id` 和 `x-deepseek-harness-session-id`。ZeroLoop 以工作区和 Agent 分别生成按端点隔离的匿名标识，Worker 重启后更换。压缩请求还会发送 `x-deepseek-harness-compact: 1`。关闭 **Harness headers** 会移除这三个头，不影响认证。
+- 根地址可填 `https://api.deepseek.com/anthropic` 或 `https://api.deepseek.com/anthropic/v1`。自定义网关按实际版本路径填写，例如 `https://proxy.example.com/v1`。
+
 ## 启动配置
 
 先复制 [目录示例](../deploy/dev/llm-catalog.example.json)，把两个示例域名替换为实际获准接收消息和个人密钥的 HTTPS 服务。目录需要同时部署给 Center 和每台 Worker。目录只包含服务配置，禁止在其中放入个人凭据。支持下表列出的专用适配器。
@@ -38,7 +64,7 @@
 | 模型 | 适配器 | 追加到 `base_url` 的路径 | 推理强度 |
 | --- | --- | --- | --- |
 | `gpt-6.3-astra` | Codex Responses | `/responses` | low、medium、high、xhigh |
-| `deepseek-v4.1-flash` | DeepSeek Messages | `/messages` | off、low、high、max |
+| `deepseek-v4.1-flash` | DeepSeek Messages | `/messages`，基址以 `/anthropic` 结尾时追加 `/v1/messages` | off、low、high、max |
 
 `base_url` 包含实际服务需要的路径前缀。`context_window` 和 `auto_compact_limit` 按供应商真实限制设置。只填写窗口时默认在约 90% 触发自动压缩，两者均省略时不启用自动压缩。可选 `ca_file` 指定 Worker 可访问的受信任 CA 文件。目录允许只启用一个模型。目录预设仅接受已注册型号。用户输入的模型名通过预设或自定义代理发送。
 

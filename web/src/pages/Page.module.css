@@ -53,6 +53,19 @@
   gap: 1rem;
   align-items: end;
 }
+.deepseek {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  min-width: 0;
+  gap: 12px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid #41444b;
+  border-radius: 8px;
+}
+.deepseek legend { padding-inline: 6px; font-size: 14px; }
+.deepseek textarea { resize: vertical; }
 .profileForm select { appearance: auto; color-scheme: dark; }
 .profileActions { display: flex; flex-wrap: wrap; gap: .75rem; }
 .endpointHint { grid-column: 1 / -1; color: #a7b3ac; line-height: 1.5; }

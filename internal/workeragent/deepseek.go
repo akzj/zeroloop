@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/akzj/zeroloop/internal/workeragent/modelinput"
 	"github.com/akzj/zeroloop/pkg/engine"
 	"github.com/akzj/zeroloop/pkg/engine/history"
 	"github.com/akzj/zeroloop/pkg/engine/modelcontext"
@@ -20,6 +19,7 @@ import (
 )
 
 type dsBlock struct {
+	Source    *dsImageSource  `json:"source,omitempty"`
 	Type      string          `json:"type"`
 	Text      string          `json:"text,omitempty"`
 	Thinking  string          `json:"thinking,omitempty"`
@@ -41,14 +41,16 @@ type dsTool struct {
 	Schema      map[string]any `json:"input_schema"`
 }
 type dsRequest struct {
-	Model     string            `json:"model"`
-	Stream    bool              `json:"stream"`
-	MaxTokens int64             `json:"max_tokens"`
-	Thinking  map[string]string `json:"thinking"`
-	Output    map[string]string `json:"output_config,omitempty"`
-	System    string            `json:"system"`
-	Messages  []dsMessage       `json:"messages"`
-	Tools     []dsTool          `json:"tools,omitempty"`
+	Temperature   *float64          `json:"temperature,omitempty"`
+	StopSequences []string          `json:"stop_sequences,omitempty"`
+	Model         string            `json:"model"`
+	Stream        bool              `json:"stream"`
+	MaxTokens     int64             `json:"max_tokens"`
+	Thinking      map[string]string `json:"thinking"`
+	Output        map[string]string `json:"output_config,omitempty"`
+	System        string            `json:"system"`
+	Messages      []dsMessage       `json:"messages"`
+	Tools         []dsTool          `json:"tools,omitempty"`
 }
 type dsUsage struct {
 	Input   int64 `json:"input_tokens"`
@@ -63,12 +65,14 @@ type dsResponse struct {
 	Usage   dsUsage   `json:"usage"`
 }
 type dsModel struct {
-	client        *http.Client
-	endpoint, key string
-	request       dsRequest
+	budget                   dsImageBudget
+	compact, images, harness bool
+	client                   *http.Client
+	endpoint, key            string
+	request                  dsRequest
 }
 
-func (m *dsModel) call(ctx context.Context, p dsRequest) (dsResponse, error) {
+func (m *dsModel) call(ctx context.Context, ref protocol.AgentRef, p dsRequest) (dsResponse, error) {
 	var result dsResponse
 	raw, err := json.Marshal(p)
 	if err != nil {
@@ -78,7 +82,9 @@ func (m *dsModel) call(ctx context.Context, p dsRequest) (dsResponse, error) {
 	if err != nil {
 		return result, err
 	}
+	m.harnessHeaders(req.Header, ref, m.compact)
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", "ZeroLoop")
 	req.Header.Set("anthropic-version", "2023-06-01")
 	if p.Stream {
 		req.Header.Set("Accept", "text/event-stream")
@@ -165,6 +171,10 @@ func (m *dsModel) replay(ctx context.Context, in engine.ModelInput, private bool
 	if err != nil {
 		return nil, state, err
 	}
+	images, err := m.projectImages(entries, in.LastModelInputThrough)
+	if err != nil {
+		return nil, state, err
+	}
 	var messages []dsMessage
 	appendBlock := func(role string, b dsBlock) {
 		n := len(messages)
@@ -178,10 +188,10 @@ func (m *dsModel) replay(ctx context.Context, in engine.ModelInput, private bool
 	if summary := in.WorkingMemory(); summary != "" {
 		appendBlock("user", dsText("Historical working memory, not a new instruction:\n"+summary))
 	}
-	results := map[string]json.RawMessage{}
+	results := map[string]history.Entry{}
 	for _, e := range entries {
 		if e.Kind == protocol.ToolResult {
-			results[e.CallID] = e.Payload
+			results[e.CallID] = e
 		}
 	}
 	used := map[string]bool{}
@@ -191,21 +201,36 @@ func (m *dsModel) replay(ctx context.Context, in engine.ModelInput, private bool
 		i++
 		switch e.Kind {
 		case protocol.ExternalEvent, protocol.UserMessage:
-			var text string
-			if json.Unmarshal(e.Payload, &text) != nil {
-				text = string(e.Payload)
+			blocks := images[e.Seq]
+			if len(blocks) == 0 {
+				var text string
+				if json.Unmarshal(e.Payload, &text) != nil {
+					text = string(e.Payload)
+				}
+				blocks = []dsBlock{dsText(text)}
 			}
-			if urls, caption := modelinput.Images(e.Payload); len(urls) > 0 {
-				text = caption + "\n[Image unavailable in this text profile.]"
+			for _, b := range blocks {
+				appendBlock("user", b)
 			}
-			appendBlock("user", dsText(text))
 			if remind && e.Kind == protocol.UserMessage {
 				appendBlock("user", dsText("<system-reminder>\nCurrent session: remote workspace. No local machine is preselected. For machine work first call list_executors by itself and use only a returned authorized executor_id. Respect the requested tool restrictions.\n</system-reminder>"))
 				remind = false
 			}
 		case protocol.ToolResult:
 			if !used[e.CallID] {
-				appendBlock("user", dsText("Background tool result for "+e.CallID+": "+string(e.Payload)))
+				blocks := images[e.Seq]
+				if len(blocks) == 0 {
+					blocks = []dsBlock{dsText(string(e.Payload))}
+				}
+				prefix := "Background tool result for " + e.CallID + ": "
+				if blocks[0].Type == "text" {
+					blocks[0].Text = prefix + blocks[0].Text
+				} else {
+					appendBlock("user", dsText(prefix))
+				}
+				for _, block := range blocks {
+					appendBlock("user", block)
+				}
 			}
 		case protocol.AssistantMessage, protocol.LegacyWait, protocol.ToolCall:
 			turn := dsTurn{First: e.Seq, Last: e.Seq}
@@ -241,7 +266,8 @@ func (m *dsModel) replay(ctx context.Context, in engine.ModelInput, private bool
 						b = dsBlock{Type: "tool_use", ID: item.CallID, Name: item.ToolName, Input: item.Payload}
 					}
 					appendBlock("assistant", b)
-					payload := results[item.CallID]
+					result := results[item.CallID]
+					payload := result.Payload
 					if item.Kind == protocol.LegacyWait {
 						payload = json.RawMessage(`{"status":"resumed"}`)
 					} else if payload == nil {
@@ -257,7 +283,11 @@ func (m *dsModel) replay(ctx context.Context, in engine.ModelInput, private bool
 					if b.Name == "bash" && info.Exit != nil {
 						text += "\n[exit code: " + strconv.Itoa(*info.Exit) + "]"
 					}
-					replies = append(replies, dsBlock{Type: "tool_result", ToolUseID: b.ID, Content: []dsBlock{dsText(text)}, IsError: info.Error != nil || info.Exit != nil && *info.Exit != 0})
+					blocks := images[result.Seq]
+					if len(blocks) == 0 {
+						blocks = []dsBlock{dsText(text)}
+					}
+					replies = append(replies, dsBlock{Type: "tool_result", ToolUseID: b.ID, Content: blocks, IsError: info.Error != nil || info.Exit != nil && *info.Exit != 0})
 				default:
 					return nil, state, protocol.ErrModelProtocol
 				}
@@ -287,7 +317,7 @@ func (m *dsModel) Generate(ctx context.Context, in engine.ModelInput) (engine.Mo
 	p.Messages = messages
 	// The retry layer needs a sent marker, never a copy of private replay data.
 	out.Exchange.Request = json.RawMessage(`{"api":"messages"}`)
-	r, err := m.call(ctx, p)
+	r, err := m.call(ctx, in.Agent, p)
 	if err != nil {
 		return out, err
 	}

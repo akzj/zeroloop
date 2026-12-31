@@ -6,6 +6,9 @@ const DeepSeekProfile = "deepseek"
 
 // An omitted profile preserves legacy wire and model-specific prompt selection.
 func (c Config) ValidateProfile() error {
+	if !c.DeepSeek.ValidFor(c.Provider) || c.DeepSeek != nil && c.Profile != DeepSeekProfile {
+		return errors.New("invalid DeepSeek Messages settings")
+	}
 	switch c.Profile {
 	case "":
 		return nil

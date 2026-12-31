@@ -61,3 +61,11 @@ it('copies preset fields into editable inputs without a preset selector', () => 
   expect(html).toContain('selected="">medium')
   expect(html).not.toContain('readOnly')
 })
+
+it('marks profiles whose preset endpoint or protocol changed as unavailable', () => {
+  const template = { model: models[0], base_url: 'https://server.example/v1', wire_api: 'responses' as const }
+  const moved = { id: 'moved', model: 'org/alias', preset: models[0], base_url: 'https://old.example/v1', wire_api: 'responses' as const }
+  const state = { ...profiles, selected: moved.id, data: { ...profiles.data, templates: [template], profiles: [moved] } }
+  expect(renderToStaticMarkup(<ProfileSettings profiles={state} />)).toContain('Unavailable')
+  expect(renderToStaticMarkup(<MemoryRouter><ProfileSelect profiles={state} /></MemoryRouter>)).toMatch(/<option value="moved" disabled=""/)
+})

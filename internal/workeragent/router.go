@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/llmcatalog"
@@ -49,16 +50,34 @@ type adapter struct {
 	update engine.UpdateContext
 	close  func()
 }
+type customRouteKey struct {
+	model, wire, baseURL, preset string
+	window, autoCompact          int64
+	effort                       string
+}
+
+const maxCustomRoutes = 32
+
 type modelRouter struct {
-	config   Config
-	catalog  llmcatalog.Catalog
-	meter    *usageMeter
-	adapters map[string]adapter
-	minAuto  int64
+	config    Config
+	catalog   llmcatalog.Catalog
+	meter     *usageMeter
+	adapters  map[string]adapter
+	minAuto   int64
+	mu        sync.Mutex
+	custom    map[customRouteKey]adapter
+	customSeq []customRouteKey
 }
 
 func (r *modelRouter) close() {
 	for _, v := range r.adapters {
+		v.close()
+	}
+	r.mu.Lock()
+	cached := r.custom
+	r.custom, r.customSeq = nil, nil
+	r.mu.Unlock()
+	for _, v := range cached {
 		v.close()
 	}
 }
@@ -111,8 +130,9 @@ func profileConfig(c Config, p llmcatalog.Entry, model string) Config {
 	return c
 }
 
-// User-selected routes have a request-scoped adapter. Never key shared
-// transports by model name alone or cache unbounded user-supplied URLs.
+// User-selected routes reuse a bounded per-route adapter cache. The credential
+// still comes from the request context, so key rotation and per-agent isolation
+// are enforced on every request.
 func (r *modelRouter) customConfig(b sp.ModelBinding) (Config, error) {
 	p := sp.LLMProfile{ModelSettings: b.ModelSettings, Model: b.Model, Preset: b.Preset, WireAPI: b.WireAPI}
 	if b.WireAPI != "" {
@@ -138,7 +158,7 @@ func (r *modelRouter) customConfig(b sp.ModelBinding) (Config, error) {
 		}
 		// Older saved profiles carry a preset identifier. It never grants
 		// network access. New profiles carry the actual editable settings.
-		if b.Preset != "" && r.catalog.Match(b.BaseURL, b.WireAPI) != b.Preset {
+		if b.Preset != "" && !r.catalog.MatchesPreset(b.Preset, b.BaseURL, b.WireAPI) {
 			return Config{}, errors.New("profile endpoint mismatch")
 		}
 		if id := r.catalog.Match(b.BaseURL, b.WireAPI); id != "" {
@@ -147,6 +167,52 @@ func (r *modelRouter) customConfig(b sp.ModelBinding) (Config, error) {
 		}
 	}
 	return cfg, nil
+}
+
+func customRoute(b sp.ModelBinding) customRouteKey {
+	return customRouteKey{b.Model, b.WireAPI, b.BaseURL, b.Preset, b.ContextWindow, b.AutoCompact, b.Effort}
+}
+
+func (r *modelRouter) customAdapter(b sp.ModelBinding) (adapter, error) {
+	key := customRoute(b)
+	r.mu.Lock()
+	cached, ok := r.custom[key]
+	r.mu.Unlock()
+	if ok {
+		return cached, nil
+	}
+	cfg, err := r.customConfig(b)
+	if err != nil {
+		return adapter{}, err
+	}
+	m, u, closeModel, err := directModel(cfg)
+	if err != nil {
+		return adapter{}, err
+	}
+	next := adapter{model: m, update: u, close: closeModel}
+	r.mu.Lock()
+	if existing, ok := r.custom[key]; ok {
+		r.mu.Unlock()
+		closeModel()
+		return existing, nil
+	}
+	if r.custom == nil {
+		r.custom = make(map[customRouteKey]adapter)
+	}
+	var evicted adapter
+	if len(r.custom) >= maxCustomRoutes {
+		oldest := r.customSeq[0]
+		r.customSeq = r.customSeq[1:]
+		evicted = r.custom[oldest]
+		delete(r.custom, oldest)
+	}
+	r.custom[key] = next
+	r.customSeq = append(r.customSeq, key)
+	r.mu.Unlock()
+	if evicted.close != nil {
+		evicted.close()
+	}
+	return next, nil
 }
 
 func (r *modelRouter) resolve(ctx context.Context, ref engine.AgentRef) (context.Context, adapter, error) {
@@ -162,12 +228,8 @@ func (r *modelRouter) resolve(ctx context.Context, ref engine.AgentRef) (context
 	} else if !b.Legacy && b.Model != "" && b.APIKey != "" {
 		ctx = context.WithValue(ctx, tenantKey{}, b)
 		if b.WireAPI != "" || b.Preset != "" {
-			cfg, err := r.customConfig(b)
-			if err != nil {
-				return ctx, adapter{}, err
-			}
-			m, u, closeModel, err := directModel(cfg)
-			return ctx, adapter{m, u, closeModel}, err
+			a, err := r.customAdapter(b)
+			return ctx, a, err
 		}
 		if a, ok := r.adapters[b.Model]; ok && b.BaseURL == r.catalog[b.Model].BaseURL {
 			return ctx, a, nil
@@ -181,9 +243,6 @@ func (r *modelRouter) Generate(ctx context.Context, in engine.ModelInput) (engin
 		return engine.ModelOutput{}, err
 	}
 	b, bound := ctx.Value(tenantKey{}).(sp.ModelBinding)
-	if b.WireAPI != "" || b.Preset != "" {
-		defer a.close()
-	}
 	out, err := a.model.Generate(ctx, in)
 	if bound && out.Usage != nil {
 		out.Usage.Model = b.Model
@@ -211,9 +270,6 @@ func (r *modelRouter) update(ctx context.Context, in engine.ModelInput, u *model
 	if err != nil {
 		slog.Warn("worker.compact_binding_unavailable", "workspace_id", in.Agent.WorkspaceID, "agent_id", in.Agent.AgentID)
 		return
-	}
-	if b, ok := ctx.Value(tenantKey{}).(sp.ModelBinding); ok && (b.WireAPI != "" || b.Preset != "") {
-		defer a.close()
 	}
 	if a.update != nil {
 		a.update(ctx, in, u, apply)

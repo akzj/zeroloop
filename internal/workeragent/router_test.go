@@ -256,3 +256,33 @@ func TestModelNetworkPolicy(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomAdapterCacheReuseAndBound(t *testing.T) {
+	r := &modelRouter{config: Config{}, catalog: llmcatalog.Catalog{sp.AstraModel: {Model: sp.AstraModel, BaseURL: "https://catalog.example/v1"}}}
+	binding := sp.ModelBinding{Model: "org/custom:v2", BaseURL: "https://proxy.example/v1", WireAPI: "responses", APIKey: "first"}
+	if _, err := r.customAdapter(binding); err != nil {
+		t.Fatal(err)
+	}
+	rotated := binding
+	rotated.APIKey = "second"
+	if _, err := r.customAdapter(rotated); err != nil {
+		t.Fatal(err)
+	}
+	if len(r.custom) != 1 || len(r.customSeq) != 1 {
+		t.Fatalf("custom route cache not reused: %d", len(r.custom))
+	}
+	for i := 0; i < maxCustomRoutes+4; i++ {
+		b := binding
+		b.BaseURL = fmt.Sprintf("https://p%d.example/v1", i)
+		if _, err := r.customAdapter(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(r.custom) != maxCustomRoutes || len(r.customSeq) != maxCustomRoutes {
+		t.Fatalf("cache not bounded: %d", len(r.custom))
+	}
+	r.close()
+	if r.custom != nil || r.customSeq != nil {
+		t.Fatal("cache not released")
+	}
+}

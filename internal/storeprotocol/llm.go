@@ -18,7 +18,7 @@ type ModelSettings struct {
 // LLMProfile is the only profile representation returned by the web API.
 type LLMProfile struct {
 	ModelSettings
-	ID      string `json:"id"`
+	ID      string `json:"id,omitempty"`
 	Model   string `json:"model"`
 	Preset  string `json:"preset,omitempty"`
 	BaseURL string `json:"base_url,omitempty"`

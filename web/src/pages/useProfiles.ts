@@ -17,7 +17,12 @@ export function profileFields(t?: Template, model = t?.model ?? '') {
 }
 
 export function available(data: Directory, p: Profile) {
-  return !!p.base_url || data.models.includes(p.preset || p.model)
+  if (p.base_url) {
+    if (!p.preset || !data.templates) return true
+    const template = data.templates.find(t => t.model === p.preset)
+    return !!template && template.base_url === p.base_url && template.wire_api === p.wire_api
+  }
+  return data.models.includes(p.preset || p.model)
 }
 export type Directory = { enabled: boolean; models: string[]; templates?: Template[]; profiles: Profile[] }
 export const path = '/v1/llm-profiles'

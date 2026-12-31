@@ -54,7 +54,7 @@ func (v *profileVault) endpoint(p sp.LLMProfile) string {
 		return ""
 	}
 	if p.BaseURL != "" {
-		if p.Preset != "" && v.catalog.Match(p.BaseURL, p.WireAPI) != p.Preset {
+		if p.Preset != "" && !v.catalog.MatchesPreset(p.Preset, p.BaseURL, p.WireAPI) {
 			return ""
 		}
 		return p.BaseURL

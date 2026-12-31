@@ -35,13 +35,21 @@ func (e Entry) Template() sp.LLMProfile {
 		Effort: e.Effort, ContextWindow: e.ContextWindow, AutoCompact: e.AutoCompact}}
 }
 
+func (c Catalog) MatchesPreset(id, base, api string) bool {
+	e, ok := c[id]
+	return ok && e.Model == id && e.BaseURL == base && e.WireAPI() == api
+}
+
+// Match returns the lexicographically first matching preset so callers never
+// depend on map iteration order when catalog entries share an endpoint.
 func (c Catalog) Match(base, api string) string {
+	matched := ""
 	for id, e := range c {
-		if e.BaseURL == base && e.WireAPI() == api {
-			return id
+		if e.BaseURL == base && e.WireAPI() == api && (matched == "" || id < matched) {
+			matched = id
 		}
 	}
-	return ""
+	return matched
 }
 
 func Load(path string) (Catalog, error) {

@@ -26,7 +26,7 @@
 自定义 URL 不接受凭据、查询串和片段。Worker 每次建立连接时校验解析出的实际 IP，禁止回环和链路本地地址，不跟随跳转。个人配置的网络权限独立于模型名、API 格式和 Quick fill。
 
 - Worker 使用 `-dev` 时允许访问私网 HTTPS 代理。仅在可信开发环境启用。
-- 生产环境默认仅允许公网地址。管理员可在每台 Worker 设置 `ZEROLOOP_LLM_TRUSTED_BASE_URLS=https://proxy.example.com/v1,https://other.example.com:8443/api`，重启 Worker 后生效。按完整 HTTPS 基址精确匹配，忽略末尾斜杠，包含端口和路径。已有个人配置使用内网预设时，升级前也需要把对应基址加入列表。
+- 生产环境默认仅允许公网地址。管理员可在每台 Worker 设置 `ZEROLOOP_LLM_TRUSTED_BASE_URLS=https://proxy.example.com/v1,https://other.example.com:8443/api`，重启 Worker 后生效。按完整 HTTPS 基址精确匹配，忽略末尾斜杠，包含端口和路径。升级前已有的目录配置（只保存模型名）继续按管理员预设解析，不受此策略限制；通过 Quick fill 或手动填写 Base URL 新建的配置属于自定义路由，即使地址与目录预设相同，使用内网地址时也需要把该基址加入列表（或在可信开发环境使用 `-dev`）。
 - 网络策略拒绝推理请求时会报告 `model_network_denied` 并停止自动重试。修改策略后可手动恢复。临时网络故障仍按退避策略恢复。
 
 个人配置的窗口和压缩阈值按 Token 计。窗口留空表示未知，阈值留空或为 0 表示关闭自动压缩。填写窗口时阈值必须小于窗口。Chat Completions 沿用现有的非流式适配，暂不支持自动压缩。

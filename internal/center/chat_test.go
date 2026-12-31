@@ -676,7 +676,7 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	}
 
 	templates := doJSON(ownerClient, http.MethodGet, profiles, "", 200)
-	if !bytes.Contains(templates, []byte(`"templates"`)) || !bytes.Contains(templates, []byte("https://gpt.example/v1")) || bytes.Contains(templates, []byte("ca_file")) {
+	if !bytes.Contains(templates, []byte(`"templates"`)) || !bytes.Contains(templates, []byte("https://gpt.example/v1")) || bytes.Contains(templates, []byte("ca_file")) || bytes.Contains(templates, []byte(`"id":""`)) {
 		t.Fatal("invalid templates")
 	}
 	custom := `{"id":"proxy","model":"team/custom:latest","base_url":"https://proxy.example/v1/","wire_api":"responses","context_window":64000,"auto_compact_limit":48000,"reasoning_effort":"high","api_key":"fixture-proxy-key"}`

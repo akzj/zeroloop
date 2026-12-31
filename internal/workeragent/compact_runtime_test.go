@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -393,4 +394,26 @@ func TestFlashCompactRetriesOnlyRejectedPhase(t *testing.T) {
 			t.Fatalf("calls=%d applies=%d", count, applied)
 		}
 	})
+}
+
+func TestCompactionFailureDefersOnlyTransientErrors(t *testing.T) {
+	blocked := fmt.Errorf("dial denied: %w", errModelNetworkDenied)
+	for _, tc := range []struct {
+		name           string
+		err            error
+		deferOnFailure bool
+		phase          string
+		want           bool
+	}{
+		{"network policy", blocked, true, "intent", false},
+		{"ordinary", errors.New("provider failed"), true, "selection", true},
+		{"nothing to compact", compact.ErrNothingToCompact, true, "intent", false},
+		{"manual", errors.New("provider failed"), false, "intent", false},
+		{"apply phase", errors.New("provider failed"), true, "apply", false},
+		{"success", nil, true, "intent", false},
+	} {
+		if got := deferCompactionOnFailure(tc.err, tc.deferOnFailure, tc.phase); got != tc.want {
+			t.Errorf("%s: got %v want %v", tc.name, got, tc.want)
+		}
+	}
 }

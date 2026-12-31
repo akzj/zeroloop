@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"html/template"
@@ -22,6 +24,26 @@ type previewContent struct {
 	Available bool
 	Text      string
 }
+
+const previewResizeScript = `(() => {
+  let last = 0;
+  const send = () => {
+    if (!document.body) return;
+    const height = Math.ceil(document.body.getBoundingClientRect().height + 1);
+    if (height <= 0 || height === last) return;
+    last = height;
+    parent.postMessage({ type: "zeroloop-preview-height", height }, "*");
+  };
+  send();
+  window.addEventListener("load", send);
+  window.addEventListener("resize", send);
+  if (window.ResizeObserver && document.body) new ResizeObserver(send).observe(document.body);
+})()`
+
+var previewScriptHash = func() string {
+	sum := sha256.Sum256([]byte(previewResizeScript))
+	return base64.StdEncoding.EncodeToString(sum[:])
+}()
 
 var previewPage = template.Must(template.New("preview").Parse(`<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Tool input and output</title>
@@ -44,10 +66,11 @@ a {color:#bccbff}
 {{if .Output.Available}}<pre>{{.Output.Text}}</pre>{{end}}
 </section>
 {{end}}
+<script>` + previewResizeScript + `</script>
 </body></html>`))
 
 func previewJob(web *centeroidc.Web, input jobContentReader, output jobOutputReader, ancestors []string) http.Handler {
-	policy := "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors " + strings.Join(ancestors, " ")
+	policy := "default-src 'none'; script-src 'sha256-" + previewScriptHash + "'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors " + strings.Join(ancestors, " ")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Security-Policy", policy)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

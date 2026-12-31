@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -72,6 +73,21 @@ func TestJobPreviewUsesViewerSessionAndEscapesContent(t *testing.T) {
 		strings.Contains(response.Body.String(), "<b>original content</b>") ||
 		!strings.Contains(response.Body.String(), "Result unknown. Showing the last output received.") {
 		t.Fatalf("incorrect frame content: %s", response.Body.String())
+	}
+	body := response.Body.String()
+	start := strings.Index(body, "<script>")
+	if start < 0 {
+		t.Fatal("missing preview resize script")
+	}
+	rest := body[start+len("<script>"):]
+	end := strings.Index(rest, "</script>")
+	if end < 0 {
+		t.Fatal("unterminated preview resize script")
+	}
+	sum := sha256.Sum256([]byte(rest[:end]))
+	if !strings.Contains(rest[:end], "zeroloop-preview-height") ||
+		!strings.Contains(response.Header().Get("Content-Security-Policy"), "script-src 'sha256-"+base64.StdEncoding.EncodeToString(sum[:])+"'") {
+		t.Fatal("preview script blocked by CSP")
 	}
 	if got := response.Header().Get("Content-Security-Policy"); !strings.HasSuffix(got, "frame-ancestors "+parent) {
 		t.Fatalf("incorrect frame scope: %s", got)

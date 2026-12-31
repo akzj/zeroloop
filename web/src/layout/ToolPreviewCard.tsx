@@ -1,5 +1,5 @@
 import { ownsJob, targetJobProgress } from './toolCallProgress'
-import { useEffect, useLayoutEffect, useState, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { getOwnerJobDetails, type OwnerJobDetails, type ToolCall } from '../api'
 import { ToolTrace } from './ToolTrace'
@@ -28,7 +28,22 @@ export function ToolPreviewCard({ id, anchor, cardRef, call, workspace, agent, s
   const [job, setJob] = useState<OwnerJobDetails | null>(null)
   const [error, setError] = useState(false)
   const [reload, setReload] = useState(0)
+  const [frame, setFrame] = useState<{ key: string; height: number }>()
+  const frameRef = useRef<HTMLIFrameElement>(null)
   const jobId = call.job_id
+  const frameKey = `${jobId}:${job?.state}:${job?.snapshot_bytes ?? 0}:${reload}`
+  const frameHeight = frame?.key === frameKey ? frame.height : undefined
+
+  useEffect(() => {
+    function onMessage(event: MessageEvent) {
+      if (!frameRef.current || event.source !== frameRef.current.contentWindow) return
+      const data = event.data as { type?: unknown; height?: unknown } | null
+      if (!data || data.type !== 'zeroloop-preview-height' || typeof data.height !== 'number' || !Number.isFinite(data.height)) return
+      setFrame({ key: frameKey, height: Math.max(48, Math.min(20000, Math.ceil(data.height))) })
+    }
+    window.addEventListener('message', onMessage)
+    return () => window.removeEventListener('message', onMessage)
+  }, [frameKey])
 
   useEffect(() => {
     if (!jobId) return
@@ -113,9 +128,10 @@ export function ToolPreviewCard({ id, anchor, cardRef, call, workspace, agent, s
         <p role="status">No final result was confirmed for this execution.</p>
       )}
       {error ? <p role="status">Could not load tool content. <button type="button" onClick={() => setReload(current => current + 1)}>Retry</button></p> : job?.preview_viewer_url ? (
-        <iframe key={`${jobId}:${job.state}:${job.snapshot_bytes ?? 0}:${reload}`} className={styles.previewFrame} title="Decrypted tool input and output"
+        <iframe ref={frameRef} key={frameKey} className={styles.previewFrame} title="Decrypted tool input and output"
           src={job.preview_viewer_url} referrerPolicy="no-referrer"
-          sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" />
+          style={frameHeight === undefined ? undefined : { height: frameHeight }}
+          sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox" />
       ) : jobId && <p role="status">{job ? 'Tool content unavailable.' : 'Loading tool content…'}</p>}
     </div>,
     document.body,

@@ -262,6 +262,7 @@
   display: block;
   width: 100%;
   height: min(420px, 52dvh);
+  max-height: max(220px, calc(100dvh - 170px));
   margin-top: 8px;
   border: 0;
   border-radius: 5px;

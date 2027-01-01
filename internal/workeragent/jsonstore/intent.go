@@ -30,7 +30,9 @@ func (s *Store) ApplyIntent(ctx context.Context, ref protocol.AgentRef, d checkp
 		return false, protocol.ErrConflict
 	}
 	event := protocol.Event{ID: d.ID + ":result", Kind: protocol.ToolResult, CallID: d.Message.CallID}
-	if _, ok := r.Seen[event.ID]; ok {
+	if _, ok, err := s.lookupReceipt(ctx, r, eventKey(event.ID)); err != nil {
+		return false, err
+	} else if ok {
 		for _, pending := range r.Pending {
 			if pending.ID == event.ID {
 				var result struct {

@@ -55,9 +55,8 @@ type Status struct {
 	Pending         int
 	ResumeRequested bool
 	// Failure describes the last run failure. It is cleared on explicit resume.
-	Failure string
-	// ContextRemoved lists raw history sequences omitted from the model view.
-	ContextRemoved []history.Seq       `json:"context_removed,omitempty"`
+	Failure        string
+	ContextVersion uint64              `json:"context_version,omitempty"`
 	ContextUsage   *modelcontext.Usage `json:"context_usage,omitempty"`
 }
 
@@ -80,12 +79,18 @@ type SnapshotReader interface {
 	ReadSnapshot(context.Context, protocol.AgentRef) (Status, error)
 }
 
+// RuntimeReader skips model input material for scheduling, control, and
+// delivery. A runtime-only commit must preserve the continuation.
+type RuntimeReader interface {
+	LoadRuntime(context.Context, protocol.AgentRef) (AgentRecord, error)
+}
+
 type Checkpoint struct {
-	BranchThrough  history.Seq `json:"branch_through,omitempty"`
-	ContextVersion uint64      `json:"context_version,omitempty"`
-	CompactRetryAt time.Time   `json:"compact_retry_at,omitzero"`
-	StopReason     string      `json:"stop_reason,omitempty"`
-	RunStarted     time.Time   `json:"run_started,omitzero"`
+	PreserveModelState bool      `json:"-"`
+	ContextVersion     uint64    `json:"context_version,omitempty"`
+	CompactRetryAt     time.Time `json:"compact_retry_at,omitzero"`
+	StopReason         string    `json:"stop_reason,omitempty"`
+	RunStarted         time.Time `json:"run_started,omitzero"`
 	// Keep the on-disk key so an interrupted final delivery still parks on replay.
 	ParkAfterDelivery bool              `json:"wait_after_delivery,omitempty"`
 	Recovery          *Recovery         `json:"model_recovery,omitempty"`
@@ -105,15 +110,17 @@ type Checkpoint struct {
 	// LastModelInputThrough advances when a response is accepted, to the
 	// history tail of its request before appending its output.
 	LastModelInputThrough history.Seq `json:"last_model_input_through,omitempty"`
-	// ContextSummary is optional working memory for omitted entries.
-	ContextNotes   string              `json:"context_notes,omitempty"`
-	ContextSummary string              `json:"context_summary,omitempty"`
-	ContextRemoved []history.Seq       `json:"context_removed,omitempty"`
+	// Load resolves SnapshotRef into the working view. Only the reference is
+	// published with the mutable checkpoint.
+	SnapshotRef    *history.Selection  `json:"snapshot,omitempty"`
+	ContextNotes   string              `json:"-"`
+	ContextSummary string              `json:"-"`
 	ModelState     json.RawMessage     `json:"model_state,omitempty"`
 	ContextUsage   *modelcontext.Usage `json:"context_usage,omitempty"`
-	// LastExchange is the most recent provider payload pair. It is overwritten
-	// each model call and is not required for recovery.
-	LastExchange *ModelExchange `json:"last_exchange,omitempty"`
+	// LastExchange and ClearExchange are transient commit inputs for the
+	// optional diagnostic payload. Ordinary commits leave the slot untouched.
+	LastExchange  *ModelExchange `json:"-"`
+	ClearExchange bool           `json:"-"`
 	// ToolCalls maps a call ID to its result event ID. An empty value means
 	// the call has been issued and no result has been consumed.
 	ToolCalls  map[string]string `json:"tool_calls,omitempty"`

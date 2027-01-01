@@ -10,9 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
@@ -30,7 +30,16 @@ type Store struct {
 	state *encryptedState
 }
 
+// Version 6 pages the context timeline and separates model continuation state.
+const recordVersion = 6
+
 type record struct {
+	Model             *modelRef         `json:"model,omitempty"`
+	SnapshotPages     []snapshotPage    `json:"snapshot_pages,omitempty"`
+	Pages             []pageRef         `json:"pages,omitempty"`
+	ExchangeSlot      int               `json:"exchange_slot,omitempty"`
+	Format            int               `json:"format"`
+	UsageTail         []usagePoint      `json:"usage_tail,omitempty"`
 	Segments          []segment         `json:"segments,omitempty"`
 	Snapshots         []snapshotRef     `json:"snapshots,omitempty"`
 	BranchUnavailable bool              `json:"branch_unavailable,omitempty"`
@@ -40,7 +49,7 @@ type record struct {
 	History      []history.Entry        `json:"history,omitempty"`
 	LastSequence protocol.EventSeq      `json:"last_sequence"`
 	Pending      []protocol.QueuedEvent `json:"pending,omitempty"`
-	Seen         map[string]receipt     `json:"seen,omitempty"`
+	Receipts     receiptRoot            `json:"receipts"`
 }
 
 type receipt struct {
@@ -157,7 +166,11 @@ func (s *Store) createAgent(ctx context.Context, ref protocol.AgentRef, initial 
 		return err
 	}
 
-	return s.write(ctx, string(ref.WorkspaceID), path, &record{Ref: ref, BranchUnavailable: unavailable, AgentRecord: checkpoint.AgentRecord{Revision: 1, Checkpoint: initial}})
+	r := &record{Format: recordVersion, Ref: ref, BranchUnavailable: unavailable, AgentRecord: checkpoint.AgentRecord{Revision: 1, Checkpoint: initial}}
+	if err := s.stageModel(ctx, r); err != nil {
+		return err
+	}
+	return s.write(ctx, string(ref.WorkspaceID), path, r)
 }
 
 func storeError(err error) error {
@@ -172,19 +185,32 @@ func (s *Store) read(ctx context.Context, ref protocol.AgentRef) (*record, error
 	if err := s.readFile(ctx, string(ref.WorkspaceID), s.agentPath(ref), &r); err != nil {
 		return nil, storeError(err)
 	}
-	var last history.Seq
-	for _, part := range r.Segments {
-		if part.Through <= last || part.Owner == "" || part.Through-last > 64 {
-			return nil, protocol.ErrInvalid
-		}
-		last = part.Through
+	if r.Format != recordVersion {
+		return nil, fmt.Errorf("unsupported agent history format %d: %w", r.Format, protocol.ErrInvalid)
 	}
-	last = 0
-	for _, snap := range r.Snapshots {
-		if snap.Through < last || snap.Through > r.Checkpoint.HistoryThrough {
+	if (r.Receipts == (receiptRoot{})) != (r.LastSequence == 0) {
+		return nil, protocol.ErrInvalid
+	}
+	for _, slot := range r.Receipts {
+		if slot > 2 {
 			return nil, protocol.ErrInvalid
 		}
-		last = snap.Through
+	}
+	if len(r.Checkpoint.ModelState) > 0 || (r.Model != nil && (r.Model.Slot < 1 || r.Model.Slot > 2 || r.Model.Revision == 0 || r.Model.Revision > r.Revision)) {
+		return nil, protocol.ErrInvalid
+	}
+	var last history.Seq
+	for _, p := range r.Pages {
+		if p.Through <= last || p.Through-last < pageSize || p.Through-last > pageSize*64 {
+			return nil, protocol.ErrInvalid
+		}
+		last = p.Through
+	}
+	if len(r.Segments) >= pageSize || !validSegments(r.Segments, last) {
+		return nil, protocol.ErrInvalid
+	}
+	if !r.validTimeline() || r.ExchangeSlot < 0 || r.ExchangeSlot > 2 {
+		return nil, protocol.ErrInvalid
 	}
 	if r.Ref != ref || r.Revision == 0 || r.Checkpoint.ConsumedThrough > r.LastSequence ||
 		r.Checkpoint.HistoryThrough != r.sealedThrough()+history.Seq(len(r.History)) || r.Checkpoint.LastModelInputThrough > r.Checkpoint.HistoryThrough ||
@@ -203,46 +229,63 @@ func (s *Store) load(ctx context.Context, ref protocol.AgentRef) (*record, error
 	return s.read(ctx, ref)
 }
 
-func (s *Store) Load(ctx context.Context, ref protocol.AgentRef) (checkpoint.AgentRecord, error) {
-	r, err := s.load(ctx, ref)
-	if err != nil {
-		return checkpoint.AgentRecord{}, err
-	}
-	return r.AgentRecord, nil
-}
-
 // ContextUsage reads only the usage fields from a saved checkpoint.
 func (s *Store) ContextUsage(ctx context.Context, ref protocol.AgentRef) (*modelcontext.Usage, error) {
-	u, _, err := s.ContextInfo(ctx, ref)
+	u, _, err := s.contextInfo(ctx, ref, false)
 	return u, err
 }
 
 func (s *Store) ContextInfo(ctx context.Context, ref protocol.AgentRef) (*modelcontext.Usage, []protocol.ContextBoundary, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	return s.contextInfo(ctx, ref, true)
+}
+
+func (s *Store) contextInfo(ctx context.Context, ref protocol.AgentRef, includeTimeline bool) (*modelcontext.Usage, []protocol.ContextBoundary, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
 	var record struct {
-		Snapshots  []snapshotRef     `json:"snapshots"`
-		Ref        protocol.AgentRef `json:"ref"`
-		Checkpoint struct {
+		SnapshotPages []snapshotPage    `json:"snapshot_pages"`
+		Format        int               `json:"format"`
+		Snapshots     []snapshotRef     `json:"snapshots"`
+		Ref           protocol.AgentRef `json:"ref"`
+		Checkpoint    struct {
 			ContextUsage *modelcontext.Usage `json:"context_usage"`
 		} `json:"checkpoint"`
 	}
 	if err := s.readFile(ctx, string(ref.WorkspaceID), s.agentPath(ref), &record); err != nil {
 		return nil, nil, err
 	}
+	if record.Format != recordVersion {
+		return nil, nil, protocol.ErrInvalid
+	}
 	if record.Ref != ref {
 		return nil, nil, protocol.ErrConflict
 	}
-	var intervals []protocol.ContextBoundary
-	for i, snap := range record.Snapshots {
-		if snap.Through == 0 || i+1 < len(record.Snapshots) && record.Snapshots[i+1].Through == snap.Through {
-			continue
-		}
-		intervals = append(intervals, protocol.ContextBoundary{Through: uint64(snap.Through), Reply: snap.Anchor})
+	if !includeTimeline {
+		return record.Checkpoint.ContextUsage, nil, nil
 	}
+	var intervals []protocol.ContextBoundary
+	add := func(refs []snapshotRef) {
+		for _, snap := range refs {
+			if snap.Derived || snap.Through == 0 {
+				continue
+			}
+			item := protocol.ContextBoundary{Through: uint64(snap.Through), Reply: snap.Anchor}
+			if n := len(intervals); n > 0 && intervals[n-1].Through == item.Through {
+				intervals[n-1] = item
+			} else {
+				intervals = append(intervals, item)
+			}
+		}
+	}
+	for i := range record.SnapshotPages {
+		refs, err := s.snapshotPage(ctx, ref.WorkspaceID, record.SnapshotPages, i)
+		if err != nil {
+			return nil, nil, err
+		}
+		add(refs)
+	}
+	add(record.Snapshots)
 	return record.Checkpoint.ContextUsage, intervals, nil
 }
 
@@ -294,29 +337,79 @@ func (s *Store) Commit(ctx context.Context, ref protocol.AgentRef, expected prot
 		next.LastModelInputThrough > r.Checkpoint.HistoryThrough || next.HistoryThrough != r.Checkpoint.HistoryThrough+history.Seq(len(messages)) {
 		return 0, protocol.ErrConflict
 	}
-	if err := s.importSnapshot(ctx, r); err != nil {
-		return 0, err
-	}
 	prev := r.Checkpoint
 	for _, message := range messages {
+		if message.Kind == protocol.ToolCall {
+			if _, found, err := s.lookupReceipt(ctx, r, callKey(message.CallID)); err != nil {
+				return 0, err
+			} else if found {
+				return 0, fmt.Errorf("%w: duplicate tool call ID %q", protocol.ErrModelProtocol, message.CallID)
+			}
+		}
+
 		r.History = append(r.History, history.Entry{Seq: r.sealedThrough() + history.Seq(len(r.History)) + 1, Message: message})
 	}
-	r.Pending = r.Pending[next.ConsumedThrough-r.Checkpoint.ConsumedThrough:]
+	consumed := next.ConsumedThrough - prev.ConsumedThrough
 	r.Checkpoint = next
-	if next.ContextSummary != prev.ContextSummary || !slices.Equal(prev.ContextRemoved, next.ContextRemoved) || next.ContextVersion != prev.ContextVersion {
+	// Result receipts are published with the mailbox append. Drop only calls
+	// whose matching result is consumed by this exact checkpoint.
+	cloned := false
+	for _, event := range r.Pending[:consumed] {
+		if event.Kind != protocol.ToolResult {
+			continue
+		}
+		if next.ToolCalls[event.CallID] != event.ID {
+			return 0, protocol.ErrConflict
+		}
+		if !cloned {
+			r.Checkpoint.ToolCalls = maps.Clone(next.ToolCalls)
+			cloned = true
+		}
+		delete(r.Checkpoint.ToolCalls, event.CallID)
+	}
+	r.Pending = r.Pending[consumed:]
+	// Attribute usage only to the final output sequence of the actual model turn.
+	// Earlier replies in a parallel batch must not see later output usage.
+	if next.ContextUsage != nil && len(messages) > 0 {
+		switch messages[len(messages)-1].Kind {
+		case protocol.AssistantMessage, protocol.ToolCall:
+			r.UsageTail = append(r.UsageTail, usagePoint{Through: next.HistoryThrough, Version: next.ContextVersion, Usage: *next.ContextUsage})
+		}
+	}
+	if next.ContextVersion != prev.ContextVersion {
+		if next.PreserveModelState || next.ContextVersion != prev.ContextVersion+1 {
+			return 0, protocol.ErrInvalid
+		}
 		model := ""
 		if prev.ContextUsage != nil {
 			model = prev.ContextUsage.Model
 		}
-		if err := s.snapshot(ctx, r, model); err != nil {
+		if err := s.snapshot(ctx, r, model, false); err != nil {
 			return 0, err
 		}
-	} else if err := s.seal(ctx, r, false); err != nil {
+	} else {
+		r.Checkpoint.SnapshotRef = prev.SnapshotRef
+		if err := s.seal(ctx, r, false); err != nil {
+			return 0, err
+		}
+	}
+	oldModel := r.Model
+	oldSlot := r.ExchangeSlot
+	if err := s.stageExchange(ctx, r); err != nil {
 		return 0, err
 	}
 	r.Revision++
+	if err := s.stageModel(ctx, r); err != nil {
+		return 0, err
+	}
 	if err := s.save(ctx, r); err != nil {
 		return 0, err
+	}
+	if oldModel != nil && oldModel != r.Model {
+		_ = os.Remove(s.modelPath(ref, oldModel.Slot))
+	}
+	if oldSlot != 0 && oldSlot != r.ExchangeSlot {
+		_ = os.Remove(s.exchangePath(ref, oldSlot))
 	}
 	return r.Revision, nil
 }
@@ -370,7 +463,10 @@ func (s *Store) ConfirmEvent(ctx context.Context, ref protocol.AgentRef, event p
 	if err != nil {
 		return err
 	}
-	prior, ok := r.Seen[event.ID]
+	prior, ok, err := s.lookupReceipt(ctx, r, eventKey(event.ID))
+	if err != nil {
+		return err
+	}
 	if !ok || prior.Fingerprint != fingerprint {
 		return protocol.ErrConflict
 	}
@@ -396,7 +492,11 @@ func (s *Store) Append(ctx context.Context, ref protocol.AgentRef, event protoco
 
 func (s *Store) appendLocked(ctx context.Context, r *record, event protocol.Event, fingerprint string) (protocol.EventSeq, error) {
 	ref := r.Ref
-	if prior, ok := r.Seen[event.ID]; ok {
+	prior, ok, err := s.lookupReceipt(ctx, r, eventKey(event.ID))
+	if err != nil {
+		return 0, err
+	}
+	if ok {
 		if prior.Fingerprint != fingerprint {
 			return 0, protocol.ErrConflict
 		}
@@ -409,16 +509,18 @@ func (s *Store) appendLocked(ctx context.Context, r *record, event protocol.Even
 	if event.Kind == protocol.ToolResult {
 		result, ok := r.Checkpoint.ToolCalls[event.CallID]
 		if !ok {
+			if _, found, err := s.lookupReceipt(ctx, r, callKey(event.CallID)); err != nil {
+				return 0, err
+			} else if found {
+				return 0, protocol.ErrConflict
+			}
 			return 0, protocol.ErrNotFound
 		}
 		if result != "" {
 			return 0, protocol.ErrConflict
 		}
-		for _, pending := range r.Pending {
-			if pending.Kind == protocol.ToolResult && pending.CallID == event.CallID {
-				return 0, protocol.ErrConflict
-			}
-		}
+		// The call receipt below also rejects a second, still-pending
+		// result without a linear scan of the mailbox.
 	}
 	if (event.Kind == protocol.UserMessage || event.Kind == protocol.ExternalEvent) &&
 		r.Checkpoint.State != checkpoint.Stopped && r.Checkpoint.Failure != "" && r.Checkpoint.FailureCode != "model_rejected" {
@@ -428,10 +530,13 @@ func (s *Store) appendLocked(ctx context.Context, r *record, event protocol.Even
 	}
 	r.LastSequence++
 	r.Pending = append(r.Pending, protocol.QueuedEvent{Seq: r.LastSequence, ReceivedAt: time.Now().UTC(), Event: event})
-	if r.Seen == nil {
-		r.Seen = map[string]receipt{}
+	batch := map[string]receipt{eventKey(event.ID): {Sequence: r.LastSequence, Fingerprint: fingerprint}}
+	if event.Kind == protocol.ToolResult {
+		batch[callKey(event.CallID)] = receipt{Sequence: r.LastSequence, Fingerprint: eventKey(event.ID)}
 	}
-	r.Seen[event.ID] = receipt{Sequence: r.LastSequence, Fingerprint: fingerprint}
+	if err := s.stageReceipts(ctx, r.Ref, &r.Receipts, 0, batch); err != nil {
+		return 0, err
+	}
 	if err := s.save(ctx, r); err != nil {
 		return 0, err
 	}
@@ -513,7 +618,7 @@ func (s *Store) PendingCount(ctx context.Context, ref protocol.AgentRef, after p
 }
 
 func (s *Store) ReadHistory(ctx context.Context, ref protocol.AgentRef, after, through history.Seq) ([]history.Entry, error) {
-	return s.ReadActiveHistory(ctx, ref, after, through, nil)
+	return s.ReadActiveHistory(ctx, ref, after, through, history.All(through))
 }
 
 // ReadSnapshot projects one record without decoding history, event bodies or model state.
@@ -521,6 +626,7 @@ func (s *Store) ReadSnapshot(ctx context.Context, ref protocol.AgentRef) (checkp
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var r struct {
+		Format     int               `json:"format"`
 		Ref        protocol.AgentRef `json:"ref"`
 		Revision   protocol.Revision `json:"revision"`
 		Last       protocol.EventSeq `json:"last_sequence"`
@@ -539,6 +645,9 @@ func (s *Store) ReadSnapshot(ctx context.Context, ref protocol.AgentRef) (checkp
 	}
 	if err := s.readFile(ctx, string(ref.WorkspaceID), s.agentPath(ref), &r); err != nil {
 		return checkpoint.Status{}, storeError(err)
+	}
+	if r.Format != recordVersion {
+		return checkpoint.Status{}, protocol.ErrInvalid
 	}
 	cp := r.Checkpoint
 	if r.Ref != ref || r.Revision == 0 || cp.Consumed > r.Last {

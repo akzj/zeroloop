@@ -129,7 +129,7 @@ type dsState struct {
 	Turns []dsTurn `json:"messages_turns"`
 }
 
-func projectDeepSeekState(raw json.RawMessage, removed []history.Seq) json.RawMessage {
+func projectDeepSeekState(raw json.RawMessage, retained history.Ranges) json.RawMessage {
 	var s dsState
 	if json.Unmarshal(raw, &s) != nil || s.Model == "" {
 		return nil
@@ -137,22 +137,21 @@ func projectDeepSeekState(raw json.RawMessage, removed []history.Seq) json.RawMe
 	keep := s.Turns[:0]
 	i := 0
 	for _, t := range s.Turns {
-		for i < len(removed) && removed[i] < t.First {
+		for i < len(retained) && retained[i].Last < t.First {
 			i++
 		}
-		// Compaction establishes a new working-memory prefix. Earlier private
-		// blocks were generated against the old prefix, even on surviving turns.
-		// Keep native tool mappings, but never replay that obsolete private state.
+		if i == len(retained) || retained[i].First > t.Last {
+			continue
+		}
+		// A surviving turn keeps its native tool mappings but never the private
+		// blocks generated against the previous working-memory prefix.
 		t.Private = nil
-		j := i
-		for j < len(removed) && removed[j] <= t.Last {
-			delete(t.Native, int(removed[j]-t.First))
-			j++
+		for offset := range t.Native {
+			if !retained.Contains(t.First + history.Seq(offset)) {
+				delete(t.Native, offset)
+			}
 		}
-		if history.Seq(j-i) < t.Last-t.First+1 {
-			keep = append(keep, t)
-		}
-		i = j
+		keep = append(keep, t)
 	}
 	s.Turns = keep
 	b, _ := json.Marshal(s)

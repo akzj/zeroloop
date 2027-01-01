@@ -129,7 +129,7 @@ Handler 返回成功表示已接受交付。工具请求由 Handler 交给外部
 
 ### 消息投递与唤醒
 
-1. `Post` 验证消息，在目标 Agent 的 JSON 记录里追加并去重事件。就绪提示先于 Agent 记录持久化，记录是权威状态。
+1. `Post` 验证消息，通过 Agent 独立的回执索引去重。邮箱事件和新索引根在同一次 Agent 文件替换中发布。就绪提示先于 Agent 记录持久化，记录是权威状态。
 2. 提交成功后发一个可合并的唤醒信号。调度器在执行名额可用时分批读取就绪目录。
 3. Engine 通过存储的 `Park` 操作检查邮箱和待交付输出。检查与提交在同一存储临界区中，确保并发写入的事件保留就绪状态或重新生成就绪提示。
 
@@ -164,9 +164,17 @@ dispatcher 不执行模型调用或工具交付，也不分配固定的 worker �
 
 ## Checkpoint 与恢复
 
-Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、历史尾序号、已消费的邮箱序号、最近一次成功响应所处理的历史尾序号（`LastModelInputThrough`）、**模型面向的 active context**（`ContextSummary` 和 `ContextRemoved`）、模型适配器续接状态、最近一次模型请求/响应调试快照（`last_exchange`）、工具调用与结果的关联索引，以及已经提交但尚未确认的交付。会话历史独立按序追加，历史序号从 1 开始，不等于邮箱序号；完整 transcript 可仍由宿主侧存储保留，引擎正确性依赖 checkpoint + active context，而不是“永远完整的历史文件”。AgentRecord 返回 checkpoint 和当前版本。Commit 比较期望版本，版本相符时，原子地追加新历史、更新 checkpoint、清理已消费的邮箱项并递增版本。交付 ID 基于稳定的历史序号。邮箱追加独立分配序号，不推进 checkpoint 版本。Resume 把状态提交为 `idle` 并记录恢复请求，新运行取得执行权时提交 `running` 并清除恢复请求。即使进程在两次提交之间退出，空邮箱的显式 Resume 也能恢复。`last_exchange` 在每次模型调用后覆盖写入（请求失败时仍尽量保留已发出的请求体），仅供调试，不参与恢复。
+Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、历史尾序号、已消费的邮箱序号、最近一次成功响应所处理的历史尾序号（`LastModelInputThrough`）、**模型面向的 active context**（`SnapshotRef` 指向包含摘要、备注和保留消息 ID 的快照，边界之后的消息自动加入上下文）、模型适配器续接状态的引用、尚未消费结果的工具调用，以及已经提交但尚未确认的交付。会话历史独立按序追加，历史序号从 1 开始，不等于邮箱序号；完整 transcript 可仍由宿主侧存储保留，引擎正确性依赖 checkpoint + active context，而不是“永远完整的历史文件”。AgentRecord 返回 checkpoint 和当前版本。Commit 比较期望版本，版本相符时，原子地追加新历史、更新 checkpoint、清理已消费的邮箱项并递增版本。交付 ID 基于稳定的历史序号。邮箱追加独立分配序号，不推进 checkpoint 版本。Resume 把状态提交为 `idle` 并记录恢复请求，新运行取得执行权时提交 `running` 并清除恢复请求。即使进程在两次提交之间退出，空邮箱的显式 Resume 也能恢复。
 
-宿主可通过 `ApplyActiveContext` 在 agent 空闲（`idle`、无未确认交付）时写入工作记忆并追加要从模型视图移出的历史序号，也可通过可选的 `Options.UpdateContext` 在模型调用边界更新。在执行回调时不持有 agent 锁；提交时校验 checkpoint 版本和运行状态，再清空 `ModelState`，让适配器用更新后的历史重新构建请求。触发策略由宿主决定。Responses Worker 到达用量阈值或收到手动请求时执行两阶段 IGC。第一阶段只读回放工作 Agent 的当前上下文（含新输入），只生成 `intent`，不执行工具、不提交模型轮次、不推进已处理输入游标。第二阶段基于意图、旧工作记忆和带保护标记的历史块独立生成非连续的 `blocks_to_remove` 和可选的 `summary`。任一阶段失败均不应用变更；没有可移除块则跳过两阶段。Worker 先从邮箱读取并固定本次输入，再在正常推理前压缩。尚未被成功响应处理的用户消息、其他 Agent 消息、外部事件和工具结果标为 `new_input`。工具结果与对应调用受同样保护，未返回结果的调用标为 `pending_tool_call`。提示词提供保护标记，提交时再次校验。压缩期间到达的事件进入下一批。本轮结束后，邮箱与待投递队列均为空时进入 `idle`。
+Worker 为每个 Agent 维护独立的去重索引。事件 ID 对应原邮箱序号和内容指纹，工具调用 ID 对应结果事件的序号和 ID 摘要。两个键空间彼此隔离。重复事件只有在内容一致时才能返回原序号。工具结果入队时同时登记两类回执，结果被消费时才从 Checkpoint 清理对应的 `ToolCalls` 项。已登记结果的调用 ID 不能再次用于工具派发。分支不继承父会话的回执和未完成调用。
+
+索引按哈希前缀组织为 16 路树，每个叶页最多 64 条回执。每个前缀有两个文件槽，单写者从叶到根写入备用槽。相同前缀的修改必须合并写入，避免同一事务重复切换槽位。主文件只保存 16 个根槽编号。中断后读取最后发布的根，后续提交复用备用槽。已引用的页缺失、格式错误或解密失败时返回错误，避免误判为首次投递。持久化的回执总量随事件增长，写入的页数取决于变动路径的深度。
+
+Worker 将模型续接数据写入独立的备用文件槽。写入成功后，Agent 主文件将槽号和写入版本与本轮消息一起发布。只有发布成功后才清理原文件。完整 Load 在同一个 Store 锁内读取引用与对应文件。调度、状态控制和投递确认使用 `LoadRuntime`，提交时保留原续接引用。压缩沿用已有适配器的投影或清空逻辑。该文件与主文件使用相同的工作区加密策略。
+
+Worker 对提供请求或响应的适配器单独保存最近一次调试记录。先写入当前未使用的 `exchange-<Agent 哈希>-<槽号>.json`，再通过 Agent 主文件的 `exchange_slot` 发布，提交成功后清理旧槽。中断时可能留下一个未引用的文件，后续写入复用对应槽。诊断通过 `Store.LastExchange` 显式读取，普通 Load、恢复和分支不读取调试文件。调试文件沿用所在工作区的加密策略。
+
+宿主可通过 `ApplyActiveContext` 在 agent 空闲（`idle`、无未确认交付）时写入工作记忆并追加要从模型视图移出的历史序号，也可通过可选的 `Options.UpdateContext` 在模型调用边界更新。在执行回调时不持有 agent 锁；提交时校验 checkpoint 版本和运行状态，按适配器策略投影或清空 `ModelState`，让适配器用更新后的历史重新构建请求。触发策略由宿主决定。Responses Worker 到达用量阈值或收到手动请求时执行两阶段 IGC。第一阶段只读回放工作 Agent 的当前上下文（含新输入），只生成 `intent`，不执行工具、不提交模型轮次、不推进已处理输入游标。第二阶段基于意图、旧工作记忆和带保护标记的历史块独立生成非连续的 `blocks_to_remove` 和可选的 `summary`。任一阶段失败均不应用变更；没有可移除块则跳过两阶段。Worker 先从邮箱读取并固定本次输入，再在正常推理前压缩。尚未被成功响应处理的用户消息、其他 Agent 消息、外部事件和工具结果标为 `new_input`。工具结果与对应调用受同样保护，未返回结果的调用标为 `pending_tool_call`。提示词提供保护标记，提交时再次校验。压缩期间到达的事件进入下一批。本轮结束后，邮箱与待投递队列均为空时进入 `idle`。
 
 仅 Worker `-dev`（Compose `--worker-dev`）在每次成功提交压缩后写入 `<state-dir>/compact/<UTC时间>-<AgentID>-<随机后缀>/`。Compose 容器内根目录为 `/runtime/workers/compact/`。`before.json` 保存旧工作记忆、活跃历史、块预览、保护原因和上次模型用量（不是当前输入精确计数）；`after.json` 保存意图、移出块 ID 与序号、新工作记忆及保留的上下文。两者为历史视图，不是供应商请求，不额外解封消息或保存模型推理状态。快照可能含敏感文本和工具输出，为明文，仅限本地调试；不自动清理，迁移加密状态前需单独移除。
 
@@ -192,7 +200,7 @@ Checkpoint 是同一 agent 的运行时记录，包含状态、恢复请求、�
 - `remote_store_responses = false`（默认）：从本地历史组装请求，不发送 `previous_response_id`，且设置 `store: false`。请求 `reasoning.encrypted_content`，把加密 reasoning 记在 `ModelState` 里并在回放时按历史前缀插入；缺少加密内容则视为协议错误。
 - `remote_store_responses = true`：显式允许远端保存 response，设置 `store: true`；已有 Response ID 时，按稳定的历史序号只读取并发送未覆盖的消息，reasoning 由服务端续链携带。只在端点支持且数据策略允许时启用。旧 ID 失效时，当前不会静默重试；可改回 `false` 用本地历史重建。
 - `provider = "chat"` 使用 `chatcompletions` 适配器（OpenAI 兼容的 Chat Completions，含 DeepSeek）：始终本地回放历史，不使用 Responses 的 store / `previous_response_id`。工具通过 `tools` / `tool_calls` / `tool` 消息表达；异步工具在结果未到时回放 pending 收据。
-- 压缩改变模型上下文的选取（`ContextSummary` 和 `ContextRemoved`）。原始历史、历史序号和交付 ID 继续保留。
+- 压缩改变模型上下文的选取（`SnapshotRef` 指向包含摘要、备注和保留消息 ID 的快照，边界之后的消息自动加入上下文）。原始历史、历史序号和交付 ID 继续保留。
 
 模型流式传输可以用于收集响应。第一版的适配器在响应完整并通过协议校验后向 Engine 返回模型输出，由 Engine 提交后再派发工具。流中断作为模型调用错误处理。
 

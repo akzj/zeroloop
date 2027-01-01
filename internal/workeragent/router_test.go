@@ -12,7 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
+
 	"sync"
 	"testing"
 
@@ -127,33 +127,22 @@ func TestProfileRouting(t *testing.T) {
 		in := compactFixture()
 		in.Agent.WorkspaceID = protocol.WorkspaceID(ws)
 		in.LastModelInputThrough = 2
-		in.History = branchEntries{{Seq: 1, Message: protocol.Message{Kind: protocol.UserMessage, Payload: []byte(strings.Repeat("old", 40000))}}, {Seq: 2, Message: protocol.Message{Kind: protocol.AssistantMessage, Payload: []byte(`"reply"`)}}, {Seq: 3, Message: protocol.Message{Kind: protocol.UserMessage, Payload: []byte(`"new"`)}}}
-		checked, applied := false, false
-		in.BranchCheck = func(err error) {
-			checked = true
-			if err != nil {
-				t.Error(ws, err)
-			}
-		}
-		update(ctx, in, &modelcontext.Usage{}, func(summary string, remove []history.Seq) error {
-			applied = summary == "done" && len(remove) == 1 && remove[0] == 1
-			return nil
-		})
-		if !checked || !applied {
-			t.Fatal(ws, "branch preflight skipped")
-		}
+		update(ctx, in, &modelcontext.Usage{TotalTokens: 15}, func(string, []history.Seq) error { t.Error(ws, "unexpected compaction"); return nil })
 	}
 	if !meter.flush(ctx, "") {
 		t.Fatal("usage flush")
 	}
+	if len(reported) != 2 {
+		t.Fatal(len(reported))
+	}
 	parts := map[string]int{}
 	for len(reported) > 0 {
 		r := <-reported
-		if r.Purpose == "selection" && r.Model == expected[r.WorkspaceID] {
+		if r.Purpose == "inference" && r.Model == expected[r.WorkspaceID] {
 			parts[r.WorkspaceID]++
 		}
 	}
-	if parts["one"] != 3 || parts["two"] != 3 {
+	if parts["one"] != 1 || parts["two"] != 1 {
 		t.Fatal("branch metering", parts)
 	}
 

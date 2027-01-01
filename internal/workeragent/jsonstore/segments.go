@@ -14,6 +14,7 @@ import (
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/pkg/engine/history"
+	"github.com/akzj/zeroloop/pkg/engine/modelcontext"
 	"github.com/akzj/zeroloop/protocol"
 )
 
@@ -27,27 +28,37 @@ type segment struct {
 }
 
 type snapshotRef struct {
+	Version uint64      `json:"context_version"`
+	Derived bool        `json:"derived,omitempty"`
 	Key     string      `json:"key"`
 	Through history.Seq `json:"through"`
 	Anchor  string      `json:"anchor,omitempty"`
 }
 
-type interval struct{ First, Last history.Seq }
+type usagePoint struct {
+	Through history.Seq        `json:"through"`
+	Version uint64             `json:"context_version"`
+	Usage   modelcontext.Usage `json:"usage"`
+}
 
 type contextSnapshot struct {
-	Through  history.Seq `json:"through"`
-	Summary  string      `json:"summary"`
-	Notes    string      `json:"notes,omitempty"`
-	Retained []interval  `json:"retained,omitempty"`
-	Model    string      `json:"model,omitempty"`
-	Created  time.Time   `json:"created"`
+	Version  uint64         `json:"context_version"`
+	Through  history.Seq    `json:"through"`
+	Summary  string         `json:"summary"`
+	Notes    string         `json:"notes,omitempty"`
+	Retained history.Ranges `json:"retained_message_ids"`
+	Model    string         `json:"model,omitempty"`
+	Created  time.Time      `json:"created"`
 }
 
 type historyObject struct {
-	Ref      protocol.AgentRef `json:"ref"`
-	Version  int               `json:"version"`
-	Entries  []history.Entry   `json:"entries,omitempty"`
-	Snapshot *contextSnapshot  `json:"snapshot,omitempty"`
+	SnapshotIndex []snapshotRef     `json:"snapshot_index,omitempty"`
+	Index         []segment         `json:"index,omitempty"`
+	Usage         []usagePoint      `json:"usage,omitempty"`
+	Ref           protocol.AgentRef `json:"ref"`
+	Version       int               `json:"version"`
+	Entries       []history.Entry   `json:"entries,omitempty"`
+	Snapshot      *contextSnapshot  `json:"snapshot,omitempty"`
 }
 
 func (s *Store) objectPath(ws protocol.WorkspaceID, key string) string {
@@ -55,7 +66,7 @@ func (s *Store) objectPath(ws protocol.WorkspaceID, key string) string {
 }
 
 func (s *Store) putObject(ctx context.Context, obj historyObject) (string, error) {
-	obj.Version = 1
+	obj.Version = recordVersion
 	raw, err := json.Marshal(obj)
 	if err != nil {
 		return "", err
@@ -79,7 +90,7 @@ func (s *Store) object(ctx context.Context, ws protocol.WorkspaceID, key string)
 	if err != nil {
 		return obj, storeError(err)
 	}
-	if obj.Version != 1 || obj.Ref.WorkspaceID != ws {
+	if obj.Version != recordVersion || obj.Ref.WorkspaceID != ws {
 		return obj, protocol.ErrInvalid
 	}
 	return obj, nil
@@ -87,7 +98,7 @@ func (s *Store) object(ctx context.Context, ws protocol.WorkspaceID, key string)
 
 func (r *record) sealedThrough() history.Seq {
 	if len(r.Segments) == 0 {
-		return 0
+		return r.pageStart(len(r.Pages))
 	}
 	return r.Segments[len(r.Segments)-1].Through
 }
@@ -119,7 +130,8 @@ func (s *Store) seal(ctx context.Context, r *record, force bool) error {
 			break
 		}
 		block := r.History[:n]
-		key, err := s.putObject(ctx, historyObject{Ref: r.Ref, Entries: block})
+		limit := sort.Search(len(r.UsageTail), func(i int) bool { return r.UsageTail[i].Through > block[n-1].Seq })
+		key, err := s.putObject(ctx, historyObject{Ref: r.Ref, Entries: block, Usage: r.UsageTail[:limit]})
 		if err != nil {
 			return err
 		}
@@ -130,75 +142,57 @@ func (s *Store) seal(ctx context.Context, r *record, force bool) error {
 			}
 		}
 		r.Segments = append(r.Segments, part)
+		if err := s.freezePage(ctx, r); err != nil {
+			return err
+		}
 		r.History = r.History[n:]
+		r.UsageTail = r.UsageTail[limit:]
 	}
 	return nil
 }
 
-func (s *Store) snapshot(ctx context.Context, r *record, model string) error {
+func (s *Store) snapshot(ctx context.Context, r *record, model string, derived bool) error {
 	if err := s.seal(ctx, r, true); err != nil {
 		return err
 	}
 	cp := r.Checkpoint
-	snap := contextSnapshot{Through: cp.HistoryThrough, Summary: cp.ContextSummary, Notes: cp.ContextNotes, Model: model, Created: time.Now().UTC()}
-	start := history.Seq(1)
-	for _, seq := range cp.ContextRemoved {
-		if seq < start || seq > snap.Through {
-			return protocol.ErrInvalid
-		}
-		if seq > start {
-			snap.Retained = append(snap.Retained, interval{start, seq - 1})
-		}
-		start = seq + 1
+	snap := contextSnapshot{Version: cp.ContextVersion, Through: cp.HistoryThrough, Summary: cp.ContextSummary, Notes: cp.ContextNotes, Model: model, Created: time.Now().UTC()}
+	if cp.SnapshotRef != nil && cp.SnapshotRef.Through != cp.HistoryThrough {
+		return protocol.ErrInvalid
 	}
-	if start <= snap.Through {
-		snap.Retained = append(snap.Retained, interval{start, snap.Through})
+	snap.Retained = cp.SnapshotRef.Active(cp.HistoryThrough)
+	if !snap.Retained.Valid(cp.HistoryThrough) {
+		return protocol.ErrInvalid
 	}
 	key, err := s.putObject(ctx, historyObject{Ref: r.Ref, Snapshot: &snap})
 	if err != nil {
 		return err
 	}
-	ref := snapshotRef{Key: key, Through: snap.Through}
-	for i := len(r.Segments) - 1; i >= 0; i-- {
-		part := r.Segments[i]
-		if n := len(part.Replies); n > 0 {
-			ref.Anchor = replyID(protocol.AgentRef{WorkspaceID: r.Ref.WorkspaceID, AgentID: part.Owner}, part.Replies[n-1])
-			break
-		}
-	}
-	r.Snapshots = append(r.Snapshots, ref)
-	return nil
+	r.Checkpoint.SnapshotRef = &history.Selection{Key: key, Through: snap.Through, Retained: snap.Retained}
+	ref := snapshotRef{Key: key, Through: snap.Through, Derived: derived, Version: snap.Version}
+	ref.Anchor = r.anchor()
+	return s.appendSnapshot(ctx, r, ref)
 }
 
-// Older records have only their latest working memory. Its known safe upper bound
-// is the committed history at migration, never an earlier inferred position.
-func (s *Store) importSnapshot(ctx context.Context, r *record) error {
-	cp := r.Checkpoint
-	if len(r.Segments) == 0 && len(r.Snapshots) == 0 && (cp.ContextSummary != "" || len(cp.ContextRemoved) > 0) && cp.BranchThrough == 0 {
-		return s.snapshot(ctx, r, "")
-	}
-	return nil
-}
-
-func (s *Store) ReadActiveHistory(ctx context.Context, ref protocol.AgentRef, after, through history.Seq, removed map[history.Seq]struct{}) ([]history.Entry, error) {
+func (s *Store) ReadActiveHistory(ctx context.Context, ref protocol.AgentRef, after, through history.Seq, active history.Ranges) ([]history.Entry, error) {
 	r, err := s.load(ctx, ref)
 	if err != nil {
 		return nil, err
 	}
-	return s.rangeHistory(ctx, r, after, through, removed)
+	return s.rangeHistory(ctx, r, after, through, active)
 }
 
-func (s *Store) rangeHistory(ctx context.Context, r *record, after, through history.Seq, removed map[history.Seq]struct{}) ([]history.Entry, error) {
+func (s *Store) rangeHistory(ctx context.Context, r *record, after, through history.Seq, active history.Ranges) ([]history.Entry, error) {
 	if r.BranchUnavailable {
 		return nil, protocol.ErrNotFound
 	}
-	if after > through || through > r.Checkpoint.HistoryThrough {
+	if after > through || through > r.Checkpoint.HistoryThrough || !active.Valid(through) {
 		return nil, protocol.ErrInvalid
 	}
 	var out []history.Entry
 	add := func(entries []history.Entry, owner protocol.AgentID) {
 		for _, e := range entries {
-			if _, skip := removed[e.Seq]; skip {
+			if !active.Contains(e.Seq) {
 				continue
 			}
 			if e.Kind == protocol.UserMessage && owner != r.Ref.AgentID && e.SourceAgent == "" {
@@ -216,23 +210,25 @@ func (s *Store) rangeHistory(ctx context.Context, r *record, after, through hist
 			out = append(out, e)
 		}
 	}
-	i := sort.Search(len(r.Segments), func(i int) bool { return r.Segments[i].Through > after })
-	for ; i < len(r.Segments) && after < through; i++ {
-		part := r.Segments[i]
-		start := history.Seq(0)
-		if i > 0 {
-			start = r.Segments[i-1].Through
+	// Seek to the next retained ID. A page containing no selected IDs
+	// never needs to be opened, even across a continuation cursor.
+	var cursor segmentCursor
+	for after < through {
+		for len(active) > 0 && active[0].Last <= after {
+			active = active[1:]
+		}
+		if len(active) == 0 {
+			return out, nil
+		}
+		after = max(after, active[0].First-1)
+		if after >= r.sealedThrough() {
+			break
+		}
+		part, start, err := cursor.find(ctx, s, r, after)
+		if err != nil {
+			return nil, err
 		}
 		end := min(through, part.Through)
-		for after < end {
-			if _, skip := removed[after+1]; !skip {
-				break
-			}
-			after++
-		}
-		if after == end {
-			continue
-		}
 		obj, err := s.object(ctx, r.Ref.WorkspaceID, part.Key)
 		if err != nil {
 			return nil, err
@@ -248,4 +244,26 @@ func (s *Store) rangeHistory(ctx context.Context, r *record, after, through hist
 		add(r.History[after-start:through-start], r.Ref.AgentID)
 	}
 	return out, nil
+}
+
+// Resolve only the chosen snapshot. The immutable prefix does not depend
+// on availability of earlier snapshot objects.
+func (s *Store) resolveSnapshot(ctx context.Context, r *record) error {
+	cp := &r.Checkpoint
+	view := cp.SnapshotRef
+	if view == nil {
+		return nil
+	}
+	obj, err := s.object(ctx, r.Ref.WorkspaceID, view.Key)
+	if err != nil {
+		return err
+	}
+	snap := obj.Snapshot
+	if snap == nil || snap.Version != cp.ContextVersion || snap.Through != view.Through || !snap.Retained.Valid(snap.Through) {
+		return protocol.ErrInvalid
+	}
+	view.Retained = snap.Retained
+	cp.ContextSummary = snap.Summary
+	cp.ContextNotes = snap.Notes
+	return nil
 }

@@ -33,7 +33,7 @@ func TestDeepSeekLiveCompactSnapshot(t *testing.T) {
 	cp := a.Checkpoint
 	in := engine.ModelInput{Agent: a.Ref, History: a.History, ModelState: cp.ModelState, LastModelInputThrough: cp.LastModelInputThrough, ContextSummary: cp.ContextSummary, ManualCompact: true}
 	usage := cp.ContextUsage
-	if len(cp.ContextRemoved) > 0 || usage == nil {
+	if cp.SnapshotRef != nil || usage == nil {
 		t.Fatal("requires an uncompressed snapshot with a usage sample")
 	}
 	if os.Getenv("ZEROLOOP_COMPACT_CASE") != "" {
@@ -114,7 +114,7 @@ func TestDeepSeekLiveCompactSnapshot(t *testing.T) {
 		prior := in
 		in.History = kept
 		in.ContextSummary = summary
-		in.ModelState = projectDeepSeekState(in.ModelState, removed)
+		in.ModelState = projectDeepSeekState(in.ModelState, cp.SnapshotRef.Active(cp.HistoryThrough).Without(removed))
 		after := measure(in)
 		t.Logf("removed=%d kept=%d protected=%d pairs=%d summary_bytes=%d replay_bytes=%d", len(removed), len(kept), len(protected), len(pairs), len(summary), after)
 		if os.Getenv("ZEROLOOP_COMPACT_MEASURE") == "1" {

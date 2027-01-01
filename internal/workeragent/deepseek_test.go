@@ -155,7 +155,7 @@ func TestDeepSeekProfile(t *testing.T) {
 	if err != nil || !out.EndsTurn() || strings.Contains(string(out.Exchange.Request), "private-marker") {
 		t.Fatalf("final response: %v", err)
 	}
-	if strings.Contains(string(projectDeepSeekState(out.ModelState, []history.Seq{2, 3, 4})), "private-marker") {
+	if strings.Contains(string(projectDeepSeekState(out.ModelState, history.Ranges{{First: 1, Last: 1}})), "private-marker") {
 		t.Fatal("removed turn retained")
 	}
 	applied := false
@@ -212,7 +212,7 @@ func TestDeepSeekToolMapping(t *testing.T) {
 func TestDeepSeekPartialProjection(t *testing.T) {
 	s := dsState{Model: "flash", Turns: []dsTurn{{First: 1, Last: 2, Private: map[int][]dsBlock{0: {{Type: "thinking", Thinking: "private-marker"}}}, Native: map[int]dsBlock{0: {Name: "bash"}, 1: {Name: "read"}}}}}
 	raw, _ := json.Marshal(s)
-	projected := string(projectDeepSeekState(raw, []history.Seq{1}))
+	projected := string(projectDeepSeekState(raw, history.Ranges{{First: 2, Last: 3}}))
 	if strings.Contains(projected, "private-marker") || strings.Contains(projected, "bash") || !strings.Contains(projected, "read") {
 		t.Fatal("incorrect partial projection")
 	}
@@ -221,7 +221,7 @@ func TestDeepSeekPartialProjection(t *testing.T) {
 func TestFlashProjectionDropsOldPrivateStateAcrossTurns(t *testing.T) {
 	s := dsState{Model: "flash", Turns: []dsTurn{{First: 1, Last: 1}, {First: 3, Last: 3, Private: map[int][]dsBlock{0: {{Type: "thinking", Thinking: "private-marker"}}}, Native: map[int]dsBlock{0: {Name: "read"}}}}}
 	raw, _ := json.Marshal(s)
-	after := string(projectDeepSeekState(raw, []history.Seq{1}))
+	after := string(projectDeepSeekState(raw, history.Ranges{{First: 2, Last: 3}}))
 	if strings.Contains(after, "private-marker") || !strings.Contains(after, "read") {
 		t.Fatal("invalid context projection")
 	}

@@ -172,7 +172,7 @@ func (s *Session) readInboxCursor(ctx context.Context, workspace string) (inboxC
 
 func (s *Session) postInboxEvent(ctx context.Context, ref engine.AgentRef, event engine.Event, branch *centerprotocol.BranchPoint) error {
 	// Recovery is lazy. A message can be the first time this Worker sees the Agent.
-	if _, err := s.st.Load(ctx, ref); errors.Is(err, engine.ErrNotFound) {
+	if _, err := s.st.LoadRuntime(ctx, ref); errors.Is(err, engine.ErrNotFound) {
 		if err := s.eng.CreateWorkspace(ctx, ref.WorkspaceID); err != nil && !errors.Is(err, engine.ErrExists) {
 			return err
 		}

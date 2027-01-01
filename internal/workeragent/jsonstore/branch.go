@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"slices"
+
 	"sort"
 
 	"github.com/akzj/zeroloop/pkg/engine/checkpoint"
@@ -14,7 +14,7 @@ import (
 )
 
 // Fork keeps original history sequence numbers. The child owns no parent
-// deliveries, mailbox cursors, pending jobs, provider state or usage records.
+// deliveries, mailbox cursors, pending jobs, provider state or billing records.
 func (s *Store) Fork(ctx context.Context, ref protocol.AgentRef, parent protocol.AgentID, id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -37,9 +37,6 @@ func (s *Store) Fork(ctx context.Context, ref protocol.AgentRef, parent protocol
 	}
 	// Freezing the mutable tail changes only storage, not the logical revision.
 	if len(src.History) > 0 {
-		if err = s.importSnapshot(ctx, src); err != nil {
-			return err
-		}
 		if err = s.seal(ctx, src, true); err != nil {
 			return err
 		}
@@ -47,89 +44,81 @@ func (s *Store) Fork(ctx context.Context, ref protocol.AgentRef, parent protocol
 			return err
 		}
 	}
-	var target history.Seq
-	for _, part := range src.Segments {
-		if part.Owner != parent {
-			continue
-		}
-		for _, seq := range part.Replies {
-			if seq <= part.Through && replyID(source, seq) == id {
-				target = seq
-				break
-			}
-		}
-		if target != 0 {
-			break
-		}
+	page, parts, target, err := s.branchPage(ctx, src, id)
+	if err != nil {
+		return err
 	}
-	if target == 0 {
-		return protocol.ErrNotFound
-	}
-	child := &record{Ref: ref, AgentRecord: checkpoint.AgentRecord{Revision: 1}}
+	child := &record{Format: recordVersion, Ref: ref, AgentRecord: checkpoint.AgentRecord{Revision: 1}}
+	child.Pages = src.Pages[:page:page]
 	cp := &child.Checkpoint
 	cp.State = checkpoint.Idle
 	cp.HistoryThrough = target
 	cp.LastModelInputThrough = target
-	cp.BranchThrough = target
-	for _, part := range src.Segments {
-		if part.Through > target {
-			// Never give a child a reference to a segment containing later messages.
-			prefix, err := s.rangeHistory(ctx, src, child.sealedThrough(), target, nil)
+	var samples []usagePoint
+	for _, part := range parts {
+		if part.Through >= target {
+			obj, err := s.object(ctx, ref.WorkspaceID, part.Key)
 			if err != nil {
 				return err
 			}
-			key, err := s.putObject(ctx, historyObject{Ref: source, Entries: prefix})
-			if err != nil {
-				return err
+			start := child.sealedThrough()
+			if obj.Ref != source || part.Through-start != history.Seq(len(obj.Entries)) || obj.Entries[0].Seq != start+1 || obj.Entries[target-start-1].Seq != target {
+				return protocol.ErrInvalid
 			}
-			part.Key = key
-			part.Through = target
-			part.Replies = part.Replies[:sort.Search(len(part.Replies), func(i int) bool { return part.Replies[i] > target })]
+			samples = obj.Usage[:sort.Search(len(obj.Usage), func(i int) bool { return obj.Usage[i].Through > target })]
+			if part.Through > target {
+				// Never reference a segment containing later messages or usage.
+				prefix := obj.Entries[:target-start]
+				key, err := s.putObject(ctx, historyObject{Ref: source, Entries: prefix, Usage: samples})
+				if err != nil {
+					return err
+				}
+				part.Key = key
+				part.Through = target
+				part.Replies = part.Replies[:sort.Search(len(part.Replies), func(i int) bool { return part.Replies[i] > target })]
+			}
 		}
 		child.Segments = append(child.Segments, part)
 		if part.Through == target {
 			break
 		}
 	}
+	if len(child.Segments) == pageSize && page < len(src.Pages) && src.Pages[page].Through == target {
+		child.Pages = src.Pages[: page+1 : page+1]
+		child.Segments = nil
+	} else if err := s.freezePage(ctx, child); err != nil {
+		return err
+	}
 	// A snapshot made after the chosen reply is not part of its causal past.
-	n := sort.Search(len(src.Snapshots), func(i int) bool { return src.Snapshots[i].Through >= target })
-	child.Snapshots = src.Snapshots[:n]
-	omitted := map[history.Seq]struct{}{}
-	if n > 0 {
-		boundary := src.Snapshots[n-1]
-		obj, err := s.object(ctx, ref.WorkspaceID, boundary.Key)
-		if err != nil {
-			return err
-		}
-		snap := obj.Snapshot
-		if snap == nil || snap.Through != boundary.Through {
-			return protocol.ErrInvalid
-		}
-		cp.ContextSummary = snap.Summary
-		cp.ContextNotes = snap.Notes
-		cursor := history.Seq(1)
-		for _, span := range snap.Retained {
-			if span.First < cursor || span.Last < span.First || span.Last > snap.Through {
-				return protocol.ErrInvalid
-			}
-			for ; cursor < span.First; cursor++ {
-				omitted[cursor] = struct{}{}
-			}
-			cursor = span.Last + 1
-		}
-		for ; cursor <= snap.Through; cursor++ {
-			omitted[cursor] = struct{}{}
+	if err := s.forkSnapshots(ctx, src, child, target); err != nil {
+		return err
+	}
+	// Only an exact, same-snapshot measurement is eligible. This is a
+	// context sample, never a new usage charge or a provider continuation.
+	if n := len(samples); n > 0 {
+		point := samples[n-1]
+		if point.Through == target && point.Version == cp.ContextVersion {
+			cp.ContextUsage = &point.Usage
 		}
 	}
-	entries, err := s.rangeHistory(ctx, child, 0, target, omitted)
+	active := cp.SnapshotRef.Active(target)
+	entries, err := s.rangeHistory(ctx, child, 0, target, active)
 	if err != nil {
 		return err
 	}
+	omitted := make(map[history.Seq]struct{})
 	filterBranch(entries, omitted)
+	extra := make([]history.Seq, 0, len(omitted))
 	for seq := range omitted {
-		cp.ContextRemoved = append(cp.ContextRemoved, seq)
+		extra = append(extra, seq)
 	}
-	slices.Sort(cp.ContextRemoved)
+	if len(extra) > 0 {
+		// Pin a sanitized view for descendants, without reporting a model compaction.
+		cp.SnapshotRef = &history.Selection{Through: target, Retained: active.Without(extra)}
+		if err := s.snapshot(ctx, child, "", true); err != nil {
+			return err
+		}
+	}
 	return s.write(ctx, string(ref.WorkspaceID), path, child)
 }
 

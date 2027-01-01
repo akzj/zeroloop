@@ -3,7 +3,6 @@ package workeragent
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 
 	"errors"
 	"io"
@@ -34,7 +33,6 @@ const (
 )
 
 type Config struct {
-	branchOverhead                              int
 	DeepSeek                                    *storeprotocol.DeepSeekOptions
 	Catalog                                     llmcatalog.Catalog
 	RouteProfiles                               bool
@@ -138,8 +136,6 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 		chatTools = append(chatTools, chatcompletions.Tool{Name: tool.name, Description: tool.description, Parameters: tool.schema})
 		respTools = append(respTools, openairesponses.Tool{Name: tool.name, Description: tool.description, Parameters: tool.schema})
 	}
-	toolJSON, _ := json.Marshal(respTools)
-	c.branchOverhead = len(instructions) + len(toolJSON) + 512
 	var model engine.Model
 	var update engine.UpdateContext
 	if c.Profile == DeepSeekProfile {
@@ -178,7 +174,6 @@ func providerModel(c Config, instructions string) (engine.Model, engine.UpdateCo
 		update = providerCompactHook(c, nil, nil, &fork)
 	} else if c.Provider == "chat" {
 		svc := openai.NewChatCompletionService(opts...)
-		update = branchChatHook(c, &svc)
 		model, err = chatcompletions.New(&svc, chatcompletions.Options{Model: c.Model, ReasoningEffort: openai.ReasoningEffort(c.ReasoningEffort), Instructions: instructions, ContinuationInstruction: prompts.Continuation, Tools: chatTools})
 	} else {
 		svc := responses.NewResponseService(opts...)

@@ -21,18 +21,11 @@ type snapshot struct {
 	reader  history.Reader
 	agent   protocol.AgentRef
 	through history.Seq
-	removed map[history.Seq]struct{}
+	view    *history.Selection
 }
 
-func Snapshot(reader history.Reader, agent protocol.AgentRef, through history.Seq, remove []history.Seq) History {
-	s := snapshot{reader: reader, agent: agent, through: through}
-	if len(remove) != 0 {
-		s.removed = make(map[history.Seq]struct{}, len(remove))
-		for _, seq := range remove {
-			s.removed[seq] = struct{}{}
-		}
-	}
-	return s
+func Snapshot(reader history.Reader, agent protocol.AgentRef, through history.Seq, view *history.Selection) History {
+	return snapshot{reader: reader, agent: agent, through: through, view: view}
 }
 
 func (s snapshot) Through() history.Seq { return s.through }
@@ -40,28 +33,31 @@ func (s snapshot) ReadAfter(ctx context.Context, after history.Seq) ([]history.E
 	if after >= s.through {
 		return nil, ctx.Err()
 	}
+	if s.view == nil {
+		return s.reader.ReadHistory(ctx, s.agent, after, s.through)
+	}
+	spans := s.view.Active(s.through)
 	if reader, ok := s.reader.(interface {
-		ReadActiveHistory(context.Context, protocol.AgentRef, history.Seq, history.Seq, map[history.Seq]struct{}) ([]history.Entry, error)
-	}); ok && len(s.removed) > 0 {
-		return reader.ReadActiveHistory(ctx, s.agent, after, s.through, s.removed)
+		ReadActiveHistory(context.Context, protocol.AgentRef, history.Seq, history.Seq, history.Ranges) ([]history.Entry, error)
+	}); ok {
+		return reader.ReadActiveHistory(ctx, s.agent, after, s.through, spans)
 	}
-	entries, err := s.reader.ReadHistory(ctx, s.agent, after, s.through)
-	if err != nil || len(s.removed) == 0 {
-		return entries, err
-	}
-	active := make([]history.Entry, 0, len(entries))
-	for _, entry := range entries {
-		if _, omit := s.removed[entry.Seq]; !omit {
-			active = append(active, entry)
+	var active []history.Entry
+	for _, span := range spans {
+		if span.Last <= after {
+			continue
 		}
+		entries, err := s.reader.ReadHistory(ctx, s.agent, max(after, span.First-1), span.Last)
+		if err != nil {
+			return nil, err
+		}
+		active = append(active, entries...)
 	}
 	return active, nil
 }
 
 type Input struct {
-	// BranchCheck is set only during a first-input preflight, never sent to a model.
-	BranchCheck   func(error) `json:"-"`
-	RecoveryProbe bool        // one inference only after a persistent backoff
+	RecoveryProbe bool // one inference only after a persistent backoff
 	// ManualCompact bypasses the automatic threshold in the context update hook.
 	ManualCompact bool
 	// Turn is the one-based inference number in this activation, for diagnostics only.

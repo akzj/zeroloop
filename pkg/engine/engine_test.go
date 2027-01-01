@@ -438,18 +438,18 @@ func TestLastExchangePersistsOnSuccessAndFailure(t *testing.T) {
 		t.Fatalf("first call = %d", got)
 	}
 	awaitState(t, eng, agent, engine.Idle)
-	record, err := store.Load(t.Context(), agent)
+	exchange, err := store.LastExchange(t.Context(), agent)
 	must(t, err)
-	assertExchange(t, record.Checkpoint.LastExchange, `{"n":1}`, `{"ok":true}`)
+	assertExchange(t, exchange, `{"n":1}`, `{"ok":true}`)
 
 	post(t, eng, agent, engine.Event{ID: "again", Kind: engine.UserMessage})
 	if got := receive(t, calls); got != 2 {
 		t.Fatalf("second call = %d", got)
 	}
 	awaitFailure(t, eng, agent)
-	record, err = store.Load(t.Context(), agent)
+	exchange, err = store.LastExchange(t.Context(), agent)
 	must(t, err)
-	assertExchange(t, record.Checkpoint.LastExchange, `{"n":2}`, `{"ok":false}`)
+	assertExchange(t, exchange, `{"n":2}`, `{"ok":false}`)
 }
 
 func assertExchange(t *testing.T, got *engine.ModelExchange, wantRequest, wantResponse string) {

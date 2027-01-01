@@ -135,7 +135,7 @@ type Options struct {
 	Store          Store
 	UpdateContext  UpdateContext
 	// ProjectModelState retains adapter metadata for surviving history only. Nil resets it.
-	ProjectModelState func(json.RawMessage, []history.Seq) json.RawMessage
+	ProjectModelState func(json.RawMessage, history.Ranges) json.RawMessage
 	// ContextNotes captures host-owned historical notes only when replacing the active context.
 	ContextNotes func(context.Context, AgentRef) (string, error)
 	// OnStateChange receives live transitions in order for each Agent.

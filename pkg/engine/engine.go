@@ -5,7 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
-	"slices"
+
 	"sync"
 	"sync/atomic"
 	"time"
@@ -170,7 +170,7 @@ func (e *engine) RequestCompact(ctx context.Context, ref AgentRef) error {
 	defer e.release(ref, a)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	record, err := e.options.Store.Load(ctx, ref)
+	record, err := e.loadRuntime(ctx, ref)
 	if err != nil {
 		return err
 	}
@@ -260,7 +260,7 @@ func (e *engine) checkpointStatus(ctx context.Context, ref AgentRef) (Status, Ev
 	if reader, ok := e.options.Store.(checkpoint.StatusReader); ok {
 		return reader.ReadCheckpointStatus(ctx, ref)
 	}
-	record, err := e.options.Store.Load(ctx, ref)
+	record, err := e.loadRuntime(ctx, ref)
 	if err != nil {
 		return Status{}, 0, err
 	}
@@ -268,7 +268,7 @@ func (e *engine) checkpointStatus(ctx context.Context, ref AgentRef) (Status, Ev
 	return Status{
 		Recovery: cp.Recovery, FailureCode: cp.FailureCode, HistoryThrough: cp.HistoryThrough, Deliveries: len(cp.Deliveries), State: cp.State, Revision: record.Revision,
 		CompactRetryAt: cp.CompactRetryAt, StopReason: cp.StopReason, RetryAfter: cp.RetryAfter, ResumeRequested: cp.ResumeRequested, Failure: cp.Failure,
-		ContextRemoved: cp.ContextRemoved, ContextUsage: cp.ContextUsage,
+		ContextVersion: cp.ContextVersion, ContextUsage: cp.ContextUsage,
 	}, cp.ConsumedThrough, nil
 }
 
@@ -329,11 +329,9 @@ func (e *engine) applyActiveContext(ctx context.Context, ref AgentRef, record Ag
 		}
 	}
 	if summary == "" && len(remove) == 0 {
-		next.ContextRemoved = nil
+		next.SnapshotRef = nil
 	} else {
-		removed := slices.Concat(next.ContextRemoved, remove)
-		slices.Sort(removed)
-		next.ContextRemoved = slices.Compact(removed)
+		next.SnapshotRef = &history.Selection{Through: next.HistoryThrough, Retained: next.SnapshotRef.Active(next.HistoryThrough).Without(remove)}
 	}
 	next.ContextNotes = ""
 	if capture := e.options.ContextNotes; capture != nil && (summary != "" || len(remove) != 0) {
@@ -346,7 +344,7 @@ func (e *engine) applyActiveContext(ctx context.Context, ref AgentRef, record Ag
 	next.ContextVersion++
 	next.ContextSummary = summary
 	if project := e.options.ProjectModelState; project != nil && (summary != "" || len(remove) > 0) {
-		next.ModelState = project(next.ModelState, next.ContextRemoved)
+		next.ModelState = project(next.ModelState, next.SnapshotRef.Retained)
 	} else {
 		next.ModelState = nil
 	}
@@ -366,7 +364,7 @@ func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool) err
 	defer e.release(ref, a)
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	record, err := e.options.Store.Load(ctx, ref)
+	record, err := e.loadRuntime(ctx, ref)
 	if err != nil {
 		return err
 	}

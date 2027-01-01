@@ -155,7 +155,20 @@ func (s *Store) migrateFile(ctx context.Context, kind, path string) error {
 	case "workspaces":
 		if strings.HasPrefix(filepath.Base(path), "history-") {
 			var obj historyObject
-			if json.Unmarshal(raw, &obj) != nil || obj.Version != 1 || filepath.Dir(path) != s.workspace(header.Ref.WorkspaceID) {
+			if json.Unmarshal(raw, &obj) != nil || obj.Version != recordVersion || filepath.Dir(path) != s.workspace(header.Ref.WorkspaceID) {
+				return protocol.ErrInvalid
+			}
+		} else if strings.HasPrefix(filepath.Base(path), "receipts-") {
+			var page receiptPage
+			if json.Unmarshal(raw, &page) != nil || !page.valid() || page.Ref.AgentID == "" || s.receiptPath(page.Ref, page.Prefix, page.Slot) != path {
+				return protocol.ErrInvalid
+			}
+		} else if strings.HasPrefix(filepath.Base(path), "model-") {
+			if header.Ref.AgentID == "" || (path != s.modelPath(header.Ref, 1) && path != s.modelPath(header.Ref, 2)) {
+				return protocol.ErrInvalid
+			}
+		} else if strings.HasPrefix(filepath.Base(path), "exchange-") {
+			if header.Ref.AgentID == "" || (path != s.exchangePath(header.Ref, 1) && path != s.exchangePath(header.Ref, 2)) {
 				return protocol.ErrInvalid
 			}
 		} else if header.Ref.AgentID == "" || s.agentPath(header.Ref) != path {

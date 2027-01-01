@@ -35,7 +35,7 @@ func TestApplyActiveContext(t *testing.T) {
 
 	post(t, eng, agent, engine.Event{ID: "u2", Kind: engine.UserMessage, Payload: json.RawMessage(`"two"`)})
 	_ = receive(t, seen)
-	if status := awaitState(t, eng, agent, engine.Idle); len(status.ContextRemoved) != 0 || status.ContextUsage == nil {
+	if status := awaitState(t, eng, agent, engine.Idle); status.ContextVersion != 0 || status.ContextUsage == nil {
 		t.Fatalf("pre-compact status = %+v", status)
 	}
 
@@ -54,20 +54,20 @@ func TestApplyActiveContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if record.Checkpoint.ContextSummary != "## memory" || !slices.Equal(record.Checkpoint.ContextRemoved, removed) {
+	if record.Checkpoint.ContextSummary != "## memory" || !slices.Equal(record.Checkpoint.SnapshotRef.Retained, history.Ranges{{First: 2, Last: 2}, {First: 4, Last: 4}}) {
 		t.Fatalf("checkpoint=%+v", record.Checkpoint)
 	}
 	if len(record.Checkpoint.ModelState) != 0 {
 		t.Fatalf("model state should clear: %s", record.Checkpoint.ModelState)
 	}
 
-	if status := awaitState(t, eng, agent, engine.Idle); !slices.Equal(status.ContextRemoved, removed) || status.ContextUsage != nil {
+	if status := awaitState(t, eng, agent, engine.Idle); status.ContextVersion != 1 || status.ContextUsage != nil {
 		t.Fatalf("compressed context should be visible without its old usage: %+v", status)
 	}
 
 	post(t, eng, agent, engine.Event{ID: "u3", Kind: engine.UserMessage, Payload: json.RawMessage(`"three"`)})
 	in3 := receive(t, seen)
-	if status := awaitState(t, eng, agent, engine.Idle); !slices.Equal(status.ContextRemoved, removed) || status.ContextUsage == nil || status.ContextUsage.TotalTokens != int64(in3.History.Through())*100 {
+	if status := awaitState(t, eng, agent, engine.Idle); status.ContextVersion != 1 || status.ContextUsage == nil || status.ContextUsage.TotalTokens != int64(in3.History.Through())*100 {
 		t.Fatalf("compressed context should pick up newly measured usage: %+v", status)
 	}
 	active, err := in3.History.ReadAfter(t.Context(), 0)
@@ -79,6 +79,15 @@ func TestApplyActiveContext(t *testing.T) {
 		t.Fatalf("raw history was changed: %+v (%v)", raw, err)
 	}
 
+	// Drop a surviving item on the next pass. The previous gaps must stay
+	// absent, and the new tail must be included even on a summary-only pass.
+	must(t, eng.ApplyActiveContext(t.Context(), agent, "second", []history.Seq{2}))
+	must(t, eng.ApplyActiveContext(t.Context(), agent, "third", nil))
+	latest, err := store.Load(t.Context(), agent)
+	must(t, err)
+	if latest.Checkpoint.ContextSummary != "third" || !slices.Equal(latest.Checkpoint.SnapshotRef.Retained, history.Ranges{{First: 4, Last: 6}}) {
+		t.Fatalf("unexpected selection: %+v", latest.Checkpoint.SnapshotRef)
+	}
 	if err := eng.ApplyActiveContext(t.Context(), agent, "", nil); err != nil {
 		t.Fatal(err)
 	}
@@ -86,10 +95,10 @@ func TestApplyActiveContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if record.Checkpoint.ContextSummary != "" || len(record.Checkpoint.ContextRemoved) != 0 {
+	if record.Checkpoint.ContextSummary != "" || !slices.Equal(record.Checkpoint.SnapshotRef.Retained, history.Ranges{{First: 1, Last: record.Checkpoint.HistoryThrough}}) {
 		t.Fatalf("clear failed: %+v", record.Checkpoint)
 	}
-	if status := awaitState(t, eng, agent, engine.Idle); len(status.ContextRemoved) != 0 || status.ContextUsage != nil {
+	if status := awaitState(t, eng, agent, engine.Idle); status.ContextVersion != 4 || status.ContextUsage != nil {
 		t.Fatalf("reset context still reports a compression boundary or usage: %+v", status)
 	}
 }
@@ -147,7 +156,7 @@ func TestContextUpdateUsesFixedInputBeforeModel(t *testing.T) {
 			wantLive(protocol.AgentIdle)
 
 			post(t, eng, agent, engine.Event{ID: "u2", Kind: engine.ExternalEvent})
-			if in := receive(t, entered); in.History.Through() != 3 || in.LastModelInputThrough != 1 {
+			if in := receive(t, entered); in.History.Through() != 3 || in.LastModelInputThrough != 1 || string(in.ModelState) != `{"cursor":"sample"}` {
 				t.Fatalf("wrong input boundary: through=%d last=%d", in.History.Through(), in.LastModelInputThrough)
 			}
 			wantLive(protocol.AgentThinking)
@@ -164,7 +173,7 @@ func TestContextUpdateUsesFixedInputBeforeModel(t *testing.T) {
 				}
 				wantLive(protocol.AgentStopped)
 				record, err := store.Load(t.Context(), agent)
-				if err != nil || len(record.Checkpoint.ContextRemoved) != 0 || record.Checkpoint.LastModelInputThrough != 1 {
+				if err != nil || record.Checkpoint.SnapshotRef != nil || record.Checkpoint.LastModelInputThrough != 1 {
 					t.Fatalf("stopped input was acknowledged: %+v, %v", record.Checkpoint, err)
 				}
 				return
@@ -188,13 +197,13 @@ func TestContextUpdateUsesFixedInputBeforeModel(t *testing.T) {
 			}
 			third := receive(t, seen)
 			thirdEntries, err := third.History.ReadAfter(t.Context(), second.History.Through())
-			if err != nil || len(thirdEntries) != 2 || thirdEntries[1].EventID != "u3" || third.LastModelInputThrough != 3 {
+			if err != nil || string(third.ModelState) != `{"cursor":"sample"}` || len(thirdEntries) != 2 || thirdEntries[1].EventID != "u3" || third.LastModelInputThrough != 3 {
 				t.Fatalf("mailbox event missed next batch: %+v (%v)", thirdEntries, err)
 			}
 			awaitState(t, eng, agent, engine.Idle)
 			wantLive(protocol.AgentThinking)
 			record, err := store.Load(t.Context(), agent)
-			if err != nil || !slices.Equal(record.Checkpoint.ContextRemoved, []history.Seq{1}) || record.Checkpoint.LastModelInputThrough != third.History.Through() {
+			if err != nil || !slices.Equal(record.Checkpoint.SnapshotRef.Retained, history.Ranges{{First: 2, Last: 3}}) || record.Checkpoint.LastModelInputThrough != third.History.Through() {
 				t.Fatalf("wrong checkpoint: %+v (%v)", record.Checkpoint, err)
 			}
 		})

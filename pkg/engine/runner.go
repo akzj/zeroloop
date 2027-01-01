@@ -121,7 +121,7 @@ func (e *engine) claim(ref AgentRef, a *agent) (context.Context, bool) {
 	if e.ctx.Err() != nil {
 		return nil, false
 	}
-	record, err := e.options.Store.Load(e.ctx, ref)
+	record, err := e.loadRuntime(e.ctx, ref)
 	if err != nil {
 		return nil, false
 	}
@@ -218,13 +218,10 @@ func (e *engine) run(ctx context.Context, ref AgentRef, a *agent) error {
 			return nil
 		}
 		input := e.modelInput(ref, prepared.Checkpoint)
-		if prepared.Checkpoint.Recovery == nil || prepared.Checkpoint.BranchThrough != 0 {
+		if prepared.Checkpoint.Recovery == nil {
 			var deferred time.Time
 			hookCtx := context.WithValue(ctx, compactDelayKey{}, func(until time.Time) { deferred = until })
-			input, err = e.updateContext(hookCtx, ref, a, prepared)
-			if err != nil {
-				return fmt.Errorf("branch context: %w", err)
-			}
+			input = e.updateContext(hookCtx, ref, a, prepared)
 			if !deferred.IsZero() && !prepared.Checkpoint.CompactRequested && !BudgetPaused(ctx) {
 				return e.deferCompaction(ctx, ref, a, deferred)
 			}
@@ -322,17 +319,12 @@ func (e *engine) finishCompact(ctx context.Context, ref AgentRef, a *agent) erro
 	return nil
 }
 
-func (e *engine) updateContext(ctx context.Context, ref AgentRef, a *agent, record AgentRecord) (ModelInput, error) {
+func (e *engine) updateContext(ctx context.Context, ref AgentRef, a *agent, record AgentRecord) ModelInput {
 	cp := record.Checkpoint
 	input := e.modelInput(ref, cp)
 	update := e.options.UpdateContext
-	if update == nil || len(cp.Deliveries) != 0 || (cp.ContextUsage == nil && !cp.CompactRequested && cp.BranchThrough == 0) {
-		return input, nil
-	}
-	var checkErr error
-	if cp.BranchThrough != 0 {
-		checkErr = ErrInvalidState
-		input.BranchCheck = func(err error) { checkErr = err }
+	if update == nil || len(cp.Deliveries) != 0 || (cp.ContextUsage == nil && !cp.CompactRequested) {
+		return input
 	}
 	var usage modelcontext.Usage
 	if cp.ContextUsage != nil {
@@ -365,23 +357,26 @@ func (e *engine) updateContext(ctx context.Context, ref AgentRef, a *agent, reco
 		if err != nil {
 			return err
 		}
+		// The prepared record includes the model state, pinned by this revision.
 		if current.Revision != record.Revision {
 			return fmt.Errorf("%w: checkpoint changed during context update", ErrConflict)
 		}
-		next, err := e.applyActiveContext(ctx, ref, current, summary, remove)
+		next, err := e.applyActiveContext(ctx, ref, record, summary, remove)
 		if err == nil {
 			input = e.modelInput(ref, next)
 		}
 		return err
 	})
-	input.BranchCheck = nil
-	return input, checkErr
+	return input
 }
 
 func (e *engine) prepare(ctx context.Context, ref AgentRef, a *agent) (AgentRecord, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	record, err := e.running(ctx, ref)
+	record, err := e.options.Store.Load(ctx, ref)
+	if err == nil && record.Checkpoint.State != Running {
+		return AgentRecord{}, ErrInvalidState
+	}
 	if err != nil {
 		return AgentRecord{}, err
 	}
@@ -433,7 +428,12 @@ func (e *engine) prepare(ctx context.Context, ref AgentRef, a *agent) (AgentReco
 		next.ConsumedThrough = event.Seq
 	}
 	next.HistoryThrough += history.Seq(len(messages))
-	revision, err := e.options.Store.Commit(ctx, ref, record.Revision, next, messages)
+	commit := next
+	if _, ok := e.options.Store.(checkpoint.RuntimeReader); ok {
+		commit.ModelState = nil
+		commit.PreserveModelState = true
+	}
+	revision, err := e.options.Store.Commit(ctx, ref, record.Revision, commit, messages)
 	if err != nil {
 		return AgentRecord{}, err
 	}
@@ -448,7 +448,7 @@ func (e *engine) modelInput(ref AgentRef, cp Checkpoint) ModelInput {
 	return ModelInput{
 		ContextNotes:          notes,
 		Agent:                 ref,
-		History:               modelcontext.Snapshot(e.options.Store, ref, cp.HistoryThrough, cp.ContextRemoved),
+		History:               modelcontext.Snapshot(e.options.Store, ref, cp.HistoryThrough, cp.SnapshotRef),
 		ModelState:            cp.ModelState,
 		ContextSummary:        cp.ContextSummary,
 		LastModelInputThrough: cp.LastModelInputThrough,
@@ -469,11 +469,12 @@ func (e *engine) accept(ctx context.Context, ref AgentRef, a *agent, inputThroug
 	if inputThrough != next.HistoryThrough || inputThrough < next.LastModelInputThrough {
 		return false, fmt.Errorf("%w: model input history changed", ErrConflict)
 	}
-	next.BranchThrough = 0
 	next.LastModelInputThrough = inputThrough
+	next.PreserveModelState = false
 	next.ModelState = output.ModelState
 	next.ContextUsage = output.Usage
 	next.LastExchange = modelExchange(output.Exchange)
+	next.ClearExchange = next.LastExchange == nil
 	if err := validateModelOutput(output); err != nil {
 		return false, err
 	}
@@ -525,7 +526,7 @@ func (e *engine) recordExchange(ctx context.Context, ref AgentRef, a *agent, exc
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	record, err := e.options.Store.Load(ctx, ref)
+	record, err := e.loadRuntime(ctx, ref)
 	if err != nil {
 		return err
 	}
@@ -571,13 +572,20 @@ func appendOutput(next *Checkpoint, message Message, elapsed time.Duration) erro
 	return nil
 }
 
+func (e *engine) loadRuntime(ctx context.Context, ref AgentRef) (AgentRecord, error) {
+	if store, ok := e.options.Store.(checkpoint.RuntimeReader); ok {
+		return store.LoadRuntime(ctx, ref)
+	}
+	return e.options.Store.Load(ctx, ref)
+}
+
 // running is called with the agent lock held. A stopped run's advisory
 // cancellation becomes a hard fence against later checkpoint commits.
 func (e *engine) running(ctx context.Context, ref AgentRef) (AgentRecord, error) {
 	if err := ctx.Err(); err != nil {
 		return AgentRecord{}, err
 	}
-	record, err := e.options.Store.Load(ctx, ref)
+	record, err := e.loadRuntime(ctx, ref)
 	if err == nil && record.Checkpoint.State != Running {
 		return AgentRecord{}, ErrInvalidState
 	}
@@ -728,7 +736,7 @@ func (e *engine) failLocked(ref AgentRef, a *agent, failure error) bool {
 		return false
 	}
 	message := failure.Error()
-	record, err := e.options.Store.Load(e.ctx, ref)
+	record, err := e.loadRuntime(e.ctx, ref)
 	if err != nil {
 		a.failure = message
 		return false
@@ -788,7 +796,7 @@ func (e *engine) deliverFailureNotice(ref AgentRef, a *agent, id, code string) b
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	current, loadErr := e.options.Store.Load(e.ctx, ref)
+	current, loadErr := e.loadRuntime(e.ctx, ref)
 	if loadErr != nil {
 		return false
 	}

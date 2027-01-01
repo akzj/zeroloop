@@ -52,7 +52,7 @@ func (e *engine) admit(ref AgentRef, a *agent) bool {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	record, err := e.options.Store.Load(e.ctx, ref)
+	record, err := e.loadRuntime(e.ctx, ref)
 	if err == nil {
 		cp := record.Checkpoint
 		if (cp.State != Stopped || cp.StopReason != "" && !cp.RetryAfter.IsZero()) && time.Now().After(cp.RetryAfter) {

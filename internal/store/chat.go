@@ -38,7 +38,8 @@ type workspaceChat struct {
 }
 
 type agentChat struct {
-	Budget storeprotocol.Budget
+	HeldJobs map[string]bool `json:"held_jobs,omitempty"`
+	Budget   storeprotocol.Budget
 
 	storeprotocol.Agent
 	InboxThrough uint64                      `json:"inbox_through,omitempty"`
@@ -104,6 +105,12 @@ func (j *JSON) readWorkspace(id string) (workspaceChat, error) {
 	if err == nil && (ws.Format != workspaceChatFormat || ws.ID != id || ws.Agents == nil) {
 		return ws, storeprotocol.ErrUnavailable
 	}
+	for id, a := range ws.Agents {
+		if a.Lifecycle == "" {
+			a.Lifecycle = storeprotocol.ActiveAgent
+			ws.Agents[id] = a
+		}
+	}
 	return ws, err
 }
 
@@ -140,20 +147,29 @@ func (j *JSON) CreateWorkspace(ctx context.Context, owner centerpolicy.Subject, 
 }
 
 func (j *JSON) ListWorkspaces(ctx context.Context, owner centerpolicy.Subject) ([]storeprotocol.Workspace, error) {
+	out := []storeprotocol.Workspace{}
+	err := j.walkWorkspaces(ctx, owner, func(ws workspaceChat) { out = append(out, ws.Workspace) })
+	return out, err
+}
+
+func (j *JSON) walkWorkspaces(ctx context.Context, owner centerpolicy.Subject, visit func(workspaceChat)) error {
 	if !validSubject(owner) {
-		return nil, storeprotocol.ErrInvalid
+		return storeprotocol.ErrInvalid
 	}
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if err := j.check(ctx); err != nil {
-		return nil, err
+		return err
 	}
 	entries, err := os.ReadDir(j.workspaceDir())
 	if err != nil {
-		return nil, err
+		return err
 	}
-	out := []storeprotocol.Workspace{}
+
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if entry.IsDir() || filepath.Ext(entry.Name()) != ".json" {
 			continue
 		}
@@ -162,13 +178,13 @@ func (j *JSON) ListWorkspaces(ctx context.Context, owner centerpolicy.Subject) (
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if sameSubject(ws.Owner, owner) {
-			out = append(out, ws.Workspace)
+			visit(ws)
 		}
 	}
-	return out, nil
+	return nil
 }
 
 func (j *JSON) CreateAgent(ctx context.Context, owner centerpolicy.Subject, workspaceID, agentID, name string) (storeprotocol.Agent, error) {
@@ -194,7 +210,7 @@ func (j *JSON) CreateAgentWithProfile(ctx context.Context, q storeprotocol.ChatA
 	if _, exists := ws.Agents[agentID]; exists {
 		return storeprotocol.Agent{}, storeprotocol.ErrConflict
 	}
-	a := storeprotocol.Agent{WorkspaceID: workspaceID, ID: agentID, Name: name, CreatedAt: j.now().UTC()}
+	a := storeprotocol.Agent{Lifecycle: storeprotocol.ActiveAgent, WorkspaceID: workspaceID, ID: agentID, Name: name, CreatedAt: j.now().UTC()}
 	if q.ProfileID != "" {
 		p, ok := j.state.LLMProfiles[emailKey(owner)][q.ProfileID]
 		if !ok {
@@ -305,6 +321,9 @@ func (j *JSON) AppendMessage(ctx context.Context, owner centerpolicy.Subject, ms
 		if sameImages && previous.Kind == msg.Kind && previous.Text == msg.Text && previous.FromAgent == msg.FromAgent && previous.PeerDepth == msg.PeerDepth {
 			return ws.messageStatus(previous), nil
 		}
+		return storeprotocol.ChatMessage{}, storeprotocol.ErrConflict
+	}
+	if a.Lifecycle != storeprotocol.ActiveAgent || (msg.FromAgent != "" && ws.Agents[msg.FromAgent].Lifecycle != storeprotocol.ActiveAgent) {
 		return storeprotocol.ChatMessage{}, storeprotocol.ErrConflict
 	}
 	msg.At = j.now().UTC()
@@ -470,6 +489,9 @@ func (j *JSON) resolveAgentScope(q storeprotocol.ChatOrigin) (storeprotocol.JobS
 	if err != nil {
 		return storeprotocol.JobScope{}, err
 	}
+	if a.Lifecycle != storeprotocol.ActiveAgent {
+		return storeprotocol.JobScope{}, storeprotocol.ErrFenced
+	}
 	return j.agentScope(ws, a, q)
 }
 
@@ -529,7 +551,15 @@ func (j *JSON) ResolveWorkspaceContext(ctx context.Context, owner centerpolicy.S
 		return storeprotocol.WorkspaceContextRoute{}, nil
 	}
 	route := storeprotocol.WorkspaceContextRoute{WorkerID: ws.WorkerID, Agents: make([]protocol.AgentID, 0, len(ws.Agents))}
-	for id := range ws.Agents {
+	route.Versions = map[protocol.AgentID]uint64{}
+	for id, a := range ws.Agents {
+		if a.Lifecycle != storeprotocol.ActiveAgent {
+			route.Inactive = append(route.Inactive, protocol.AgentID(id))
+			continue
+		}
+		if a.LifecycleVersion != 0 {
+			route.Versions[protocol.AgentID(id)] = a.LifecycleVersion
+		}
 		route.Agents = append(route.Agents, protocol.AgentID(id))
 	}
 	slices.Sort(route.Agents)

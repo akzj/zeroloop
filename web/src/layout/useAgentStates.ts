@@ -85,7 +85,14 @@ export function subscribeAgentStates(workspaces: string[], collapsed: Set<string
     }
     resync()
   }
-  stream.onopen = resync
+  const catalog = () => window.dispatchEvent(new Event('catalog-changed'))
+  let disconnected = false
+  stream.onopen = () => {
+    if (disconnected) catalog()
+    disconnected = false
+    resync()
+  }
+  stream.addEventListener('catalog', catalog)
   stream.addEventListener('resync', resync)
   stream.onmessage = event => {
     try {
@@ -106,7 +113,7 @@ export function subscribeAgentStates(workspaces: string[], collapsed: Set<string
       }, 120))
     } catch { /* periodic reconciliation covers malformed or lost events */ }
   }
-  stream.onerror = () => { cancel(); invalidate() }
+  stream.onerror = () => { disconnected = true; cancel(); invalidate() }
   document.addEventListener('visibilitychange', visible)
   window.addEventListener('agent-refresh', onControl)
   const timer = window.setInterval(visible, 30000)

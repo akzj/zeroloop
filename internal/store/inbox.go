@@ -70,6 +70,15 @@ func (j *JSON) NextInbox(ctx context.Context, q storeprotocol.InboxRequest) ([]s
 		if ws.WorkerID != "" && ws.WorkerID != q.WorkerID {
 			continue
 		}
+		if cmd, ok := ws.lifecycleCommand(); ok {
+			if ws.WorkerID == "" {
+				ws.WorkerID = q.WorkerID
+				if err := j.saveWorkspace(ws); err != nil {
+					return nil, err
+				}
+			}
+			return []storeprotocol.InboxDelivery{cmd}, nil
+		}
 		if err := j.enqueueJobNotices(ctx, &ws); err != nil {
 			return nil, err
 		}
@@ -102,6 +111,9 @@ func (j *JSON) AcknowledgeInbox(ctx context.Context, q storeprotocol.InboxReceip
 	}
 	if ws.WorkerID == "" || ws.WorkerID != q.WorkerID || j.state.Workers[q.WorkerID].State != storeprotocol.WorkerActive {
 		return struct{}{}, storeprotocol.ErrFenced
+	}
+	if q.LifecycleAgent != "" {
+		return struct{}{}, j.confirmLifecycle(ws, q)
 	}
 	if q.Through == 0 || q.Through > ws.ReceivedThrough+uint64(len(ws.Inbox)) {
 		return struct{}{}, storeprotocol.ErrInvalid

@@ -34,7 +34,7 @@ export function useHistoryWindow(ws: string, agent: string, state: string | unde
   const pin = useRef<{ top: number; height: number } | null>(null)
   const request = useRef<AbortController | null>(null)
   const jumped = useRef('')
-  const context = useWorkspaceContext(ws, true, `${agent}-${state}`, state === 'compacting')
+  const context = useWorkspaceContext(ws, true, `${agent}-${state}`, state === 'compacting', agent)
   const boundaries = context.get(agent)?.boundaries ?? []
   const byReply = useMemo(() => {
     const result = new Map<string, number>()

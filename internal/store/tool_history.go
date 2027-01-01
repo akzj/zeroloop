@@ -46,6 +46,9 @@ func (j *JSON) RecordToolCall(ctx context.Context, origin storeprotocol.ChatOrig
 	now := j.now().UTC()
 	i := slices.IndexFunc(agent.ToolCalls, func(call storeprotocol.ToolCall) bool { return call.ID == q.ID })
 	if i < 0 {
+		if agent.Lifecycle != storeprotocol.ActiveAgent && q.State == storeprotocol.ToolRunning {
+			return struct{}{}, storeprotocol.ErrFenced
+		}
 		agent.ToolCalls = append(agent.ToolCalls, storeprotocol.ToolCall{
 			ID: q.ID, Trace: q.Trace, Name: q.Name, Intent: q.Intent, State: q.State, At: now,
 			ExecutorID: q.ExecutorID, JobID: q.JobID, Recipient: q.Recipient,

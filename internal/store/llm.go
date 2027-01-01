@@ -33,6 +33,9 @@ func (j *JSON) Profiles(ctx context.Context, q sp.ProfileQuery) (out sp.ProfileR
 		if !ok {
 			return out, sp.ErrNotFound
 		}
+		if a.Lifecycle != sp.ActiveAgent {
+			return out, sp.ErrFenced
+		}
 		if a.ProfileID == "" {
 			return out, nil
 		}

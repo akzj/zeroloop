@@ -12,6 +12,9 @@ export type Workspace = {
 }
 
 export type Agent = {
+  lifecycle?: 'active' | 'archiving' | 'archived' | 'restoring'
+  lifecycle_version?: number
+  archived_at?: string
   branch?: { agent_id: string; message_id: string }
   llm_profile_id?: string
   model?: string
@@ -107,8 +110,8 @@ export function createWorkspace(id: string): Promise<Workspace> {
   })
 }
 
-export function listAgents(workspaceId: string, signal?: AbortSignal): Promise<Agent[]> {
-  return api(`/v1/workspaces/${encodeURIComponent(workspaceId)}/agents`, { signal })
+export function listAgents(workspaceId: string, signal?: AbortSignal, all = false): Promise<Agent[]> {
+  return api(`/v1/workspaces/${encodeURIComponent(workspaceId)}/agents${all ? '?lifecycle=all' : ''}`, { signal })
 }
 
 export type AgentContext = {
@@ -124,8 +127,8 @@ export type AgentContext = {
   auto_compact_limit?: number
 }
 
-export function listWorkspaceContext(workspaceId: string, signal?: AbortSignal): Promise<AgentContext[]> {
-  return api(`/v1/workspaces/${encodeURIComponent(workspaceId)}/context-usage`, { signal })
+export function listWorkspaceContext(workspaceId: string, signal?: AbortSignal, agent?: string): Promise<AgentContext[]> {
+  return api(`/v1/workspaces/${encodeURIComponent(workspaceId)}/context-usage${agent ? '?agent=' + encodeURIComponent(agent) : ''}`, { signal })
 }
 
 export function createAgent(workspaceId: string, id: string, name: string, profile?: string, branch?: { agent_id: string; message_id: string }): Promise<Agent> {

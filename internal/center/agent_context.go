@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerprotocol"
@@ -21,7 +23,7 @@ import (
 
 func workspaceContextHandler(web *centeroidc.Web, store *storeclient.Client, workers *centerworker.Hub) http.HandlerFunc {
 	return func(out http.ResponseWriter, r *http.Request) {
-		owner, ok := chatRequireUser(web, out, r)
+		owner, ok := chatSessionUser(web, out, r)
 		if !ok {
 			return
 		}
@@ -32,6 +34,18 @@ func workspaceContextHandler(web *centeroidc.Web, store *storeclient.Client, wor
 		if err != nil {
 			chatWriteStoreErr(out, err)
 			return
+		}
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(query) > 0 && (len(query) != 1 || len(query["agent"]) != 1 || !chatID.MatchString(query.Get("agent"))) {
+			http.Error(out, "invalid agent", 400)
+			return
+		}
+		if id := protocol.AgentID(query.Get("agent")); id != "" {
+			if !slices.Contains(route.Inactive, id) && !slices.Contains(route.Agents, id) {
+				http.NotFound(out, r)
+				return
+			}
+			route.Agents = []protocol.AgentID{id}
 		}
 		result := make(map[protocol.AgentID]protocol.AgentContext)
 		for agents := range slices.Chunk(route.Agents, centerprotocol.MaxContextAgents) {
@@ -124,7 +138,9 @@ func agentControl(web *centeroidc.Web, store *storeclient.Client, workers *cente
 				return
 			}
 			for _, a := range agents {
-				ids = append(ids, protocol.AgentID(a.ID))
+				if a.Lifecycle == storeprotocol.ActiveAgent {
+					ids = append(ids, protocol.AgentID(a.ID))
+				}
 			}
 		}
 		if !batch {
@@ -137,6 +153,9 @@ func agentControl(web *centeroidc.Web, store *storeclient.Client, workers *cente
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		command := action
+		if action == "resume" && len(ids) == 1 && route.Versions[ids[0]] > 0 {
+			command += ":" + strconv.FormatUint(route.Versions[ids[0]], 10)
+		}
 		if combined {
 			command = "stop"
 		}
@@ -158,6 +177,13 @@ func agentControl(web *centeroidc.Web, store *storeclient.Client, workers *cente
 				if !combined && action != "status" && (item.State == protocol.AgentOffline || item.State == protocol.AgentUnknown) {
 					http.Error(w, "Worker unavailable. Check status before retrying.", 503)
 					return
+				}
+				if version := route.Versions[id]; action == "resume" && version > 0 && item.State != protocol.AgentStopped {
+					_, err := store.ChangeLifecycle(ctx, storeprotocol.LifecycleRequest{Owner: owner, ChatRef: storeprotocol.ChatRef{WorkspaceID: ws, AgentID: string(id)}, Expected: &version, ReleaseJobs: true})
+					if err != nil {
+						chatWriteStoreErr(w, err)
+						return
+					}
 				}
 				items = append(items, item)
 			}

@@ -21,24 +21,27 @@ func (j *JSON) SubmitSealedJob(ctx context.Context, q storeprotocol.SealedJobSub
 	if err := j.check(ctx); err != nil {
 		return storeprotocol.Job{}, err
 	}
-	var maxJobs int
-	if q.Spec.WorkerID != "" {
-		auth := q.Spec.Authorization
-		ws, err := j.readWorkspace(auth.WorkspaceID)
-		if err != nil {
-			return storeprotocol.Job{}, err
-		}
-		maxJobs = ws.Budget.MaxJobs
-		if ws.Owner != auth.User || !j.workerOwnsWorkspace(ws, q.Spec.WorkerID) {
-			return storeprotocol.Job{}, storeprotocol.ErrFenced
-		}
-	} else if len(j.state.AuthorityKeys) != 0 {
+	if q.Spec.WorkerID == "" && len(j.state.AuthorityKeys) != 0 {
 		return storeprotocol.Job{}, storeprotocol.ErrInvalid
 	}
+	auth := q.Spec.Authorization
+	ws, err := j.readWorkspace(auth.WorkspaceID)
+	if err != nil {
+		if q.Spec.WorkerID == "" {
+			return storeprotocol.Job{}, storeprotocol.ErrUnavailable
+		}
+		return storeprotocol.Job{}, err
+	}
+	if ws.Owner != auth.User || q.Spec.WorkerID != "" && !j.workerOwnsWorkspace(ws, q.Spec.WorkerID) {
+		return storeprotocol.Job{}, storeprotocol.ErrFenced
+	}
+	if _, exists := j.state.Jobs[q.Spec.ID]; !exists && ws.Agents[auth.AgentID].Lifecycle != storeprotocol.ActiveAgent {
+		return storeprotocol.Job{}, storeprotocol.ErrFenced
+	}
+	maxJobs := ws.Budget.MaxJobs
 	if j.state.Executors[q.Spec.ExecutorID].State != storeprotocol.Active {
 		return storeprotocol.Job{}, storeprotocol.ErrFenced
 	}
-	auth := q.Spec.Authorization
 	grant := j.agentGrants(auth.User, auth.WorkspaceID, auth.AgentID)[executorOperation{auth.ExecutorID, auth.Operation}]
 	if !grant.allows() {
 		return storeprotocol.Job{}, storeprotocol.ErrFenced

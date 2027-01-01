@@ -66,7 +66,7 @@ func (j *JSON) agentGrants(user centerpolicy.Subject, workspaceID, agentID strin
 	return grants
 }
 
-func (j *JSON) checkAgentExecutorAccess(q storeprotocol.AgentExecutorAccessRequest) error {
+func (j *JSON) checkAgentExecutorAccess(q storeprotocol.AgentExecutorAccessRequest, enable bool) error {
 	ws, err := j.readWorkspace(q.WorkspaceID)
 	if err != nil {
 		return err
@@ -74,7 +74,10 @@ func (j *JSON) checkAgentExecutorAccess(q storeprotocol.AgentExecutorAccessReque
 	if ws.Owner != q.Owner {
 		return storeprotocol.ErrNotFound
 	}
-	_, err = ws.agent(q.AgentID)
+	a, err := ws.agent(q.AgentID)
+	if err == nil && enable && a.Lifecycle != storeprotocol.ActiveAgent {
+		return storeprotocol.ErrConflict
+	}
 	return err
 }
 
@@ -84,7 +87,7 @@ func (j *JSON) AgentExecutorAccess(ctx context.Context, q storeprotocol.AgentExe
 	if err := j.check(ctx); err != nil {
 		return nil, err
 	}
-	if err := j.checkAgentExecutorAccess(q); err != nil {
+	if err := j.checkAgentExecutorAccess(q, false); err != nil {
 		return nil, err
 	}
 	out := []storeprotocol.AgentExecutorPermission{}
@@ -114,7 +117,7 @@ func (j *JSON) SetAgentExecutorAccess(ctx context.Context, q storeprotocol.Agent
 	if err := j.check(ctx); err != nil {
 		return storeprotocol.AgentExecutorPermission{}, err
 	}
-	if err := j.checkAgentExecutorAccess(q.AgentExecutorAccessRequest); err != nil {
+	if err := j.checkAgentExecutorAccess(q.AgentExecutorAccessRequest, q.Enabled); err != nil {
 		return storeprotocol.AgentExecutorPermission{}, err
 	}
 	k := executorOperation{q.ExecutorID, q.Operation}

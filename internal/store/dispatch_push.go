@@ -95,11 +95,10 @@ func (j *JSON) PrepareDispatch(ctx context.Context, q storeprotocol.DispatchRequ
 		if !grant.allows() || len(j.state.Envelopes[id]) == 0 {
 			continue
 		}
-		if candidate.Spec.WorkerID != "" {
-			ws, err := j.readWorkspace(auth.WorkspaceID)
-			if err != nil || ws.Owner != auth.User || !j.workerOwnsWorkspace(ws, candidate.Spec.WorkerID) {
-				continue
-			}
+		ws, err := j.readWorkspace(auth.WorkspaceID)
+		a := ws.Agents[auth.AgentID]
+		if err != nil || a.Lifecycle != storeprotocol.ActiveAgent || a.HeldJobs[id] || ws.Owner != auth.User || candidate.Spec.WorkerID != "" && !j.workerOwnsWorkspace(ws, candidate.Spec.WorkerID) {
+			continue
 		}
 		job = candidate
 	}

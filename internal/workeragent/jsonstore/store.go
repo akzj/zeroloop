@@ -291,6 +291,9 @@ func (s *Store) contextInfo(ctx context.Context, ref protocol.AgentRef, includeT
 
 func runnable(r *record) bool {
 	cp := r.Checkpoint
+	if cp.ArchiveFence {
+		return false
+	}
 	return (cp.State == checkpoint.Stopped && cp.StopReason != "" && !cp.RetryAfter.IsZero()) || cp.FailureNoticeID != "" || cp.State == checkpoint.Running || (cp.State == checkpoint.Idle && cp.Failure == "" &&
 		(cp.CompactRequested || cp.ResumeRequested || len(r.Pending) != 0))
 }

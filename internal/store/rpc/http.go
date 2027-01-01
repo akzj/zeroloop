@@ -44,6 +44,8 @@ type policyStore interface {
 }
 
 type chatStore interface {
+	ArchivedAgents(context.Context, storeprotocol.ArchiveQuery) (storeprotocol.ArchivePage, error)
+	ChangeLifecycle(context.Context, storeprotocol.LifecycleRequest) (storeprotocol.Agent, error)
 	Profiles(context.Context, storeprotocol.ProfileQuery) (storeprotocol.ProfileResult, error)
 	CreateAgentWithProfile(context.Context, storeprotocol.ChatAgentCreateRequest) (storeprotocol.Agent, error)
 	ImageAccess(context.Context, centerprotocol.ImageScope) (centerprotocol.ImageAccess, error)
@@ -175,6 +177,8 @@ func bindChat(m *http.ServeMux, s chatStore) {
 	bind(m, "list-tool-calls", func(ctx context.Context, q storeprotocol.ChatMessageListRequest) ([]storeprotocol.ToolCall, error) {
 		return s.ListToolCalls(ctx, q.Owner, storeprotocol.ChatRef{WorkspaceID: q.WorkspaceID, AgentID: q.AgentID})
 	})
+	bind(m, "archived-agents", s.ArchivedAgents)
+	bind(m, "agent-lifecycle", s.ChangeLifecycle)
 	bind(m, "next-inbox", s.NextInbox)
 	bind(m, "acknowledge-inbox", s.AcknowledgeInbox)
 	bind(m, "resolve-agent-scope", s.ResolveAgentScope)

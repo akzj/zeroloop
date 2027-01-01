@@ -122,6 +122,10 @@ func (b *agentStateBroker) invalidate() {
 	}
 }
 
+func (b *agentStateBroker) catalog(user centerpolicy.Subject, workspace string) {
+	b.publish(user, protocol.AgentStateChange{AgentRef: protocol.AgentRef{WorkspaceID: protocol.WorkspaceID(workspace)}})
+}
+
 func (b *agentStateBroker) publish(user centerpolicy.Subject, event protocol.AgentStateChange) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -177,7 +181,11 @@ func streamAgentState(web *centeroidc.Web, broker *agentStateBroker) http.Handle
 					return
 				}
 				if update.AgentID == "" {
-					if write("event: resync\ndata: {}\n\n") != nil {
+					kind := "resync"
+					if update.WorkspaceID != "" {
+						kind = "catalog"
+					}
+					if write("event: "+kind+"\ndata: {}\n\n") != nil {
 						return
 					}
 					continue

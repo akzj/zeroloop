@@ -337,3 +337,51 @@ func TestToolHistoryKeepsNonJobIntent(t *testing.T) {
 		t.Fatalf("%+v %v", calls, err)
 	}
 }
+
+func TestArchiveHoldsQueuedJobsUntilExplicitResume(t *testing.T) {
+	ctx := t.Context()
+	s, q := usageFixture(t)
+	if _, err := s.RegisterExecutor(ctx, "admin", "exec", "node"); err != nil {
+		t.Fatal(err)
+	}
+	auth := centerpolicy.Request{User: q.Owner, WorkspaceID: "ws", AgentID: "a", ExecutorID: "exec", Operation: "shell"}
+	storetest.Authorize(t, s, auth)
+	session, err := s.Attach(ctx, "exec", "center")
+	if err != nil {
+		t.Fatal(err)
+	}
+	submit := func(id string) error {
+		_, err := s.SubmitSealedJob(ctx, storetest.Submission(storeprotocol.JobSpec{ID: id, WorkerID: "node", ExecutorID: "exec", ContentRef: id, Authorization: auth}))
+		return err
+	}
+	if err := submit("first"); err != nil {
+		t.Fatal(err)
+	}
+	req := storeprotocol.LifecycleRequest{Owner: q.Owner, ChatRef: q.ChatRef, Archive: true}
+	for _, archive := range []bool{true, false} {
+		req.Archive = archive
+		a, err := s.ChangeLifecycle(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = s.AcknowledgeInbox(ctx, storeprotocol.InboxReceipt{WorkerID: "node", WorkspaceID: "ws", LifecycleAgent: "a", Through: a.LifecycleVersion}); err != nil {
+			t.Fatal(err)
+		}
+		if archive {
+			if err := submit("second"); !errors.Is(err, storeprotocol.ErrFenced) {
+				t.Fatal(err)
+			}
+		}
+		if _, err = s.PrepareDispatch(ctx, storeprotocol.DispatchRequest{Session: session, DispatchID: "dispatch"}); !errors.Is(err, storeprotocol.ErrNotFound) {
+			t.Fatal("dispatched before resume", err)
+		}
+		req.Expected = &a.LifecycleVersion
+	}
+	req.ReleaseJobs = true
+	if _, err = s.ChangeLifecycle(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.PrepareDispatch(ctx, storeprotocol.DispatchRequest{Session: session, DispatchID: "dispatch"}); err != nil {
+		t.Fatal(err)
+	}
+}

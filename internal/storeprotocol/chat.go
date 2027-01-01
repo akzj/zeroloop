@@ -17,14 +17,41 @@ type Workspace struct {
 	Owner     centerpolicy.Subject `json:"owner"`
 	CreatedAt time.Time            `json:"created_at"`
 }
+
+const (
+	ActiveAgent = "active"
+	Archiving   = "archiving"
+	Archived    = "archived"
+	Restoring   = "restoring"
+)
+
+type ArchiveQuery struct {
+	Owner             centerpolicy.Subject
+	Search, Workspace string
+	Offset, Limit     int
+}
+type ArchivePage struct {
+	Items []Agent `json:"items"`
+	Total int     `json:"total"`
+}
+type LifecycleRequest struct {
+	Owner centerpolicy.Subject
+	ChatRef
+	Archive     bool
+	ReleaseJobs bool
+	Expected    *uint64
+}
 type Agent struct {
-	Branch      *BranchPoint `json:"branch,omitempty"`
-	ProfileID   string       `json:"llm_profile_id,omitempty"`
-	Model       string       `json:"model,omitempty"`
-	WorkspaceID string       `json:"workspace_id"`
-	ID          string       `json:"agent_id"`
-	Name        string       `json:"name"`
-	CreatedAt   time.Time    `json:"created_at"`
+	Lifecycle        string       `json:"lifecycle"`
+	LifecycleVersion uint64       `json:"lifecycle_version"`
+	ArchivedAt       *time.Time   `json:"archived_at,omitempty"`
+	Branch           *BranchPoint `json:"branch,omitempty"`
+	ProfileID        string       `json:"llm_profile_id,omitempty"`
+	Model            string       `json:"model,omitempty"`
+	WorkspaceID      string       `json:"workspace_id"`
+	ID               string       `json:"agent_id"`
+	Name             string       `json:"name"`
+	CreatedAt        time.Time    `json:"created_at"`
 }
 type Chat interface {
 	CreateWorkspace(context.Context, centerpolicy.Subject, string) (Workspace, error)
@@ -44,6 +71,8 @@ type ChatOrigin struct {
 }
 
 type WorkspaceContextRoute struct {
+	Inactive []protocol.AgentID
+	Versions map[protocol.AgentID]uint64
 	WorkerID string
 	Agents   []protocol.AgentID
 }
@@ -67,9 +96,10 @@ type InboxRequest struct {
 }
 
 type InboxReceipt struct {
-	WorkerID    string `json:"worker_id"`
-	WorkspaceID string `json:"workspace_id"`
-	Through     uint64 `json:"through_seq"`
+	LifecycleAgent string `json:"lifecycle_agent,omitempty"`
+	WorkerID       string `json:"worker_id"`
+	WorkspaceID    string `json:"workspace_id"`
+	Through        uint64 `json:"through_seq"`
 }
 
 type InboxQueue interface {

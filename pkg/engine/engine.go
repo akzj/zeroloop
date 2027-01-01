@@ -273,11 +273,11 @@ func (e *engine) checkpointStatus(ctx context.Context, ref AgentRef) (Status, Ev
 }
 
 func (e *engine) Stop(ctx context.Context, ref AgentRef) error {
-	return e.changeState(ctx, ref, false)
+	return e.changeState(ctx, ref, false, 0, false)
 }
 
 func (e *engine) Resume(ctx context.Context, ref AgentRef) error {
-	return e.changeState(ctx, ref, true)
+	return e.changeState(ctx, ref, true, 0, false)
 }
 
 // ApplyActiveContext adjusts the model view while the Agent is waiting.
@@ -355,7 +355,16 @@ func (e *engine) applyActiveContext(ctx context.Context, ref AgentRef, record Ag
 	return next, nil
 }
 
-func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool) error {
+// SetArchived persists the lifecycle fence before cancelling any active run.
+// Removing a fence does not grant permission to run.
+func (e *engine) SetArchived(ctx context.Context, ref AgentRef, archive bool, version uint64) error {
+	if version == 0 {
+		return ErrInvalid
+	}
+	return e.changeState(ctx, ref, false, version, archive)
+}
+
+func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool, version uint64, archive bool) error {
 	if err := e.begin(); err != nil {
 		return err
 	}
@@ -369,6 +378,17 @@ func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool) err
 		return err
 	}
 	next := record.Checkpoint
+	if version != 0 {
+		if version == next.LifecycleVersion && archive == next.ArchiveFence {
+			return nil
+		}
+		if version <= next.LifecycleVersion || archive == next.ArchiveFence || (!archive && version != next.LifecycleVersion+1) {
+			return ErrConflict
+		}
+		next.ArchiveFence, next.LifecycleVersion = archive, version
+	} else if next.ArchiveFence {
+		return ErrInvalidState
+	}
 	if resume {
 		if next.State != Stopped && next.Failure == "" && a.failure == "" && !(next.State == Idle && (next.Recovery != nil || !next.CompactRetryAt.IsZero())) {
 			return ErrInvalidState
@@ -385,13 +405,15 @@ func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool) err
 			next.Recovery.Next = time.Time{}
 		}
 	} else {
-		if next.State == Stopped && next.StopReason == "" {
+		if version == 0 && next.State == Stopped && next.StopReason == "" {
 			return nil
 		}
 		next.CompactRetryAt = time.Time{}
 		next.StopReason, next.RetryAfter = "", time.Time{}
-		next.PausedIdle = (next.State == Idle && !next.ResumeRequested && next.Failure == "" && next.Recovery == nil && len(next.Deliveries) == 0) || next.CompactOnly
-		if next.FailureNoticeCode == "model_recovering" {
+		if next.State != Stopped || version == 0 {
+			next.PausedIdle = (next.State == Idle && !next.ResumeRequested && next.Failure == "" && next.Recovery == nil && len(next.Deliveries) == 0) || next.CompactOnly
+		}
+		if version != 0 || next.FailureNoticeCode == "model_recovering" {
 			next.FailureNoticeID, next.FailureNoticeCode = "", ""
 			next.RetryAfter = time.Time{}
 		}
@@ -399,6 +421,9 @@ func (e *engine) changeState(ctx context.Context, ref AgentRef, resume bool) err
 		next.FailureCode = ""
 		next.CompactRequested, next.CompactOnly = false, false
 		next.State, next.ResumeRequested, next.Failure = Stopped, false, ""
+		if version != 0 {
+			next.Failure, next.FailureCode = record.Checkpoint.Failure, record.Checkpoint.FailureCode
+		}
 	}
 	if _, err := e.options.Store.Commit(ctx, ref, record.Revision, next, nil); err != nil {
 		return err

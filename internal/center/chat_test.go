@@ -745,6 +745,21 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	if !bytes.Contains(listed, []byte(`"id":"ws1"`)) {
 		t.Fatalf("list workspaces: %s", listed)
 	}
+	archiveURL := cfg.WebOrigin + "/v1/workspaces/ws1/agents/custom/archive"
+	doJSON(otherClient, "POST", archiveURL, "{}", 404)
+	doJSON(ownerClient, "POST", archiveURL, `{"lifecycle_version":7}`, 409)
+	batchURL := cfg.WebOrigin + "/v1/agents/archive"
+	doJSON(ownerClient, "POST", batchURL, `{"items":[]}`, 400)
+	raw = doJSON(ownerClient, "POST", batchURL, `{"items":[{"workspace_id":"ws1","agent_id":"custom","lifecycle_version":0},{"workspace_id":"ws1","agent_id":"missing"}]}`, 200)
+	if !bytes.Contains(raw, []byte(`"lifecycle":"archived"`)) || !bytes.Contains(raw, []byte(`"error":"not_found"`)) {
+		t.Fatalf("batch: %s", raw)
+	}
+	searchURL := cfg.WebOrigin + "/v1/archived-agents?q=CUSTOM&limit=1"
+	if !bytes.Contains(doJSON(ownerClient, "GET", searchURL, "", 200), []byte(`"total":1`)) || !bytes.Contains(doJSON(otherClient, "GET", searchURL, "", 200), []byte(`"total":0`)) {
+		t.Fatal("archive search ownership")
+	}
+	doJSON(ownerClient, "POST", strings.TrimSuffix(archiveURL, "archive")+"resume", "{}", 404)
+	doJSON(ownerClient, "POST", strings.TrimSuffix(archiveURL, "archive")+"unarchive", `{"lifecycle_version":1}`, 200)
 	if err := sessions.Revoke(ctx, sha256.Sum256([]byte(secret))); err != nil {
 		t.Fatal(err)
 	}

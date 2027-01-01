@@ -83,6 +83,10 @@ func imageUpload(web *centeroidc.Web, st *storeclient.Client, origin, viewer str
 			chatWriteJSON(w, map[string]string{"viewer": viewer})
 			return
 		}
+		if slices.ContainsFunc(agents, func(a storeprotocol.Agent) bool { return a.ID == agent && a.Lifecycle != storeprotocol.ActiveAgent }) {
+			http.Error(w, "Agent is read-only", 409)
+			return
+		}
 		if origin == "" || r.Header.Get("Origin") != origin || r.Header.Get("Content-Type") != "application/json" {
 			http.Error(w, "invalid image request", 403)
 			return

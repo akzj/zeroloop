@@ -166,6 +166,27 @@ for path in ('/runtime/keys/service.sock', '/stack/enroll-key.pem', '/stack/secr
         snap = control("status")
         return snap["state"] == "idle" and snap.get("total_tokens") == 40
     wait_for(idle, "idle Agent")
+    # The Worker cannot acknowledge until it continues. The Center must
+    # immediately close ingress, without declaring a completed archive.
+    catalog = f"/v1/workspaces/{WORKSPACE}/agents"
+    def lifecycle():
+        return next(a for a in json.loads(request(stack.center, catalog + "?lifecycle=all"))
+                    if a["agent_id"] == AGENT)["lifecycle"]
+    signal_service("worker", "SIGSTOP")
+    try:
+        assert control("archive")["lifecycle"] == "archiving"
+        assert lifecycle() == "archiving"
+        assert all(a["agent_id"] != AGENT for a in json.loads(request(stack.center, catalog)))
+    finally:
+        signal_service("worker", "SIGCONT")
+    wait_for(lambda: lifecycle() == "archived", "archive acknowledgement")
+    page = json.loads(request(stack.center, "/v1/archived-agents?workspace_id=" + WORKSPACE))
+    assert any(a["agent_id"] == AGENT and a["archived_at"] for a in page["items"])
+    assert json.loads(request(stack.center, base + "/messages"))
+    assert control("unarchive")["lifecycle"] == "restoring"
+    wait_for(lambda: lifecycle() == "active", "unarchive acknowledgement")
+    assert control("status")["state"] == "stopped"
+    print("Durable archive, history and stopped restore passed", flush=True)
     assert control("stop")["state"] == "stopped"
     assert control("stop")["state"] == "stopped"
     job_call(marker)

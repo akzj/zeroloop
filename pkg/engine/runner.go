@@ -126,6 +126,9 @@ func (e *engine) claim(ref AgentRef, a *agent) (context.Context, bool) {
 		return nil, false
 	}
 	cp := record.Checkpoint
+	if cp.ArchiveFence {
+		return nil, false
+	}
 	if time.Now().Before(cp.RetryAfter) || time.Now().Before(cp.CompactRetryAt) {
 		return nil, false
 	}

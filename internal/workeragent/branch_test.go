@@ -103,13 +103,16 @@ func TestBranchRestoresSnapshotWithoutExtraInference(t *testing.T) {
 	if _, err = sess.st.Commit(ctx, a, rev, cp, entries); err != nil {
 		t.Fatal(err)
 	}
+	if err := sess.eng.SetArchived(ctx, a, true, 1); err != nil {
+		t.Fatal(err)
+	}
 	point := centerprotocol.BranchPoint{AgentID: "original", MessageID: centerprotocol.ReplyID("ws", "original", "user", "4")}
 	got, err := sess.testMessage(ctx, "ws", "child", "new-question", centerpolicy.Subject{}, point)
 	if err != nil || !strings.Contains(got, "done") || normal.Load() != 1 {
 		t.Fatal(got, err, normal.Load())
 	}
 	record, err := sess.st.Load(ctx, protocol.AgentRef{WorkspaceID: "ws", AgentID: "child"})
-	if err != nil || record.Checkpoint.ContextSummary != "branch-memory" {
+	if err != nil || record.Checkpoint.ArchiveFence || record.Checkpoint.LifecycleVersion != 0 || record.Checkpoint.ContextSummary != "branch-memory" {
 		t.Fatal("branch checkpoint", err)
 	}
 }

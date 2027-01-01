@@ -42,7 +42,7 @@ func sendAgentMessage(ctx context.Context, st *storeclient.Client, scope storepr
 	return map[string]string{"id": recipient, "message_id": saved.ID, "status": status}, nil
 }
 
-func relayChat(ctx context.Context, st *storeclient.Client, hub *centerworker.Hub, worker string, events *eventHub) {
+func relayChat(ctx context.Context, st *storeclient.Client, hub *centerworker.Hub, worker string, events *eventHub, broker *agentStateBroker) {
 	wake, stop := events.subscribeID(events.workers, worker)
 	defer stop()
 	request := storeprotocol.InboxRequest{WorkerID: worker}
@@ -56,9 +56,18 @@ func relayChat(ctx context.Context, st *storeclient.Client, hub *centerworker.Hu
 			if err == nil {
 				// A Worker can disconnect immediately after acknowledging a prefix.
 				ackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				var target string
+				if batch[0].Lifecycle != "" {
+					target = batch[0].AgentID
+				}
 				_, err = st.AcknowledgeInbox(ackCtx, storeprotocol.InboxReceipt{
-					WorkerID: worker, WorkspaceID: workspace, Through: through,
+					LifecycleAgent: target, WorkerID: worker, WorkspaceID: workspace, Through: through,
 				})
+				if err == nil && target != "" {
+					if user, e := st.ResolveAgentOwner(ackCtx, batch[0].ChatRef, worker); e == nil {
+						broker.catalog(user, workspace)
+					}
+				}
 				cancel()
 				if err == nil {
 					slog.Info("inbox.acknowledged", "worker_id", worker, "workspace_id", workspace, "first_event_id", batch[0].Event.ID, "through", through)

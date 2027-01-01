@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { listWorkspaceContext, type AgentContext } from '../api'
 
-export function useWorkspaceContext(workspace: string, open: boolean, activity: string, active: boolean) {
+export function useWorkspaceContext(workspace: string, open: boolean, activity: string, active: boolean, agent?: string) {
   const [usage, setUsage] = useState(() => new Map<string, AgentContext>())
   useEffect(() => {
     if (!open) return
@@ -11,7 +11,7 @@ export function useWorkspaceContext(workspace: string, open: boolean, activity: 
       if (pending) return
       pending = true
       try {
-        const samples = await listWorkspaceContext(workspace, controller.signal)
+        const samples = await listWorkspaceContext(workspace, controller.signal, agent)
         if (!controller.signal.aborted) {
           setUsage(new Map(samples.map(sample => [sample.agent_id, sample])))
         }
@@ -27,6 +27,6 @@ export function useWorkspaceContext(workspace: string, open: boolean, activity: 
       controller.abort()
       window.clearInterval(timer)
     }
-  }, [workspace, open, activity, active])
+  }, [workspace, open, activity, active, agent])
   return usage
 }

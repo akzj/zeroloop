@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -115,6 +116,18 @@ func (s *Session) Post(ctx context.Context, msg centerprotocol.InboxDelivery) er
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if msg.Lifecycle != "" {
+		if !idPattern.MatchString(msg.WorkspaceID) || !idPattern.MatchString(msg.AgentID) || !centerprotocol.ValidInboxBatch([]centerprotocol.InboxDelivery{msg}) {
+			return engine.ErrInvalid
+		}
+		ref := engine.AgentRef{WorkspaceID: engine.WorkspaceID(msg.WorkspaceID), AgentID: engine.AgentID(msg.AgentID)}
+		s.inboxMu.Lock()
+		defer s.inboxMu.Unlock()
+		if err := s.ensureInboxAgent(ctx, ref, msg.Branch); err != nil {
+			return err
+		}
+		return s.eng.SetArchived(ctx, ref, msg.Lifecycle == "archive", msg.WorkspaceSeq)
+	}
 	if !idPattern.MatchString(msg.WorkspaceID) || !idPattern.MatchString(msg.AgentID) ||
 		msg.WorkspaceSeq == 0 || msg.AgentSeq == 0 || msg.Event.ID == "" || len(msg.Event.ID) > 140 || len(msg.Event.Payload) > 48<<10 ||
 		(msg.Event.Kind != engine.UserMessage && msg.Event.Kind != engine.ExternalEvent) {
@@ -171,6 +184,13 @@ func (s *Session) readInboxCursor(ctx context.Context, workspace string) (inboxC
 }
 
 func (s *Session) postInboxEvent(ctx context.Context, ref engine.AgentRef, event engine.Event, branch *centerprotocol.BranchPoint) error {
+	if err := s.ensureInboxAgent(ctx, ref, branch); err != nil {
+		return err
+	}
+	_, err := s.eng.Post(ctx, ref, event)
+	return err
+}
+func (s *Session) ensureInboxAgent(ctx context.Context, ref engine.AgentRef, branch *centerprotocol.BranchPoint) error {
 	// Recovery is lazy. A message can be the first time this Worker sees the Agent.
 	if _, err := s.st.LoadRuntime(ctx, ref); errors.Is(err, engine.ErrNotFound) {
 		if err := s.eng.CreateWorkspace(ctx, ref.WorkspaceID); err != nil && !errors.Is(err, engine.ErrExists) {
@@ -193,8 +213,7 @@ func (s *Session) postInboxEvent(ctx context.Context, ref engine.AgentRef, event
 	} else if err != nil {
 		return err
 	}
-	_, err := s.eng.Post(ctx, ref, event)
-	return err
+	return nil
 }
 
 func (s *Session) RequestCompact(ctx context.Context, ref protocol.AgentRef) string {
@@ -301,6 +320,14 @@ func (s *Session) Control(ctx context.Context, ref protocol.AgentRef, action str
 		return out
 	}
 	var err error
+	var version uint64
+	if v, ok := strings.CutPrefix(action, "resume:"); ok {
+		version, err = strconv.ParseUint(v, 10, 64)
+		if err != nil {
+			return out
+		}
+		action = "resume"
+	}
 	switch action {
 	case "stop":
 		// Serialize first-message creation with stopping an untouched Agent.
@@ -317,6 +344,15 @@ func (s *Session) Control(ctx context.Context, ref protocol.AgentRef, action str
 		}
 		s.inboxMu.Unlock()
 	case "resume":
+		s.inboxMu.Lock()
+		defer s.inboxMu.Unlock()
+		rec, loadErr := s.st.LoadRuntime(ctx, ref)
+		if loadErr == nil && (rec.Checkpoint.ArchiveFence || rec.Checkpoint.LifecycleVersion != 0 && rec.Checkpoint.LifecycleVersion != version) {
+			return out
+		}
+		if loadErr != nil && !errors.Is(loadErr, engine.ErrNotFound) {
+			return out
+		}
 		err = s.eng.Resume(ctx, ref)
 		if errors.Is(err, engine.ErrInvalidState) || errors.Is(err, engine.ErrNotFound) {
 			err = nil
@@ -345,7 +381,9 @@ func (s *Session) Control(ctx context.Context, ref protocol.AgentRef, action str
 		out.State = st.Activity
 	}
 	if st.Failure != "" {
-		out.State = protocol.AgentFailed
+		if st.State != engine.Stopped {
+			out.State = protocol.AgentFailed
+		}
 		out.Failure = st.FailureCode
 		if out.Failure == "" {
 			out.Failure = "internal"

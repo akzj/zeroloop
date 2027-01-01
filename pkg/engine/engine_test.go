@@ -256,6 +256,12 @@ func TestStartupReplaysUnacknowledgedDeliveryWithOriginalID(t *testing.T) {
 }
 
 func TestStopAndResumeWaitForPreviousRunToRelease(t *testing.T) {
+	testStoppedRun(t, false)
+}
+func TestArchiveDiscardsLateModelOutput(t *testing.T) {
+	testStoppedRun(t, true)
+}
+func testStoppedRun(t *testing.T, archive bool) {
 	ctx := t.Context()
 	store := openStore(t, filepath.Join(t.TempDir(), "data.json"))
 	release := make(chan struct{})
@@ -274,7 +280,16 @@ func TestStopAndResumeWaitForPreviousRunToRelease(t *testing.T) {
 	createAgent(t, eng, agent)
 	post(t, eng, agent, engine.Event{ID: "first", Kind: engine.UserMessage})
 	receive(t, calls)
-	must(t, eng.Stop(ctx, agent))
+	if archive {
+		must(t, eng.SetArchived(ctx, agent, true, 1))
+		if !errors.Is(eng.Resume(ctx, agent), engine.ErrInvalidState) {
+			t.Fatal("resumed archived agent")
+		}
+		must(t, eng.SetArchived(ctx, agent, false, 2))
+		awaitState(t, eng, agent, engine.Stopped)
+	} else {
+		must(t, eng.Stop(ctx, agent))
+	}
 	post(t, eng, agent, engine.Event{ID: "stopped", Kind: engine.UserMessage})
 	must(t, eng.Resume(ctx, agent))
 	status, err := eng.Status(ctx, agent)

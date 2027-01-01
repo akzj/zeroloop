@@ -22,6 +22,8 @@ it('reconciles a dropped SSE update and a restarted worker after reconnect', asy
   vi.stubGlobal('fetch', async () => Response.json([current]))
   let data: Record<string, AgentSnapshot> = {}
   const key = agentStateKey('ws', 'a')
+  const catalog = vi.fn()
+  window.addEventListener('catalog-changed', catalog)
   const close = subscribeAgentStates(['ws'], new Set(), 'ws', fn => { data = fn(data) })
   try {
     await vi.advanceTimersByTimeAsync(1)
@@ -34,10 +36,13 @@ it('reconciles a dropped SSE update and a restarted worker after reconnect', asy
     current = { ...current, state: 'idle', sequence: current.sequence + 1 }
     await vi.advanceTimersByTimeAsync(30000)
     expect(data[key].state).toBe('idle')
+    stream.dispatchEvent(new Event('catalog'))
+    expect(catalog).toHaveBeenCalledTimes(1)
     stream.onerror()
     expect(data[key].state).toBe('unknown')
     current = { ...current, state: 'stopped', instance: 'second', sequence: 1 }
     stream.onopen()
+    expect(catalog).toHaveBeenCalledTimes(2)
     await vi.advanceTimersByTimeAsync(1)
     expect(data[key].state).toBe('stopped')
     stream.onmessage({ data: JSON.stringify({ ...current, instance: 'first', sequence: 50, state: 'thinking' }) })

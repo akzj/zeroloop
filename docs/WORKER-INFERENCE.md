@@ -403,3 +403,7 @@ Checkpoint 的 `snapshot` 只保存快照对象的 `key` 和历史上界 `throug
 ### 升级和备份
 
 Worker 历史格式 v6 要求从首轮开始维护快照索引，不支持旧版记录或推测迁移。切换时需重新初始化运行数据。同步更新 Store、Center、Worker 和内嵌 WebUI。先停写并备份整个 Store、Worker 数据目录及对应密钥，保留原 Worker 工作区状态。模型续接文件 `model-*.json` 必须与主文件一起备份。回执页 `receipts-*.json` 保存事件和工具结果的去重信息，随所在工作区加密，备份和恢复时需要与主文件保持一致。不要只复制单个 Agent JSON，也不要按 Agent 删除 `history-*.json`，多个分支可能共享这些文件。旧版 Worker 不支持新索引，回退需要同时还原匹配的状态备份。原明文环境转为加密时使用已有的 `-migrate-workspace-state` 流程。首次使用分支需要来源会话的 Worker 历史。如果历史已丢失，页面可能仍能显示继承的消息，但该分支无法继续推理。恢复来源历史后可重新创建分支。
+
+## 归档与恢复
+
+[Agent 归档](AGENT-ARCHIVE.md) 说明生命周期、离线确认、已派发命令的处理和历史分支。取消归档后，已有工作仍需显式 Resume。

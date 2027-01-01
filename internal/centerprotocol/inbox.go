@@ -14,8 +14,11 @@ type BranchPoint struct {
 	MessageID string `json:"message_id"`
 }
 
+// Lifecycle instructions use a single dedicated frame. Its sequence is the
+// lifecycle version and never participates in the ordinary mailbox cursor.
 type InboxDelivery struct {
-	Branch *BranchPoint `json:"branch,omitempty"`
+	Lifecycle string       `json:"lifecycle,omitempty"`
+	Branch    *BranchPoint `json:"branch,omitempty"`
 	ChatRef
 	protocol.Event `json:"event"`
 }

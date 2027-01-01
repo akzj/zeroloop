@@ -5,9 +5,9 @@ import { agentStateKey, type AgentState } from '../layout/useAgentStates'
 import { Chat } from './Chat'
 import { chatAction } from './chatAction'
 
-function renderChat(state?: AgentState) {
+function renderChat(state?: AgentState, lifecycle?: string) {
   const context = {
-    rows: [],
+    rows: lifecycle ? [{ workspace: { id: 'ws' }, agents: [{ workspace_id: 'ws', agent_id: 'active', name: 'bot', lifecycle }] }] : [],
     events: { transcript: { messages: [] } },
     agentStates: {
       [agentStateKey('ws', 'active')]: state,
@@ -51,4 +51,16 @@ it('routes lifecycle commands locally without arguments or files', () => {
     expect(chatAction('/' + cmd + ' now', 0)).toBe('invalid')
     expect(chatAction('/' + cmd + 'x', 0)).toBe('message')
   }
+})
+
+it('keeps archived conversations read-only even with stale running observations', () => {
+  for (const lifecycle of ['archiving', 'archived', 'restoring']) {
+    const html = renderChat('thinking', lifecycle)
+    expect(html).toContain('Read-only')
+    expect(html).toContain(lifecycle === 'archived' ? 'Unarchive' : 'Waiting for Worker')
+    for (const control of ['<textarea', 'Executor access', 'Stop &amp;', 'Send encrypted', '>Resume<']) {
+      expect(html).not.toContain(control)
+    }
+  }
+  expect(renderChat('idle', 'active')).toContain('Archive')
 })

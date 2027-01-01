@@ -130,7 +130,7 @@ func TestReadyExecutorsScopePagination(t *testing.T) {
 }
 
 func TestUnknownAndLateResultDurable(t *testing.T) {
-	for _, mode := range []string{"detach", "timeout", "reattach", "revoke", "late-ack"} {
+	for _, mode := range []string{"detach", "timeout", "reattach", "revoke", "late-ack", "archived"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx := t.Context()
 			must := func(err error) {
@@ -181,6 +181,15 @@ func TestUnknownAndLateResultDurable(t *testing.T) {
 				}
 			}
 			switch mode {
+			case "archived":
+				a, err := s.ChangeLifecycle(ctx, storeprotocol.LifecycleRequest{Owner: auth.User, ChatRef: storeprotocol.ChatRef{WorkspaceID: "ws", AgentID: "agent"}, Archive: true})
+				must(err)
+				_, err = s.AcknowledgeInbox(ctx, storeprotocol.InboxReceipt{WorkerID: "worker", WorkspaceID: "ws", LifecycleAgent: "agent", Through: a.LifecycleVersion})
+				must(err)
+				if job, err := s.Job(ctx, "job"); err != nil || job.CancelRequested || job.State != storeprotocol.Claimed {
+					t.Fatalf("archive disturbed issued job: %v %v", job, err)
+				}
+				must(s.Detach(ctx, session))
 			case "detach":
 				must(s.Detach(ctx, session))
 			case "revoke":

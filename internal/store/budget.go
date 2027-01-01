@@ -51,6 +51,9 @@ func (j *JSON) Budget(ctx context.Context, q sp.BudgetQuery) (out sp.BudgetView,
 		}
 	}
 	if b := q.Set; b != nil {
+		if q.AgentID != "" && a.Lifecycle != sp.ActiveAgent {
+			return out, sp.ErrConflict
+		}
 		if b.DailyTokens < 0 || b.DailyTokens > 1<<52 || b.RunTokens < 0 || b.RunTokens > 1<<52 || b.RunSeconds < 0 || b.RunSeconds > 1<<32 || b.MaxAgents < 0 || b.MaxJobs < 0 ||
 			(q.AgentID != "" && (b.MaxAgents != 0 || b.MaxJobs != 0)) || (q.AgentID == "" && (b.RunSeconds != 0 || b.RunTokens != 0)) {
 			return out, sp.ErrInvalid

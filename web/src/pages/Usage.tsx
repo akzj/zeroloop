@@ -15,11 +15,11 @@ export function Period({ range, setRange, from, setFrom, to, setTo }: ReturnType
   </>
 }
 
-export function Usage({ workspace, agent }: {workspace?: string; agent?: string}) {
+export function Usage({ workspace, agent, readOnly }: {readOnly?: boolean; workspace?: string; agent?: string}) {
   const usage = useUsage(workspace, agent)
   const { data, error, path } = usage
   return <section className={styles.panel} aria-label="Token usage">
-    {workspace && <Budget key={path} path={path} agent={!!agent}/>}
+    {workspace && !readOnly && <Budget key={path} path={path} agent={!!agent}/>}
     <strong>Token usage · UTC+8</strong>{' '}
     <Period {...usage} />
     {error ? <p role="alert">Usage unavailable</p> : !data ? <p>Loading…</p> : <>

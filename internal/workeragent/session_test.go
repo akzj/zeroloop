@@ -283,3 +283,63 @@ func (s *Session) testMessage(ctx context.Context, workspace, agent, text string
 		}
 	}
 }
+
+func TestArchivedInboxAndRestart(t *testing.T) {
+	ctx := t.Context()
+	cfg := Config{Provider: "chat", BaseURL: "https://fixture.invalid/v1", Model: "fixture", Timeout: 5 * time.Second, StateDir: t.TempDir()}
+	sess, err := Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if sess != nil {
+			sess.Close(ctx)
+		}
+	}()
+	ref := engine.AgentRef{WorkspaceID: "ws", AgentID: "a"}
+	msg := storeprotocol.ChatDelivery(storeprotocol.ChatMessage{WorkspaceID: "ws", AgentID: "a", ID: "first", Kind: storeprotocol.ChatUser, Text: "queued"})
+	msg.WorkspaceSeq, msg.AgentSeq = 1, 1
+	cmd := centerprotocol.InboxDelivery{ChatRef: msg.ChatRef, Lifecycle: "archive"}
+	cmd.WorkspaceSeq = 3
+	for _, m := range []centerprotocol.InboxDelivery{cmd, msg, cmd} {
+		if err = sess.Post(ctx, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = sess.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sess, err = Open(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = sess.eng.Resume(ctx, ref); !errors.Is(err, engine.ErrInvalidState) {
+		t.Fatal(err)
+	}
+	if err = sess.eng.RequestCompact(ctx, ref); !errors.Is(err, engine.ErrInvalidState) {
+		t.Fatal(err)
+	}
+	cmd.Lifecycle = "unarchive"
+	cmd.WorkspaceSeq = 4
+	for range 2 {
+		if err = sess.Post(ctx, cmd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := sess.Control(ctx, ref, "resume"); got.State != "unknown" {
+		t.Fatal("stale resume", got)
+	}
+	st, err := sess.eng.Status(ctx, ref)
+	if err != nil || st.State != engine.Stopped || st.Pending != 1 || st.HistoryThrough != 0 {
+		t.Fatal(st, err)
+	}
+	cursor, err := sess.readInboxCursor(ctx, "ws")
+	if err != nil || cursor.Through != 1 || cursor.Agents["a"] != 1 {
+		t.Fatal(cursor, err)
+	}
+	cmd.Lifecycle = "archive"
+	cmd.WorkspaceSeq = 3
+	if err = sess.Post(ctx, cmd); !errors.Is(err, engine.ErrConflict) {
+		t.Fatal(err)
+	}
+}

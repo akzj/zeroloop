@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { cancelJob, getOwnerJobDetails, listOpenJobs, type OwnerJob, type ToolCall } from '../api'
 import { jobIntent, jobProgress } from './toolCallProgress'
 import styles from './JobControls.module.css'
+
+import { JobReadOnly } from './catalog'
 
 type Scope = { workspace: string; agent: string }
 
@@ -11,7 +13,7 @@ export function CancelJob({ workspace, agent, id, state, requested }: Scope & {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(false)
   const [reply, setReply] = useState<OwnerJob>()
-  if (!jobProgress(state, requested)?.active) return null
+  if (useContext(JobReadOnly) || !jobProgress(state, requested)?.active) return null
   if (requested || reply) return <span role="status">{reply ? jobProgress(reply.state, reply.cancel_requested, reply.cancelled)?.state : 'Cancelling'}</span>
   async function cancel() {
     setBusy(true)

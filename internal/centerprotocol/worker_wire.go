@@ -41,6 +41,9 @@ func ValidInboxBatch(batch []InboxDelivery) bool {
 	}
 	first := batch[0]
 	for i, message := range batch {
+		if message.Lifecycle != "" {
+			return len(batch) == 1 && (message.Lifecycle == "archive" || message.Lifecycle == "unarchive") && message.WorkspaceID != "" && message.AgentID != "" && message.WorkspaceSeq != 0 && message.Event.ID == "" && message.AgentSeq == 0
+		}
 		if message.WorkspaceID == "" || message.WorkspaceID != first.WorkspaceID ||
 			message.AgentID == "" || message.Event.ID == "" || message.AgentSeq == 0 ||
 			message.WorkspaceSeq == 0 || message.WorkspaceSeq != first.WorkspaceSeq+uint64(i) {

@@ -152,7 +152,7 @@ func chatCreateAgent(web *centeroidc.Web, st *storeclient.Client, vault *profile
 
 func chatListAgents(web *centeroidc.Web, st *storeclient.Client) http.HandlerFunc {
 	return func(out http.ResponseWriter, r *http.Request) {
-		sub, ok := chatRequireUser(web, out, r)
+		sub, ok := chatSessionUser(web, out, r)
 		if !ok {
 			return
 		}
@@ -165,6 +165,21 @@ func chatListAgents(web *centeroidc.Web, st *storeclient.Client) http.HandlerFun
 		if err != nil {
 			chatWriteStoreErr(out, err)
 			return
+		}
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		mode := q.Get("lifecycle")
+		if err != nil || len(q) > 0 && (len(q) != 1 || len(q["lifecycle"]) != 1 || mode != "active" && mode != "archived" && mode != "all") {
+			http.Error(out, "invalid lifecycle", 400)
+			return
+		}
+		if mode != "all" {
+			filtered := list[:0]
+			for _, a := range list {
+				if (a.Lifecycle != storeprotocol.ActiveAgent) == (mode == "archived") {
+					filtered = append(filtered, a)
+				}
+			}
+			list = filtered
 		}
 		if list == nil {
 			list = []storeprotocol.Agent{}

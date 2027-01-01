@@ -410,3 +410,11 @@ func (c *Client) Usage(ctx context.Context, q storeprotocol.UsageQuery) (storepr
 func (c *Client) Budget(ctx context.Context, q storeprotocol.BudgetQuery) (storeprotocol.BudgetView, error) {
 	return call[storeprotocol.BudgetView](ctx, c, "budget", q)
 }
+
+func (c *Client) ArchivedAgents(ctx context.Context, q storeprotocol.ArchiveQuery) (storeprotocol.ArchivePage, error) {
+	return call[storeprotocol.ArchivePage](ctx, c, "archived-agents", q)
+}
+
+func (c *Client) ChangeLifecycle(ctx context.Context, q storeprotocol.LifecycleRequest) (storeprotocol.Agent, error) {
+	return call[storeprotocol.Agent](ctx, c, "agent-lifecycle", q)
+}

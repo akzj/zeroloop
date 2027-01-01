@@ -73,6 +73,7 @@ type Engine interface {
 	Status(context.Context, AgentRef) (Status, error)
 	Stop(context.Context, AgentRef) error
 	Resume(context.Context, AgentRef) error
+	SetArchived(context.Context, AgentRef, bool, uint64) error
 	// ApplyActiveContext installs working memory and adds omitted sequences.
 	// An empty summary and removal list clears the active-context changes.
 	ApplyActiveContext(ctx context.Context, ref AgentRef, summary string, remove []history.Seq) error

@@ -48,6 +48,11 @@ func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, even
 
 	agents := workspaces.Group("/:ws/agents")
 	getHTTP(agents, "", chatListAgents(web, store))
+	getHTTP(api, "/archived-agents", archiveList(web, store))
+	api.POST("/agents/archive", serveHTTP(archiveCommand(web, store, broker, c.WebOrigin, true, true)))
+	for _, action := range []string{"archive", "unarchive"} {
+		agents.POST("/:agent/"+action, serveHTTP(archiveCommand(web, store, broker, c.WebOrigin, action == "archive", false)))
+	}
 	agents.POST("", serveHTTP(chatCreateAgent(web, store, c.profiles)))
 	getHTTP(workspaces, "/:ws/agent-states", agentControl(web, store, workers, c.WebOrigin, "status", true))
 	for _, path := range []string{"/usage", "/workspaces/:ws/usage", "/workspaces/:ws/agents/:agent/usage"} {

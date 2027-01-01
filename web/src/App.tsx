@@ -6,6 +6,7 @@ import { Workbench } from './layout/Workbench'
 import { Enrollment } from './pages/Enrollment'
 import { Admin } from './pages/Admin'
 import { Alerts } from './pages/Alerts'
+import { Archive } from './pages/Archive'
 import { Chat } from './pages/Chat'
 import { ProfilePage } from './pages/LLMProfiles'
 import { Home } from './pages/Home'
@@ -55,6 +56,7 @@ export default function App() {
         <Route path="profile" element={<ProfilePage session={session} />} />
         <Route path="workspaces" element={<Workbench />}>
           <Route index element={<Workspaces />} />
+          <Route path="archive" element={<Archive />} />
           <Route path=":ws/agents/:agent" element={<Chat />} />
         </Route>
         {session.admin && <>

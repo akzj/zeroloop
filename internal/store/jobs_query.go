@@ -158,6 +158,13 @@ func (j *JSON) CancelAgentJob(ctx context.Context, scope storeprotocol.JobScope,
 	if !ok || !scope.Owns(job) {
 		return storeprotocol.Job{}, storeprotocol.ErrNotFound
 	}
+	ws, err := j.readWorkspace(scope.WorkspaceID)
+	if err != nil {
+		return storeprotocol.Job{}, err
+	}
+	if ws.Agents[scope.AgentID].Lifecycle != storeprotocol.ActiveAgent {
+		return storeprotocol.Job{}, storeprotocol.ErrConflict
+	}
 	if job.CancelRequested || !activeJob(job) {
 		return job, nil
 	}
@@ -277,9 +284,22 @@ func (j *JSON) CancelActiveJobs(ctx context.Context, scope storeprotocol.JobScop
 	if err := j.check(ctx); err != nil {
 		return summary, err
 	}
+	scope.PeerDepth = 0
+	if len(j.unresolved[scope]) == 0 {
+		return summary, nil
+	}
+	ws, err := j.readWorkspace(scope.WorkspaceID)
+	if err != nil {
+		return summary, err
+	}
+	if ws.Owner != scope.User {
+		return summary, storeprotocol.ErrNotFound
+	}
+	if ws.Agents[scope.AgentID].Lifecycle != storeprotocol.ActiveAgent {
+		return summary, storeprotocol.ErrConflict
+	}
 	next := j.state
 	var changes []event.Event
-	scope.PeerDepth = 0
 	for id := range j.unresolved[scope] {
 		job := j.state.Jobs[id]
 		if !scope.Owns(job) {

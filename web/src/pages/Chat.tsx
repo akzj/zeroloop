@@ -1,5 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
+import { ArchiveButton } from './Archive'
+import type { Agent } from '../api'
 import { useHistoryWindow } from './HistoryTimeline'
 import { MessageActions } from './MessageActions'
 import { MessageMarkdown } from './MessageMarkdown'
@@ -8,7 +10,7 @@ import { AgentJobs } from '../layout/JobControls'
 import { stopAndCancel, agentControl, type AgentSnapshot, type ChatMessage, compactAgent, getImageKey, getImageViewer, postMessage, readViewerMessage, type MessageContent } from '../api'
 import { prepareImages, type SealedImages } from '../imageBundle'
 import type { AgentEvents } from '../layout/useAgentEvents'
-import { useCatalog } from '../layout/catalog'
+import { useCatalog, isInactive } from '../layout/catalog'
 import { AgentExecutorDialog } from '../layout/AgentExecutorDialog'
 import { AgentStateBadge } from '../layout/AgentStateBadge'
 import { agentStateKey, hasLiveReply, type AgentState } from '../layout/useAgentStates'
@@ -23,12 +25,13 @@ export function Chat() {
   const { rows, agentStates, snapshots, events } = useCatalog()
   const selected = rows.find(row => row.workspace.id === ws)?.agents.find(item => item.agent_id === agent)
   const name = selected?.name ?? agent
-  return <Conversation key={JSON.stringify([ws, agent])} workspace={ws} agent={agent} name={name} model={selected?.model} profile={selected?.llm_profile_id} snapshot={snapshots?.[agentStateKey(ws, agent)]} state={agentStates[agentStateKey(ws, agent)]} events={events} />
+  return <Conversation selected={selected} key={JSON.stringify([ws, agent, selected?.lifecycle])} workspace={ws} agent={agent} name={name} model={selected?.model} profile={selected?.llm_profile_id} snapshot={snapshots?.[agentStateKey(ws, agent)]} state={agentStates[agentStateKey(ws, agent)]} events={events} />
 }
 
-function Conversation({ workspace, agent, name, model, profile, state, events, snapshot }: {
-  workspace: string; agent: string; name: string; model?: string; profile?: string; state?: AgentState; snapshot?: AgentSnapshot; events: AgentEvents
+function Conversation({ selected, workspace, agent, name, model, profile, state, events, snapshot }: {
+  selected?: Agent; workspace: string; agent: string; name: string; model?: string; profile?: string; state?: AgentState; snapshot?: AgentSnapshot; events: AgentEvents
 }) {
+  const readOnly = isInactive(selected)
   const [showExecutorAccess, setShowExecutorAccess] = useState(false)
   const { transcript: { messages: liveMessages }, loading, error: loadError, addReceipt } = events
   const [text, setText] = useState('')
@@ -203,6 +206,15 @@ function Conversation({ workspace, agent, name, model, profile, state, events, s
         <span className={styles.separator} aria-hidden="true">/</span>
         <h1 title={agent}>{name}</h1>
         {model && <small title={`LLM profile · ${profile}`}>{model}</small>}
+        {selected && <ArchiveButton agent={selected} state={state} />}
+        {readOnly ? <div className={styles.runControls}>
+          <Link to="/app/workspaces/archive">Archived agents</Link>
+          <span>Read-only · Dispatched commands may still be running.</span>
+          {navigation}
+          <button aria-expanded={details} onClick={() => setDetails(!details)}>Details</button>
+          {details && <Usage workspace={workspace} agent={agent} readOnly />}
+          {details && <AgentJobs workspace={workspace} agent={agent} calls={events.calls} />}
+        </div> : <>
         {state && <AgentStateBadge state={state} />}
         <button type="button" className={styles.executorAccessButton} aria-haspopup="dialog"
           onClick={() => setShowExecutorAccess(true)}>Executor access</button>
@@ -232,9 +244,9 @@ function Conversation({ workspace, agent, name, model, profile, state, events, s
           </aside>}
           {details && <Usage workspace={workspace} agent={agent} />}
           {details && <AgentJobs workspace={workspace} agent={agent} calls={events.calls} />}
-        </div>
+        </div></>}
       </header>
-      {showExecutorAccess && <AgentExecutorDialog workspace={workspace} agent={agent} name={name}
+      {!readOnly && showExecutorAccess && <AgentExecutorDialog workspace={workspace} agent={agent} name={name}
         onDismiss={() => setShowExecutorAccess(false)} />}
 
       <div
@@ -247,12 +259,12 @@ function Conversation({ workspace, agent, name, model, profile, state, events, s
         {!loading && !loadError && messages.length === 0 && (
           <div className={styles.welcome}>
             <span aria-hidden="true" className={styles.welcomeIcon} />
-            <p>Message {name}</p>
+            <p>{readOnly ? 'No messages' : 'Message ' + name}</p>
           </div>
         )}
         <div className={styles.messages} role="log" aria-label="Messages">
           {top}
-          {replyRows(messages, !loading && !!viewer).map(({ message, key }, index) => (
+          {replyRows(messages, !readOnly && !loading && !!viewer).map(({ message, key }, index) => (
             <Fragment key={key}>
               <MessageRow highlighted={!!message && at === message.id} message={message} eager={index >= messages.length - 4}
                 viewer={viewer} workspace={workspace} agent={agent} name={name}
@@ -263,7 +275,7 @@ function Conversation({ workspace, agent, name, model, profile, state, events, s
         </div>
       </div>
 
-      <div className={styles.composerArea}>
+      {!readOnly && <div className={styles.composerArea}>
         {state === 'compacting' && (
           <div className={styles.compacting} role="status">
             <svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor"
@@ -310,7 +322,7 @@ function Conversation({ workspace, agent, name, model, profile, state, events, s
             <button type="submit" disabled={busy || (!text.trim() && !files.length)}>{busy ? 'Sending…' : text.trim() === '/compact' ? 'Compact ↑' : 'Send encrypted ↑'}</button>
           </div>
         </form>
-      </div>
+      </div>}
     </section>
   )
 }

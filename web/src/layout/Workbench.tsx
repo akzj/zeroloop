@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { ArchiveButton } from '../pages/Archive'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Link, Outlet, useMatch, useNavigate } from 'react-router-dom'
 import { type Agent, type ToolCall } from '../api'
 import { toolCallProgress } from './toolCallProgress'
-import { loadCatalog, type Catalog, type WorkspaceRow } from './catalog'
+import { JobReadOnly, isInactive, loadCatalog, type Catalog, type WorkspaceRow } from './catalog'
 import { AgentStateBadge } from './AgentStateBadge'
 import { agentStateKey, hasLiveReply, useAgentStates, type AgentStates } from './useAgentStates'
 import styles from './Workbench.module.css'
@@ -33,21 +34,57 @@ export function Workbench() {
   const {agentStates, snapshots} = useAgentStates(rows, collapsed, ws)
   const events = useAgentEvents(ws, agent)
 
-  async function reload() {
-    setRows(await loadCatalog())
-    setError(null)
-  }
+  const selected = rows.find(row => row.workspace.id === ws)?.agents.find(a => a.agent_id === agent)
+  const pending = rows.some(row => row.agents.some(a => a.lifecycle === 'archiving' || a.lifecycle === 'restoring'))
+  const [undo, setUndo] = useState<Agent>()
+  const request = useRef<AbortController | null>(null)
+  const reload = useCallback(async () => {
+    request.current?.abort()
+    const controller = new AbortController()
+    request.current = controller
+    try {
+      const next = await loadCatalog(controller.signal, ws, undo?.workspace_id)
+      if (controller.signal.aborted) return
+      setRows(prev => JSON.stringify(prev) === JSON.stringify(next) ? prev : next)
+      setError(null)
+    } catch (err) {
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Could not load workspaces.')
+    } finally {
+      if (!controller.signal.aborted) setLoading(false)
+    }
+  }, [ws, undo])
 
   useEffect(() => {
-    const controller = new AbortController()
-    void loadCatalog(controller.signal)
-      .then(next => { if (!controller.signal.aborted) setRows(next) })
-      .catch((err: unknown) => {
-        if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Could not load workspaces.')
-      })
-      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
-    return () => controller.abort()
-  }, [])
+    let timer = window.setTimeout(() => void reload(), 0)
+    function refresh() {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => void reload(), 100)
+    }
+    function archived(event: Event) { setUndo((event as CustomEvent<Agent>).detail) }
+    window.addEventListener('catalog-changed', refresh)
+    window.addEventListener('agent-archived', archived)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      request.current?.abort()
+      window.clearTimeout(timer)
+      window.removeEventListener('catalog-changed', refresh)
+      window.removeEventListener('agent-archived', archived)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [reload])
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void reload()
+    }, pending ? 3000 : 30000)
+    return () => window.clearInterval(timer)
+  }, [pending, reload])
+  useEffect(() => {
+    if (!undo) return
+    const timer = window.setTimeout(() => setUndo(undefined), 12000)
+    return () => window.clearTimeout(timer)
+  }, [undo])
+  const archived = undo && rows.find(row => row.workspace.id === undo.workspace_id)?.agents
+    .find(a => a.agent_id === undo.agent_id && a.lifecycle_version === undo.lifecycle_version)
 
   function toggleWorkspace(id: string) {
     setCollapsed(current => {
@@ -73,6 +110,7 @@ export function Workbench() {
   }
 
   return (
+    <JobReadOnly.Provider value={!selected || isInactive(selected)}>
     <section className={styles.workbench} data-pane={pane} aria-label="Agent workbench">
       <nav className={styles.panes} aria-label="Workbench panels">
         {(['explorer', 'chat', 'tools'] as const).map(item => (
@@ -89,6 +127,7 @@ export function Workbench() {
             <span aria-hidden="true">+</span> Manage
           </Link>
         </div>
+        <Link className={styles.archiveLink} to="/app/workspaces/archive" onClick={() => setPane('chat')}>Archived agents</Link>
         <div className={styles.scroll}>
           {loading && <p className={styles.empty}>Loading workspaces…</p>}
           {error && <p className={styles.error} role="alert">{error}</p>}
@@ -107,7 +146,7 @@ export function Workbench() {
                     <button type="button" className={styles.addAgent} aria-label={`Create agent in ${workspace.id}`}
                       aria-haspopup="dialog" title="Create agent" onClick={() => setCreateIn(workspace.id)}>+</button>
                   </div>
-                  <WorkspaceAgents workspace={workspace.id} agents={agents} open={open} states={agentStates}
+                  <WorkspaceAgents workspace={workspace.id} agents={agents.filter(a => !isInactive(a))} open={open} states={agentStates}
                     selectChat={() => setPane('chat')} />
                 </div>
               )
@@ -117,7 +156,8 @@ export function Workbench() {
       </aside>
 
       <div className={styles.center}>
-        <Outlet context={{ agentCreated, rows, error, reload, agentStates, snapshots, events } satisfies Catalog} />
+        {active && !selected ? <p className={styles.empty}>{loading ? 'Loading conversation…' : error ?? 'Agent unavailable.'}</p> :
+          <Outlet context={{ agentCreated, rows, error, reload, agentStates, snapshots, events } satisfies Catalog} />}
       </div>
 
       <aside className={styles.tools} aria-label="Tool calls">
@@ -129,7 +169,11 @@ export function Workbench() {
       </aside>
       {createIn !== null && <CreateAgentDialog key={createIn} workspace={createIn}
         onDismiss={() => setCreateIn(null)} onCreated={created => agentCreated(createIn, created)} />}
+      {archived?.lifecycle === 'archived' && <div role="status" className={styles.undo}>
+        Archived {archived.name} <ArchiveButton agent={archived} undo />
+      </div>}
     </section>
+    </JobReadOnly.Provider>
   )
 }
 
@@ -153,6 +197,7 @@ function WorkspaceAgents({ workspace, agents, open, states, selectChat }: {
         const state = states[agentStateKey(workspace, agent.agent_id)]
         return (
           <AgentTreeItem key={agent.agent_id} workspace={workspace} agent={agent.agent_id}>
+            <div className={styles.agentLine}>
             <AgentContextLink to={agentPath(workspace, agent.agent_id)}
               title={agent.agent_id} selectChat={selectChat} usage={usage.get(agent.agent_id)}
               className={active => `${styles.agent} ${active ? styles.selected : ''}`}>
@@ -161,6 +206,8 @@ function WorkspaceAgents({ workspace, agents, open, states, selectChat }: {
               {state ? <AgentStateBadge state={state} /> :
                 agent.name !== agent.agent_id && <span className={styles.agentId}>{agent.agent_id}</span>}
             </AgentContextLink>
+            <ArchiveButton agent={agent} state={state} icon />
+            </div>
           </AgentTreeItem>
         )
       })}

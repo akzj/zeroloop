@@ -86,6 +86,8 @@ type RuntimeReader interface {
 }
 
 type Checkpoint struct {
+	ArchiveFence       bool      `json:"archive_fence,omitempty"`
+	LifecycleVersion   uint64    `json:"lifecycle_version,omitempty"`
 	PreserveModelState bool      `json:"-"`
 	ContextVersion     uint64    `json:"context_version,omitempty"`
 	CompactRetryAt     time.Time `json:"compact_retry_at,omitzero"`

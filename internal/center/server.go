@@ -248,14 +248,15 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	executor.Subscribe = hub.subscribeExecutor
 	executor.Scheduler = scheduler
 	workers := &centerworker.Hub{Profiles: profiles != nil, Identity: workerIdentity, Monitor: hub.monitor}
+	stateBroker := &agentStateBroker{}
 	workers.Relay = func(connCtx context.Context, worker string) {
 		relayCtx, cancel := context.WithCancel(connCtx)
 		defer cancel()
 		stop := context.AfterFunc(ctx, cancel)
 		defer stop()
-		relayChat(relayCtx, st, workers, worker, hub)
+		relayChat(relayCtx, st, workers, worker, hub, stateBroker)
 	}
-	stateBroker := &agentStateBroker{}
+
 	workers.ConnectionsChanged = stateBroker.invalidate
 	workers.Preview = hub.previews.receiver(st)
 	workers.State = stateBroker.receiver(st)

@@ -42,6 +42,7 @@ type LifecycleRequest struct {
 	Expected    *uint64
 }
 type Agent struct {
+	BindingVersion   uint64       `json:"binding_version"`
 	Lifecycle        string       `json:"lifecycle"`
 	LifecycleVersion uint64       `json:"lifecycle_version"`
 	ArchivedAt       *time.Time   `json:"archived_at,omitempty"`

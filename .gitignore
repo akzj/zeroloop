@@ -37,6 +37,8 @@ go.work.sum
 # .vscode/
 
 # Local model and DSH evaluation configurations
+/deploy/dev/llm-catalog*.json
+!/deploy/dev/llm-catalog.example.json
 /deploy/dev/deepseek.toml
 /deploy/dev/dsh-*.yml
 /deploy/dev/dsh-*.yaml

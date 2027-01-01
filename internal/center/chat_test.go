@@ -355,6 +355,11 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	}
 	doJSON(otherClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces", `{"id":"ws2"}`, http.StatusOK)
 	doJSON(otherClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces/ws2/agents", `{"id":"agent","name":"bot","llm_profile_id":"mine"}`, http.StatusOK)
+	doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces", `{"id":"ws-auto"}`, http.StatusOK)
+	auto := doJSON(ownerClient, http.MethodPost, cfg.WebOrigin+"/v1/workspaces/ws-auto/agents", `{"name":"auto","llm_profile_id":"mine"}`, http.StatusOK)
+	if !bytes.Contains(auto, []byte(`"agent_id":"auto-`)) || !bytes.Contains(auto, []byte(`"name":"auto"`)) {
+		t.Fatalf("generated agent id: %s", auto)
+	}
 	policyURL := cfg.WebOrigin + "/v1/admin/policy"
 	accessURL := cfg.WebOrigin + "/v1/workspaces/ws2/agents/agent/executor-access"
 	policy := fmt.Sprintf(`{"action":"create","delegation":{"user":{"Issuer":%q,"ID":"user-b"},"executor_id":"exec-a","operation":"shell"}}`, idp.URL)
@@ -759,7 +764,35 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		t.Fatal("archive search ownership")
 	}
 	doJSON(ownerClient, "POST", strings.TrimSuffix(archiveURL, "archive")+"resume", "{}", 404)
+	agentURL := strings.TrimSuffix(archiveURL, "/archive")
+	change := `{"name":"renamed","previous_name":"test","llm_profile_id":"flash","binding_version":0}`
+	doJSON(ownerClient, "PATCH", agentURL, change, 409)
+	doJSON(ownerClient, "DELETE", profiles+"/proxy", "{}", 409)
 	doJSON(ownerClient, "POST", strings.TrimSuffix(archiveURL, "archive")+"unarchive", `{"lifecycle_version":1}`, 200)
+	doJSON(otherClient, "PATCH", agentURL, strings.Replace(change, "flash", "mine", 1), 404)
+	doJSON(otherClient, "DELETE", profiles+"/proxy", "{}", 404)
+	doJSON(ownerClient, "PATCH", agentURL, "", 403)
+	doJSON(ownerClient, "DELETE", profiles+"/proxy", "", 403)
+	doJSON(ownerClient, "DELETE", profiles+"/proxy", "{}", 409)
+	doJSON(ownerClient, "PATCH", agentURL, strings.Replace(change, "flash", "missing", 1), 404)
+	doJSON(ownerClient, "PATCH", agentURL, strings.Replace(change, "{", `{"expected_endpoint":"https://stale.example/v1",`, 1), 409)
+	saved := doJSON(ownerClient, "PATCH", agentURL, change, 200)
+	var edited storeprotocol.Agent
+	if json.Unmarshal(saved, &edited) != nil || edited.Model != dsBinding.Model || edited.Name != "renamed" || edited.ProfileID != "flash" || edited.BindingVersion != 1 || bytes.Contains(saved, []byte("api_key")) {
+		t.Fatal("incorrect agent update")
+	}
+	doJSON(ownerClient, "PATCH", agentURL, change, 409)
+	next := doJSON(workerHTTP, "POST", "https://"+cfg.Worker.Address+"/v1/llm-binding", `{"workspace_id":"ws1","agent_id":"custom"}`, 200)
+	var rebound storeprotocol.ModelBinding
+	if json.Unmarshal(next, &rebound) != nil || rebound.APIKey != dsBinding.APIKey || rebound.BindingVersion != 1 || rebound.WireAPI != "messages" {
+		t.Fatal("worker still on original route")
+	}
+	result := doJSON(ownerClient, "DELETE", profiles+"/proxy", "{}", 200)
+	if bytes.Contains(result, []byte(`"id":"proxy"`)) || bytes.Contains(result, []byte("api_key")) || bytes.Contains(result, []byte("replacement-ds")) {
+		t.Fatal("invalid profile deletion response")
+	}
+	doJSON(ownerClient, "DELETE", profiles+"/proxy", "{}", 404)
+	doJSON(ownerClient, "DELETE", profiles+"/flash", "{}", 409)
 	if err := sessions.Revoke(ctx, sha256.Sum256([]byte(secret))); err != nil {
 		t.Fatal(err)
 	}

@@ -35,7 +35,7 @@ export function MessageActions({ message, text }: { message: ChatMessage; text: 
     try {
       const suffix = crypto.randomUUID().slice(0, 8)
       const name = `${source.name.slice(0, 47)}-branch-${suffix}`
-      const created = await createAgent(workspace, `branch-${suffix}`, name, source.llm_profile_id, {
+      const created = await createAgent(workspace, name, source.llm_profile_id, {
         agent_id: message.agent_id, message_id: message.id,
       })
       if (active.current) agentCreated(workspace, created)

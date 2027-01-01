@@ -33,14 +33,25 @@ type StoredProfile struct {
 	LLMProfile
 	Sealed []byte `json:"sealed,omitempty"`
 }
+type AgentEdit struct {
+	Name           string
+	PreviousName   string
+	BindingVersion uint64
+	Target         LLMProfile
+}
 type ProfileQuery struct {
+	Delete string
+	Edit   *AgentEdit
 	Owner  centerpolicy.Subject
 	Save   *StoredProfile
 	Worker string
 	Ref    ChatRef
 }
 type ProfileResult struct {
-	Profiles []LLMProfile `json:"profiles"`
+	Agent          *Agent       `json:"agent,omitempty"`
+	InUse          *ChatRef     `json:"in_use,omitempty"`
+	BindingVersion uint64       `json:"binding_version,omitempty"`
+	Profiles       []LLMProfile `json:"profiles"`
 	// Only resolution by the assigned Worker returns the selected record.
 	Selected *StoredProfile       `json:"selected,omitempty"`
 	Owner    centerpolicy.Subject `json:"owner"`
@@ -48,6 +59,7 @@ type ProfileResult struct {
 
 // ModelBinding travels only over the authenticated Center to Worker interface.
 type ModelBinding struct {
+	BindingVersion uint64 `json:"binding_version,omitempty"`
 	ModelSettings
 	Preset  string `json:"preset,omitempty"`
 	WireAPI string `json:"wire_api,omitempty"`

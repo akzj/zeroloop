@@ -303,3 +303,5 @@
 .historyNav details > :not(summary), .branches a { display: block; padding: 3px 10px; }
 :is(.historyNav, .historyLine, .branches) a { color: #b3c4fa; text-underline-offset: 3px; }
 .messages article[data-highlight] { outline: 1px solid #748ed2; border-radius: 8px; background: #829dff0c; }
+
+.executorAccessButton + .executorAccessButton { margin-left: 0; }

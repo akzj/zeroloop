@@ -383,3 +383,8 @@
 .archiveLink { padding: 12px 16px; color: var(--muted); font-size: 13px; text-decoration: none; }
 .archiveLink:hover { background: #242428; color: white; }
 .undo { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 10; background: #29292f; border: 1px solid #45454b; padding: 10px 16px; border-radius: 8px; box-shadow: 0 6px 24px #0005; font-size: 14px; overflow-wrap: anywhere; }
+
+.bindingHint { overflow-wrap: anywhere; line-height: 1.5; color: #edc89d; }
+
+.createAgentDialog form > p { width: 100%; margin: 0; overflow-wrap: anywhere; }
+.createAgentDialog select { appearance: auto; color-scheme: dark; }

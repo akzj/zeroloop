@@ -12,6 +12,7 @@ export type Workspace = {
 }
 
 export type Agent = {
+  binding_version?: number
   lifecycle?: 'active' | 'archiving' | 'archived' | 'restoring'
   lifecycle_version?: number
   archived_at?: string
@@ -131,11 +132,19 @@ export function listWorkspaceContext(workspaceId: string, signal?: AbortSignal, 
   return api(`/v1/workspaces/${encodeURIComponent(workspaceId)}/context-usage${agent ? '?agent=' + encodeURIComponent(agent) : ''}`, { signal })
 }
 
-export function createAgent(workspaceId: string, id: string, name: string, profile?: string, branch?: { agent_id: string; message_id: string }): Promise<Agent> {
+export function editAgent(agent: Agent, name: string, profile: string, model: string, endpoint?: string): Promise<Agent> {
+  return api(`/v1/workspaces/${encodeURIComponent(agent.workspace_id)}/agents/${encodeURIComponent(agent.agent_id)}`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, previous_name: agent.name, binding_version: agent.binding_version ?? 0,
+      llm_profile_id: profile, expected_model: model, expected_endpoint: endpoint }),
+  })
+}
+
+export function createAgent(workspaceId: string, name: string, profile?: string, branch?: { agent_id: string; message_id: string }): Promise<Agent> {
   return api(`/v1/workspaces/${encodeURIComponent(workspaceId)}/agents`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ id, name, llm_profile_id: profile || undefined, branch }),
+    body: JSON.stringify({ name, llm_profile_id: profile || undefined, branch }),
   })
 }
 

@@ -67,3 +67,50 @@ func TestTenantProfilesAndUsage(t *testing.T) {
 		t.Fatal(err, report)
 	}
 }
+
+func TestRebindAndDeleteAreAtomic(t *testing.T) {
+	s, q := usageFixture(t)
+	ctx := t.Context()
+	target := sp.StoredProfile{LLMProfile: sp.LLMProfile{ID: "target", Model: sp.DeepSeekFlashModel}, Sealed: make([]byte, 48)}
+	save := sp.ProfileQuery{Owner: q.Owner, Save: &target}
+	if _, err := s.Profiles(ctx, save); err != nil {
+		t.Fatal(err)
+	}
+	edit := sp.ProfileQuery{Owner: q.Owner, Ref: q.ChatRef, Edit: &sp.AgentEdit{PreviousName: "agent", Name: "renamed", Target: target.LLMProfile}}
+	del := sp.ProfileQuery{Owner: q.Owner, Delete: target.ID}
+	if _, err := s.Profiles(ctx, sp.ProfileQuery{Worker: "node", Ref: q.ChatRef, Delete: target.ID}); !errors.Is(err, sp.ErrInvalid) {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	go func() { _, err := s.Profiles(ctx, edit); result <- err }()
+	removed, err := s.Profiles(ctx, del)
+	if err != nil {
+		t.Fatal(err)
+	}
+	editErr := <-result
+	if removed.InUse == nil {
+		if !errors.Is(editErr, sp.ErrNotFound) {
+			t.Fatal("deleted a bound profile", editErr)
+		}
+		if _, err := s.Profiles(ctx, save); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Profiles(ctx, edit); err != nil {
+			t.Fatal(err)
+		}
+	} else if editErr != nil || *removed.InUse != q.ChatRef {
+		t.Fatal(editErr, removed.InUse)
+	}
+	reopened, err := OpenJSON(s.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := reopened.Profiles(ctx, sp.ProfileQuery{Worker: "node", Ref: q.ChatRef})
+	if err != nil || got.Selected == nil || got.Selected.ID != target.ID || got.BindingVersion != 1 {
+		t.Fatal("missing binding after restart", err)
+	}
+	history, err := reopened.ListMessages(ctx, q.Owner, "ws", "a", 10)
+	if err != nil || len(history) != 1 || history[0].ID != "in" {
+		t.Fatal("history changed", err)
+	}
+}

@@ -61,10 +61,11 @@ type Input struct {
 	// ManualCompact bypasses the automatic threshold in the context update hook.
 	ManualCompact bool
 	// Turn is the one-based inference number in this activation, for diagnostics only.
-	Turn       uint64
-	Agent      protocol.AgentRef
-	History    History
-	ModelState json.RawMessage
+	Turn              uint64
+	Agent             protocol.AgentRef
+	History           History
+	ModelStateVersion uint64 // Binding version that owns provider-specific state.
+	ModelState        json.RawMessage
 	// ContextSummary is working memory prepended to the filtered History.
 	ContextSummary        string
 	ContextNotes          string // Frozen host notes, kept separate from model-generated summaries.
@@ -116,11 +117,12 @@ type Output struct {
 	ModelDuration time.Duration
 	// Silent is an explicit, successfully completed empty assistant response.
 	// A missing or malformed provider response must never set this flag.
-	Silent     bool
-	Messages   []protocol.Message
-	ModelState json.RawMessage
-	Exchange   Exchange
-	Usage      *Usage
+	Silent            bool
+	Messages          []protocol.Message
+	ModelStateVersion uint64 // Binding version that owns provider-specific state.
+	ModelState        json.RawMessage
+	Exchange          Exchange
+	Usage             *Usage
 }
 
 // EndsTurn is independent of outstanding background jobs. Tool results

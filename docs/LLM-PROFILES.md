@@ -6,8 +6,9 @@
 
 1. 登录后点击右上角邮箱（没有邮箱时显示 **My profile**），进入个人页（`/app/profile`）的 **My LLM profiles**。填写配置名，选择或手动输入模型 ID，填写个人 API Key，点击 **Add profile**。配置名最长 128 个字符，以英文字母或数字开头，其余可用英文字母、数字和 `_ : . -`。每用户最多 64 个配置。
 2. 在工作区页面或侧栏的 **Create agent** 表单中，从 **LLM profile** 选择自己的配置。每个新 Agent 都要显式选择，聊天标题显示模型，悬停可查看配置名。创建成功意味着已经绑定配置，首次实际推理才会联系模型服务验证凭据。
-3. 使用 **Replace key** 更新同名配置的密钥。已使用该配置的 Agent 在下次解析时使用新密钥。在途请求可能仍使用旧密钥。模型、服务地址和协议绑定固定，切换时请新建配置和 Agent，避免不同提供方的历史状态混用。
-4. **Workspaces → Usage → All workspaces** 展示当前用户最近 7 天的合计。可按日期和工作区过滤，点击活跃日柱图查看当天用量，展开工作区、Agent、模型或用途排名中的条目查看明细。选择单个工作区后可在下方管理预算。聊天页面的 **Status** 可查看单个 Agent 的用量。
+3. 使用 **Replace key** 更新同名配置的密钥。已使用该配置的 Agent 在下次解析时使用新密钥。在途请求可能仍使用旧密钥。要更换模型、地址或协议，请先保存新配置，再在聊天页点击 **Edit agent**，核对目标地址后保存。可同时修改名称，Agent ID、消息、压缩快照和授权保持不变。后续模型请求会把当前上下文和工具结果发送到新地址，旧配置的模型私有状态不会随之传递。在途请求可能仍使用原配置。停止或失败的 Agent 需手动点击 **Resume**。
+4. **Delete** 删除个人配置和保存的密钥，不会撤销提供方的 API Key。仍有 Agent 或分支引用时，先逐一换绑。归档的 Agent 需先取消归档，换绑后可重新归档。
+5. **Workspaces → Usage → All workspaces** 展示当前用户最近 7 天的合计。可按日期和工作区过滤，点击活跃日柱图查看当天用量，展开工作区、Agent、模型或用途排名中的条目查看明细。选择单个工作区后可在下方管理预算。聊天页面的 **Status** 可查看单个 Agent 的用量。
 
 统计按 UTC+8 划分自然日。缓存命中率按选定范围合计的缓存读取 Token 除以输入 Token 计算。DeepSeek Messages 输入包含普通输入、缓存写入和缓存读取。没有输入或存在未上报缓存用量的记录时显示 `—`。重试与压缩等调用也进入账本，按请求 ID 去重。用量以提供方回传数据为准，历史用量继续按原记录展示。
 
@@ -88,6 +89,8 @@ python3 -B deploy/dev/dev.py up --llm-catalog /absolute/path/models.json
 
 ## 服务边界
 
-浏览器用 `GET /v1/llm-profiles` 获取模型和个人配置摘要，用同源 `PUT /v1/llm-profiles` 提交 `id`、`model` 与 `api_key`。新表单提交 `reasoning_effort`、`context_window`、`auto_compact_limit`、`base_url` 和 `wire_api`（`responses`、`chat` 或 `messages`）。创建时 `POST /v1/workspaces/{ws}/agents` 提交 `id`、`name` 和 `llm_profile_id`。创建 Agent 仅引用配置名，不传递密钥、所有者或服务器环境变量名。
+浏览器用 `GET /v1/llm-profiles` 获取模型和个人配置摘要，用同源 `PUT /v1/llm-profiles` 提交 `id`、`model` 与 `api_key`。新表单提交 `reasoning_effort`、`context_window`、`auto_compact_limit`、`base_url` 和 `wire_api`（`responses`、`chat` 或 `messages`）。创建时 `POST /v1/workspaces/{ws}/agents` 提交 `name` 和 `llm_profile_id`，`id` 可省略，省略时由系统分配；创建 Agent 仅引用配置名，不传递密钥、所有者或服务器环境变量名。
+
+同源 `PATCH /v1/workspaces/{ws}/agents/{agent}` 提交 `name`、`previous_name`、`llm_profile_id` 和当前 `binding_version`。同源 `DELETE /v1/llm-profiles/{id}` 提交空 JSON 对象。配置仍被引用或编辑版本过期时返回 409。
 
 Center 是个人密钥的受信任处理方。用独立的 AES-256-GCM 密钥加密凭据，将身份、配置名、模型和目的端点作为关联数据。Store 只保存加密凭据与配置元数据。Worker 在专用双向 TLS 接口按工作区和 Agent 请求绑定，Store 校验 Worker 的活动状态和分配关系。Center 解密后只给该 Worker 返回此绑定，Worker 校验本地预设或自定义地址并为单次推理或压缩设置凭据。更换端点后需要用户确认目的地并重新录入密钥。不要记录配置写入请求体或内部绑定响应。配置保管不提供按用户隔离的操作系统进程，Center 和被分配的 Worker 都应部署在受信任环境中。

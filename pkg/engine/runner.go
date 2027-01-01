@@ -452,6 +452,7 @@ func (e *engine) modelInput(ref AgentRef, cp Checkpoint) ModelInput {
 		ContextNotes:          notes,
 		Agent:                 ref,
 		History:               modelcontext.Snapshot(e.options.Store, ref, cp.HistoryThrough, cp.SnapshotRef),
+		ModelStateVersion:     cp.ModelStateVersion,
 		ModelState:            cp.ModelState,
 		ContextSummary:        cp.ContextSummary,
 		LastModelInputThrough: cp.LastModelInputThrough,
@@ -474,6 +475,7 @@ func (e *engine) accept(ctx context.Context, ref AgentRef, a *agent, inputThroug
 	}
 	next.LastModelInputThrough = inputThrough
 	next.PreserveModelState = false
+	next.ModelStateVersion = output.ModelStateVersion
 	next.ModelState = output.ModelState
 	next.ContextUsage = output.Usage
 	next.LastExchange = modelExchange(output.Exchange)

@@ -1,8 +1,8 @@
-import { deepSeekOptions } from './useProfiles'
+import { deleteProfile, deepSeekOptions } from './useProfiles'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, expect, it, vi } from 'vitest'
-import { createAgent } from '../api'
+import { createAgent, editAgent } from '../api'
 import { ProfileSelect, ProfileSettings } from './LLMProfiles'
 
 const models = ['gpt-6.3-astra', 'deepseek-v4.1-flash']
@@ -25,10 +25,10 @@ it('selects by personal profile ID and keeps legacy mode compatible', () => {
 it('sends only a binding reference when creating a profiled agent', async () => {
   const send = vi.fn(async (_url: string, _options: RequestInit) => Response.json({}))
   vi.stubGlobal('fetch', send)
-  await createAgent('ws', 'a', 'bot', 'mine-1')
-  await createAgent('ws', 'b', 'bot')
+  await createAgent('ws', 'bot', 'mine-1')
+  await createAgent('ws', 'bot')
   expect(send.mock.calls.map(([, init]) => JSON.parse(String(init.body)))).toEqual([
-    { id: 'a', name: 'bot', llm_profile_id: 'mine-1' }, { id: 'b', name: 'bot' },
+    { name: 'bot', llm_profile_id: 'mine-1' }, { name: 'bot' },
   ])
 })
 
@@ -47,6 +47,7 @@ it('allows manual IDs and shows custom profiles outside the server catalog', () 
   expect(settings).toMatch(/<input[^>]+name="model"/)
   expect(settings).toContain('https://proxy.example/v1')
   expect(settings).toContain('Replace key')
+  expect(settings).toContain('Delete team')
   expect(renderToStaticMarkup(<ProfileSelect profiles={state} />)).toMatch(/<option value="team" selected="">team · org\/model:v2/)
 })
 
@@ -93,8 +94,19 @@ it('creates a branch using only the source reference and model binding', async (
   const send = vi.fn(async (_url: string, _init: RequestInit) => Response.json({}))
   vi.stubGlobal('fetch', send)
   const branch = { agent_id: 'original', message_id: 'answer' }
-  await createAgent('ws', 'fork', 'fork', 'mine', branch)
+  await createAgent('ws', 'fork', 'mine', branch)
   const [url, init] = send.mock.calls[0]
   expect(url).toBe('/v1/workspaces/ws/agents')
-  expect(JSON.parse(String(init.body))).toEqual({ id: 'fork', name: 'fork', llm_profile_id: 'mine', branch })
+  expect(JSON.parse(String(init.body))).toEqual({ name: 'fork', llm_profile_id: 'mine', branch })
+})
+
+it('changes bindings by reference and deletes only the requested profile', async () => {
+  const send = vi.fn(async (_url: string, _options: RequestInit) => Response.json({}))
+  vi.stubGlobal('fetch', send)
+  await editAgent({ workspace_id: 'ws', agent_id: 'a', name: 'bot', binding_version: 2, created_at: '' }, 'new', 'mine-1', 'alias', 'https://proxy.example/v1')
+  await deleteProfile('mine:2')
+  expect(send.mock.calls.map(([url, init]) => [url, init.method, JSON.parse(String(init.body))])).toEqual([
+    ['/v1/workspaces/ws/agents/a', 'PATCH', { name: 'new', previous_name: 'bot', binding_version: 2, llm_profile_id: 'mine-1', expected_model: 'alias', expected_endpoint: 'https://proxy.example/v1' }],
+    ['/v1/llm-profiles/mine%3A2', 'DELETE', {}],
+  ])
 })

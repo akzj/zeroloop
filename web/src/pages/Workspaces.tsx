@@ -32,7 +32,6 @@ function Management() {
   const [error, setError] = useState<string | null>(null)
   const [wsId, setWsId] = useState('')
   const [agentWs, setAgentWs] = useState('')
-  const [agentId, setAgentId] = useState('')
   const [agentName, setAgentName] = useState('bot')
   const targetWorkspace = agentWs || rows[0]?.workspace.id || ''
 
@@ -53,8 +52,7 @@ function Management() {
     setError(null)
     try {
       if (!profiles.ready) return
-      await createAgent(targetWorkspace, agentId.trim(), agentName.trim(), profiles.selected)
-      setAgentId('')
+      await createAgent(targetWorkspace, agentName.trim(), profiles.selected)
       await reload()
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'create agent failed')
@@ -100,17 +98,6 @@ function Management() {
               </option>
             ))}
           </select>
-        </label>
-        <label className={chatStyles.label}>
-          Agent id
-          <input
-            className={chatStyles.input}
-            value={agentId}
-            onChange={(e) => setAgentId(e.target.value)}
-            placeholder="agent"
-            required
-            pattern="[A-Za-z0-9][A-Za-z0-9_:.\-]{0,127}"
-          />
         </label>
         <label className={chatStyles.label}>
           Name

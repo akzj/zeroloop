@@ -83,6 +83,26 @@ func TestChatOwnershipAndTranscript(t *testing.T) {
 	}
 }
 
+func TestCreateAgentAssignsID(t *testing.T) {
+	s, err := OpenJSON(filepath.Join(t.TempDir(), "registry.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	owner := centerpolicy.Subject{Issuer: "https://idp.fixture", ID: "user-a"}
+	if _, err := s.CreateWorkspace(ctx, owner, "ws1"); err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.CreateAgent(ctx, owner, "ws1", "", "bot")
+	if err != nil || !validID.MatchString(first.ID) || first.Name != "bot" {
+		t.Fatalf("generated agent: %+v %v", first, err)
+	}
+	second, err := s.CreateAgent(ctx, owner, "ws1", "", "bot")
+	if err != nil || second.ID == first.ID {
+		t.Fatalf("second generated agent: %+v %v", second, err)
+	}
+}
+
 func testChatRef(kind centerprotocol.ChatKind) *centerprotocol.ImageRef {
 	return &centerprotocol.ImageRef{Direction: kind, Format: centerprotocol.SealedMessageFormat, Version: "0123456789abcdef0123456789abcdef", Wrapped: "d3JhcHBlZA==", Digest: centerprotocol.ImageDigest(make([]byte, 48))}
 }

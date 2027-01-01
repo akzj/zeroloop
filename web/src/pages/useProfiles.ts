@@ -49,10 +49,16 @@ export function available(data: Directory, p: Profile) {
 export type Directory = { enabled: boolean; models: string[]; templates?: Template[]; profiles: Profile[] }
 export const path = '/v1/llm-profiles'
 
-export function useProfiles() {
+export function deleteProfile(id: string): Promise<Directory> {
+  return api(path + '/' + encodeURIComponent(id), {
+    method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: '{}',
+  })
+}
+
+export function useProfiles(initial = '') {
   const [data, setData] = useState<Directory>()
   const [error, setError] = useState(false)
-  const [selected, select] = useState('')
+  const [selected, select] = useState(initial)
   useEffect(() => {
     const c = new AbortController()
     void api<Directory>(path, { signal: c.signal, cache: 'no-store' }).then(result => {

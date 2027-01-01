@@ -92,6 +92,16 @@ func (v *profileVault) web(web *centeroidc.Web, st *storeclient.Client, origin s
 			return
 		}
 		q := sp.ProfileQuery{Owner: owner}
+		if r.Method == http.MethodDelete {
+			if !validJobCommand(w, r, origin) {
+				return
+			}
+			q.Delete = r.PathValue("profile")
+			if !chatID.MatchString(q.Delete) {
+				http.Error(w, "invalid profile", 400)
+				return
+			}
+		}
 		if r.Method == http.MethodPut {
 			if origin == "" || r.Header.Get("Origin") != origin || r.Header.Get("Content-Type") != "application/json" {
 				http.Error(w, "forbidden", 403)
@@ -121,6 +131,10 @@ func (v *profileVault) web(web *centeroidc.Web, st *storeclient.Client, origin s
 			chatWriteStoreErr(w, err)
 			return
 		}
+		if ref := out.InUse; ref != nil {
+			http.Error(w, "Profile in use by "+ref.WorkspaceID+"/"+ref.AgentID+". Rebind all agents first, including archived agents.", 409)
+			return
+		}
 		models := make([]string, 0, len(v.catalog))
 		for m := range v.catalog {
 			models = append(models, m)
@@ -147,7 +161,7 @@ func (v *profileVault) resolve(out sp.ProfileResult) (sp.ModelBinding, error) {
 		return sp.ModelBinding{}, err
 	}
 	defer clear(key)
-	return sp.ModelBinding{ModelSettings: p.ModelSettings, Model: p.Model, BaseURL: endpoint, WireAPI: p.WireAPI, Preset: p.Preset, APIKey: string(key)}, nil
+	return sp.ModelBinding{BindingVersion: out.BindingVersion, ModelSettings: p.ModelSettings, Model: p.Model, BaseURL: endpoint, WireAPI: p.WireAPI, Preset: p.Preset, APIKey: string(key)}, nil
 }
 func (v *profileVault) worker(id *centeridentity.Authenticator, st *storeclient.Client) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -177,5 +191,68 @@ func (v *profileVault) worker(id *centeridentity.Authenticator, st *storeclient.
 			return
 		}
 		chatWriteJSON(w, b)
+	}
+}
+
+func (v *profileVault) editAgent(web *centeroidc.Web, st *storeclient.Client, broker *agentStateBroker, origin string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		owner, ok := chatRequireUser(web, w, r)
+		if !ok {
+			return
+		}
+		if v == nil {
+			http.Error(w, "LLM profiles disabled", 503)
+			return
+		}
+		if origin == "" || r.Header.Get("Origin") != origin || r.Header.Get("Content-Type") != "application/json" {
+			http.Error(w, "forbidden", 403)
+			return
+		}
+		ref := sp.ChatRef{WorkspaceID: r.PathValue("ws"), AgentID: r.PathValue("agent")}
+		var in struct {
+			Name             string  `json:"name"`
+			PreviousName     string  `json:"previous_name"`
+			Version          *uint64 `json:"binding_version"`
+			ProfileID        string  `json:"llm_profile_id"`
+			ExpectedEndpoint string  `json:"expected_endpoint,omitempty"`
+			ExpectedModel    string  `json:"expected_model,omitempty"`
+		}
+		if servicehttp.Decode(r.Body, 2048, &in) != nil || !chatID.MatchString(ref.WorkspaceID) || !chatID.MatchString(ref.AgentID) || !chatID.MatchString(in.ProfileID) || !chatName.MatchString(in.Name) || in.Version == nil || in.PreviousName == "" {
+			http.Error(w, "invalid agent settings", 400)
+			return
+		}
+		list, err := st.Profiles(r.Context(), sp.ProfileQuery{Owner: owner})
+		if err != nil {
+			chatWriteStoreErr(w, err)
+			return
+		}
+		for _, p := range list.Profiles {
+			if p.ID != in.ProfileID {
+				continue
+			}
+			endpoint := v.endpoint(p)
+			if (in.ExpectedEndpoint != "" && in.ExpectedEndpoint != endpoint) || (in.ExpectedModel != "" && in.ExpectedModel != p.Model) {
+				http.Error(w, "Profile changed. Reopen the editor to verify the new destination.", 409)
+				return
+			}
+			if endpoint == "" {
+				http.Error(w, "Profile unavailable. Choose another profile.", 409)
+				return
+			}
+			edit := sp.AgentEdit{Name: in.Name, PreviousName: in.PreviousName, BindingVersion: *in.Version, Target: p}
+			out, err := st.Profiles(r.Context(), sp.ProfileQuery{Owner: owner, Ref: ref, Edit: &edit})
+			if errors.Is(err, sp.ErrConflict) {
+				http.Error(w, "Agent or profile changed. Reload and try again.", 409)
+				return
+			}
+			if err != nil {
+				chatWriteStoreErr(w, err)
+				return
+			}
+			broker.catalog(owner, ref.WorkspaceID)
+			chatWriteJSON(w, out.Agent)
+			return
+		}
+		http.NotFound(w, r)
 	}
 }

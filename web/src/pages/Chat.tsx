@@ -11,6 +11,7 @@ import { stopAndCancel, agentControl, type AgentSnapshot, type ChatMessage, comp
 import { prepareImages, type SealedImages } from '../imageBundle'
 import type { AgentEvents } from '../layout/useAgentEvents'
 import { useCatalog, isInactive } from '../layout/catalog'
+import { CreateAgentDialog } from '../layout/CreateAgentDialog'
 import { AgentExecutorDialog } from '../layout/AgentExecutorDialog'
 import { AgentStateBadge } from '../layout/AgentStateBadge'
 import { agentStateKey, hasLiveReply, type AgentState } from '../layout/useAgentStates'
@@ -31,6 +32,8 @@ export function Chat() {
 function Conversation({ selected, workspace, agent, name, model, profile, state, events, snapshot }: {
   selected?: Agent; workspace: string; agent: string; name: string; model?: string; profile?: string; state?: AgentState; snapshot?: AgentSnapshot; events: AgentEvents
 }) {
+  const { reload } = useCatalog()
+  const [editing, setEditing] = useState<Agent>()
   const readOnly = isInactive(selected)
   const [showExecutorAccess, setShowExecutorAccess] = useState(false)
   const { transcript: { messages: liveMessages }, loading, error: loadError, addReceipt } = events
@@ -216,6 +219,8 @@ function Conversation({ selected, workspace, agent, name, model, profile, state,
           {details && <AgentJobs workspace={workspace} agent={agent} calls={events.calls} />}
         </div> : <>
         {state && <AgentStateBadge state={state} />}
+        {selected && <button type="button" className={styles.executorAccessButton} aria-haspopup="dialog"
+          onClick={() => setEditing(selected)}>Edit agent</button>}
         <button type="button" className={styles.executorAccessButton} aria-haspopup="dialog"
           onClick={() => setShowExecutorAccess(true)}>Executor access</button>
         <div className={styles.runControls}>
@@ -246,6 +251,8 @@ function Conversation({ selected, workspace, agent, name, model, profile, state,
           {details && <AgentJobs workspace={workspace} agent={agent} calls={events.calls} />}
         </div></>}
       </header>
+      {!readOnly && editing && <CreateAgentDialog workspace={workspace} agent={editing}
+        onDismiss={() => setEditing(undefined)} onCreated={() => { setEditing(undefined); void reload() }} />}
       {!readOnly && showExecutorAccess && <AgentExecutorDialog workspace={workspace} agent={agent} name={name}
         onDismiss={() => setShowExecutorAccess(false)} />}
 

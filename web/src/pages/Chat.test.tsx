@@ -58,9 +58,10 @@ it('keeps archived conversations read-only even with stale running observations'
     const html = renderChat('thinking', lifecycle)
     expect(html).toContain('Read-only')
     expect(html).toContain(lifecycle === 'archived' ? 'Unarchive' : 'Waiting for Worker')
-    for (const control of ['<textarea', 'Executor access', 'Stop &amp;', 'Send encrypted', '>Resume<']) {
+    for (const control of ['Edit agent', '<textarea', 'Executor access', 'Stop &amp;', 'Send encrypted', '>Resume<']) {
       expect(html).not.toContain(control)
     }
   }
   expect(renderChat('idle', 'active')).toContain('Archive')
+  expect(renderChat('failed', 'active')).toContain('Edit agent')
 })

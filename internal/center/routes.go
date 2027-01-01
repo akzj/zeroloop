@@ -34,6 +34,7 @@ func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, even
 	profiles := c.profiles.web(web, store, c.WebOrigin)
 	getHTTP(api, "/llm-profiles", profiles)
 	api.PUT("/llm-profiles", serveHTTP(profiles))
+	api.DELETE("/llm-profiles/:profile", serveHTTP(profiles))
 	getHTTP(api, "/session", sessionHandler(web, c.isAdmin))
 	getHTTP(api, "/agent-state", streamAgentState(web, broker))
 
@@ -53,6 +54,7 @@ func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, even
 	for _, action := range []string{"archive", "unarchive"} {
 		agents.POST("/:agent/"+action, serveHTTP(archiveCommand(web, store, broker, c.WebOrigin, action == "archive", false)))
 	}
+	agents.PATCH("/:agent", serveHTTP(c.profiles.editAgent(web, store, broker, c.WebOrigin)))
 	agents.POST("", serveHTTP(chatCreateAgent(web, store, c.profiles)))
 	getHTTP(workspaces, "/:ws/agent-states", agentControl(web, store, workers, c.WebOrigin, "status", true))
 	for _, path := range []string{"/usage", "/workspaces/:ws/usage", "/workspaces/:ws/agents/:agent/usage"} {

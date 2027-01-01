@@ -161,6 +161,11 @@ func (j *JSON) walkWorkspaces(ctx context.Context, owner centerpolicy.Subject, v
 	if err := j.check(ctx); err != nil {
 		return err
 	}
+	return j.walkWorkspacesLocked(ctx, owner, visit)
+}
+
+// Caller holds j.mu across the scan and any dependent write.
+func (j *JSON) walkWorkspacesLocked(ctx context.Context, owner centerpolicy.Subject, visit func(workspaceChat)) error {
 	entries, err := os.ReadDir(j.workspaceDir())
 	if err != nil {
 		return err
@@ -192,7 +197,7 @@ func (j *JSON) CreateAgent(ctx context.Context, owner centerpolicy.Subject, work
 }
 func (j *JSON) CreateAgentWithProfile(ctx context.Context, q storeprotocol.ChatAgentCreateRequest) (storeprotocol.Agent, error) {
 	owner, workspaceID, agentID, name := q.Owner, q.WorkspaceID, q.AgentID, q.Name
-	if !validSubject(owner) || !validID.MatchString(workspaceID) || !validID.MatchString(agentID) || !validName.MatchString(name) {
+	if !validSubject(owner) || !validID.MatchString(workspaceID) || (agentID != "" && !validID.MatchString(agentID)) || !validName.MatchString(name) {
 		return storeprotocol.Agent{}, storeprotocol.ErrInvalid
 	}
 	j.mu.Lock()
@@ -206,6 +211,12 @@ func (j *JSON) CreateAgentWithProfile(ctx context.Context, q storeprotocol.ChatA
 	}
 	if ws.Owner != owner {
 		return storeprotocol.Agent{}, storeprotocol.ErrNotFound
+	}
+	if agentID == "" {
+		agentID, err = newAgentID(name, ws.Agents)
+		if err != nil {
+			return storeprotocol.Agent{}, err
+		}
 	}
 	if _, exists := ws.Agents[agentID]; exists {
 		return storeprotocol.Agent{}, storeprotocol.ErrConflict
@@ -462,6 +473,20 @@ func newMessageID() (string, error) {
 		return "", err
 	}
 	return hex.EncodeToString(id[:]), nil
+}
+
+func newAgentID(name string, existing map[string]agentChat) (string, error) {
+	for attempt := 0; attempt < 8; attempt++ {
+		var suffix [4]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return "", err
+		}
+		id := name + "-" + hex.EncodeToString(suffix[:])
+		if _, taken := existing[id]; !taken {
+			return id, nil
+		}
+	}
+	return "", storeprotocol.ErrConflict
 }
 
 func (ws workspaceChat) messageStatus(msg storeprotocol.ChatMessage) storeprotocol.ChatMessage {

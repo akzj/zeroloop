@@ -247,7 +247,15 @@ func (r *modelRouter) Generate(ctx context.Context, in engine.ModelInput) (engin
 		return engine.ModelOutput{}, err
 	}
 	b, bound := ctx.Value(tenantKey{}).(sp.ModelBinding)
+	if bound && in.ModelStateVersion != b.BindingVersion {
+		// Keep shared history, but never replay another profile's private
+		// continuation, signatures or encrypted reasoning to this endpoint.
+		in.ModelState = nil
+	}
 	out, err := a.model.Generate(ctx, in)
+	if bound {
+		out.ModelStateVersion = b.BindingVersion
+	}
 	if bound && out.Usage != nil {
 		out.Usage.Model = b.Model
 		if b.Preset != "" || b.WireAPI != "" {
@@ -274,6 +282,12 @@ func (r *modelRouter) update(ctx context.Context, in engine.ModelInput, u *model
 	if err != nil {
 		slog.Warn("worker.compact_binding_unavailable", "workspace_id", in.Agent.WorkspaceID, "agent_id", in.Agent.AgentID)
 		return
+	}
+	if b, ok := ctx.Value(tenantKey{}).(sp.ModelBinding); ok && in.ModelStateVersion != b.BindingVersion {
+		in.ModelState = nil
+		if !in.ManualCompact {
+			return
+		} // usage was measured against the previous route
 	}
 	if a.update != nil {
 		a.update(ctx, in, u, apply)

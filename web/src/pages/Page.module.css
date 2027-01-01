@@ -72,3 +72,9 @@
 .quickFill { grid-column: 1 / -1; display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; color: #bac6be; }
 .quickFill button { padding: .35rem .65rem; font-size: .875rem; }
 .profileForm input:disabled { opacity: .65; }
+
+.profileRow { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; padding: .9rem 0; border-top: 1px solid #38383e; }
+.profileRow > div { flex: 1 1 270px; min-width: 0; }
+.profileRow small { display: block; margin-top: .3rem; color: #b3b4bd; }
+.deleteProfile { padding: 6px 10px; border: 1px solid #714648; border-radius: 5px; color: #ffb1ac; background: transparent; }
+.deleteProfile:hover:enabled { background: #462628; }

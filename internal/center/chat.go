@@ -119,7 +119,7 @@ func chatCreateAgent(web *centeroidc.Web, st *storeclient.Client, vault *profile
 		}
 		dec := json.NewDecoder(io.LimitReader(r.Body, 2048))
 		dec.DisallowUnknownFields()
-		if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF || (vault != nil) != (body.ProfileID != "") || !chatID.MatchString(wsID) || !chatID.MatchString(body.ID) || !chatName.MatchString(body.Name) {
+		if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF || (vault != nil) != (body.ProfileID != "") || !chatID.MatchString(wsID) || (body.ID != "" && !chatID.MatchString(body.ID)) || !chatName.MatchString(body.Name) {
 			http.Error(out, "invalid agent", http.StatusBadRequest)
 			return
 		}

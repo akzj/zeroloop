@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import styles from './Page.module.css'
 import { api, type Login } from '../api'
 import form from './Chat.module.css'
-import { available, deepSeekOptions, profileFields, useProfiles, path, type Directory, type Profile, type Profiles } from './useProfiles'
+import { available, deleteProfile, deepSeekOptions, profileFields, useProfiles, path, type Directory, type Profile, type Profiles } from './useProfiles'
 
 export function ProfileSelect({ profiles, busy, onManage }: { profiles: Profiles; busy?: boolean; onManage?: () => void }) {
   const { data, selected, select, error } = profiles
@@ -161,6 +161,18 @@ export function ProfileSettings({ profiles }: { profiles: Profiles }) {
   if (!data.enabled) return <p className={styles.lead}>
     Personal LLM profiles are disabled on this server. Ask your administrator to enable the model catalog.
   </p>
+  async function remove(p: Profile) {
+    if (busy || !window.confirm(`Delete profile “${p.id}” and its saved API key? This cannot be undone.`)) return
+    setBusy(true)
+    setNotice('')
+    try {
+      setData(await deleteProfile(p.id))
+      if (editing?.id === p.id) setEditing(undefined)
+      setNotice(`Deleted ${p.id}.`)
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Could not delete profile.')
+    } finally { setBusy(false) }
+  }
   async function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault()
     if (busy) return
@@ -194,10 +206,15 @@ export function ProfileSettings({ profiles }: { profiles: Profiles }) {
   }
   return <>
     <p>Use your own API key across your workspaces. Replacing a key affects every agent using that profile.</p>
-    {data.profiles.map(p => <p key={p.id}><strong>{p.id}</strong> · {p.model}{p.base_url && <> · {p.wire_api} · {p.base_url}</>}{' '}
+    {data.profiles.map(p => <div className={styles.profileRow} key={p.id}>
+      <div><strong>{p.id}</strong><small>{p.model}{p.base_url && <> · {p.wire_api} · {p.base_url}</>}</small></div>
       {available(data, p) ? (
-        <button type="button" disabled={busy} onClick={() => { setEditing(p); setNotice('') }}>Replace key</button>
-      ) : <span>Unavailable</span>}</p>)}
+        <button className={form.button} type="button" disabled={busy} onClick={() => { setEditing(p); setNotice('') }}>Replace key</button>
+      ) : <span>Unavailable</span>}
+      <button type="button" className={styles.deleteProfile} disabled={busy} aria-label={`Delete ${p.id}`}
+        onClick={() => void remove(p)}>Delete</button>
+    </div>)}
+    <p role="status">{notice}</p>
     <form key={editing ? 'edit-' + editing.id : 'new-' + data.profiles.length} className={styles.profileForm} onSubmit={e => void save(e)}>
       <ProfileFields data={data} editing={editing} />
       <div className={styles.profileActions}>
@@ -205,6 +222,5 @@ export function ProfileSettings({ profiles }: { profiles: Profiles }) {
         {editing && <button type="button" className={form.button} disabled={busy} onClick={() => setEditing(undefined)}>Cancel</button>}
       </div>
     </form>
-    <p role="status">{notice}</p>
   </>
 }

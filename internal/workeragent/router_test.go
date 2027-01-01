@@ -61,6 +61,7 @@ func TestProfileRouting(t *testing.T) {
 			b := sp.ModelBinding{Model: expected[ref.WorkspaceID], BaseURL: provider.URL, APIKey: "gpt-fixture"}
 			if ref.WorkspaceID == "two" {
 				b.APIKey = "ds-fixture"
+				b.BindingVersion = 1
 			}
 			if ref.WorkspaceID == "wrong" {
 				b.Model = sp.AstraModel
@@ -99,8 +100,12 @@ func TestProfileRouting(t *testing.T) {
 		wg.Go(func() {
 			in := compactFixture()
 			in.Agent.WorkspaceID = protocol.WorkspaceID(ws)
+			// The new adapter must never receive state left by the old binding.
+			if ws == "two" {
+				in.ModelState = json.RawMessage(`"incompatible previous provider state"`)
+			}
 			out, err := model.Generate(withAttempt(ctx, in.Agent, "inference", 1), in)
-			if err != nil || out.Usage == nil || out.Usage.Model != want || out.Usage.TotalTokens != 15 {
+			if err != nil || out.Usage == nil || out.Usage.Model != want || out.Usage.TotalTokens != 15 || (ws == "two" && out.ModelStateVersion != 1) {
 				t.Errorf("%s usage=%v error=%v", ws, out.Usage, err)
 			}
 		})

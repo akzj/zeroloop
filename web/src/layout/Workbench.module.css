@@ -388,3 +388,15 @@
 
 .createAgentDialog form > p { width: 100%; margin: 0; overflow-wrap: anywhere; }
 .createAgentDialog select { appearance: auto; color-scheme: dark; }
+
+.moreAgent { flex: none; width: 30px; height: 30px; padding: 0; border: none; border-radius: 5px; background: transparent; color: #9999a5; font-size: 11px; letter-spacing: 1px; cursor: pointer; }
+.moreAgent:hover, .moreAgent[aria-expanded=true] { background: #313139; color: white; }
+.agentMenu { position: fixed; z-index: 80; width: min(222px, calc(100vw - 16px)); max-height: calc(100dvh - 16px); box-sizing: border-box; overflow: auto; background: #232327; border: 1px solid #43434b; border-radius: 10px; padding: 5px; box-shadow: 0 10px 36px #0008; color: #ededf3; font-size: 13px; }
+.menuTitle { padding: 6px 10px 8px; color: #bcbcc6; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.menuTitle small { float: right; margin-left: 6px; font-size: 11px; color: #a3b9eb; text-transform: capitalize; }
+.agentMenu button { display: block; width: 100%; padding: 8px 10px; background: transparent; border: 0; border-radius: 5px; color: inherit; text-align: left; font: inherit; cursor: pointer; }
+.agentMenu button:focus-visible, .agentMenu button:hover { outline: none; background: #373741; }
+.agentMenu button:disabled { opacity: .55; cursor: wait; }
+.agentMenu hr { border: none; border-top: 1px solid #414148; margin: 4px; }
+.agentMenu hr:last-of-type + button, .agentMenu [role=alert] { color: #f0b09e; }
+@media (pointer: coarse) { .agentMenu button { min-height: 44px; } .moreAgent { width: 40px; height: 40px; } }

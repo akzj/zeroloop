@@ -14,5 +14,3 @@
 .controls input { flex: 1; min-width: min(225px, 100%); }
 .archive button:disabled { opacity: .55; }
 .archive button:hover:enabled, .archive button[aria-pressed=true], .action:hover { background: #323c57; color: #dae3ff; }
-.icon { background: transparent; border: none; color: var(--muted); padding: 6px; display: flex; }
-.icon:hover { color: white; }

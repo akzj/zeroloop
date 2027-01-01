@@ -12,7 +12,7 @@ function post<T>(url: string, data: unknown) {
 const path = (a: Agent) => '/workspaces/' + encodeURIComponent(a.workspace_id) + '/agents/' + encodeURIComponent(a.agent_id)
 const warning = 'Work will stop when the Worker confirms. Dispatched commands may keep running. Unarchiving will not resume work.'
 
-export function ArchiveButton({ agent, state, icon, undo }: { agent: Agent; state?: AgentState; icon?: boolean; undo?: boolean }) {
+export function ArchiveButton({ agent, state, onArchived, undo }: { agent: Agent; state?: AgentState; onArchived?: () => void; undo?: boolean }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(false)
   const archive = !isInactive(agent)
@@ -27,6 +27,7 @@ export function ArchiveButton({ agent, state, icon, undo }: { agent: Agent; stat
     try {
       const result = await post<Agent>('/v1' + path(agent) + (archive ? '/archive' : '/unarchive'), { lifecycle_version: agent.lifecycle_version ?? 0 })
       if (archive) window.dispatchEvent(new CustomEvent('agent-archived', { detail: result }))
+      onArchived?.()
     } catch { setError(true) }
     finally {
       window.dispatchEvent(new Event('catalog-changed'))
@@ -34,11 +35,10 @@ export function ArchiveButton({ agent, state, icon, undo }: { agent: Agent; stat
     }
   }
   return <>
-    <button className={icon ? styles.icon : styles.action} disabled={busy} onClick={() => void change()}
-      aria-label={icon ? 'Archive ' + agent.name : label} title={archive ? 'Archive ' + agent.name : 'Restore without resuming'}>
-      {icon ? <svg aria-hidden="true" width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.5">
-        <path d="M2 3h16v4H2zM4 7v10h12V7M8 11h4" />
-      </svg> : busy ? 'Saving…' : label}
+    <button className={onArchived ? undefined : styles.action} disabled={busy} onClick={() => void change()}
+      role={onArchived ? 'menuitem' : undefined} tabIndex={onArchived ? -1 : undefined}
+      title={archive ? 'Archive ' + agent.name : 'Restore without resuming'}>
+      {busy ? 'Saving…' : label}
     </button>
     {error && <small role="alert">Change unconfirmed. Refresh and retry.</small>}
   </>

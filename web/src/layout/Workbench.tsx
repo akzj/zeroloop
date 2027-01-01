@@ -1,7 +1,7 @@
 import { ArchiveButton } from '../pages/Archive'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Link, Outlet, useMatch, useNavigate } from 'react-router-dom'
-import { type Agent, type ToolCall } from '../api'
+import { type Agent, type AgentSnapshot, type ToolCall } from '../api'
 import { toolCallProgress } from './toolCallProgress'
 import { JobReadOnly, isInactive, loadCatalog, type Catalog, type WorkspaceRow } from './catalog'
 import { AgentStateBadge } from './AgentStateBadge'
@@ -9,6 +9,7 @@ import { agentStateKey, hasLiveReply, useAgentStates, type AgentStates } from '.
 import styles from './Workbench.module.css'
 import { CreateAgentDialog } from './CreateAgentDialog'
 import { ToolPreviewCard } from './ToolPreviewCard'
+import { AgentMenu } from './AgentMenu'
 import { AgentTreeItem } from './AgentTreeItem'
 import { AgentContextLink } from './AgentContext'
 import { useAgentEvents } from './useAgentEvents'
@@ -146,7 +147,7 @@ export function Workbench() {
                     <button type="button" className={styles.addAgent} aria-label={`Create agent in ${workspace.id}`}
                       aria-haspopup="dialog" title="Create agent" onClick={() => setCreateIn(workspace.id)}>+</button>
                   </div>
-                  <WorkspaceAgents workspace={workspace.id} agents={agents.filter(a => !isInactive(a))} open={open} states={agentStates}
+                  <WorkspaceAgents workspace={workspace.id} agents={agents.filter(a => !isInactive(a))} open={open} states={agentStates} snapshots={snapshots}
                     selectChat={() => setPane('chat')} />
                 </div>
               )
@@ -177,11 +178,12 @@ export function Workbench() {
   )
 }
 
-function WorkspaceAgents({ workspace, agents, open, states, selectChat }: {
+function WorkspaceAgents({ workspace, agents, open, states, snapshots, selectChat }: {
   workspace: string
   agents: WorkspaceRow['agents']
   open: boolean
   states: AgentStates
+  snapshots: Record<string, AgentSnapshot>
   selectChat: () => void
 }) {
   const activity = agents.map(agent => {
@@ -197,17 +199,16 @@ function WorkspaceAgents({ workspace, agents, open, states, selectChat }: {
         const state = states[agentStateKey(workspace, agent.agent_id)]
         return (
           <AgentTreeItem key={agent.agent_id} workspace={workspace} agent={agent.agent_id}>
-            <div className={styles.agentLine}>
-            <AgentContextLink to={agentPath(workspace, agent.agent_id)}
-              title={agent.agent_id} selectChat={selectChat} usage={usage.get(agent.agent_id)}
-              className={active => `${styles.agent} ${active ? styles.selected : ''}`}>
-              <span aria-hidden="true" className={styles.agentIcon} />
-              <span className={styles.ellipsis}>{agent.name}</span>
-              {state ? <AgentStateBadge state={state} /> :
-                agent.name !== agent.agent_id && <span className={styles.agentId}>{agent.agent_id}</span>}
-            </AgentContextLink>
-            <ArchiveButton agent={agent} state={state} icon />
-            </div>
+            <AgentMenu agent={agent} snapshot={snapshots[agentStateKey(workspace, agent.agent_id)]}>
+              <AgentContextLink to={agentPath(workspace, agent.agent_id)}
+                title={agent.agent_id} selectChat={selectChat} usage={usage.get(agent.agent_id)}
+                className={active => `${styles.agent} ${active ? styles.selected : ''}`}>
+                <span aria-hidden="true" className={styles.agentIcon} />
+                <span className={styles.ellipsis}>{agent.name}</span>
+                {state ? <AgentStateBadge state={state} /> :
+                  agent.name !== agent.agent_id && <span className={styles.agentId}>{agent.agent_id}</span>}
+              </AgentContextLink>
+            </AgentMenu>
           </AgentTreeItem>
         )
       })}

@@ -45,6 +45,7 @@ export function AgentContextLink({ to, title, selectChat, className, usage, chil
         className={({ isActive }) => className(isActive)}
         aria-describedby={anchor ? id : undefined}
         onClick={() => { setAnchor(null); selectChat() }}
+        onContextMenu={() => setAnchor(null)}
         onBlur={() => setAnchor(null)}
         onFocus={event => {
           if (event.currentTarget.matches(':focus-visible')) setAnchor(event.currentTarget)

@@ -323,6 +323,9 @@ func (t agentTools) runTool(ctx context.Context, ref engine.AgentRef, d engine.D
 		}
 		var result map[string]string
 		err := t.control.call(ctx, source, action, q, &result)
+		if err == nil && q.Recipient == "parent" && (result["status"] != "queued" || result["message_id"] == "") {
+			return nil, toolHTTPError(http.StatusServiceUnavailable)
+		}
 		return result, err
 	}
 	if t.jobs == nil {
@@ -589,7 +592,7 @@ func agentToolDefinitions(c Config) []toolDefinition {
 		tools = append(tools,
 			toolDefinition{centerprotocol.ToolSpawnAgent, "Start an independent child on the user-selected profile. id is a short lowercase name (letters, digits, hyphen, starts with a letter), message is the self-contained task (up to 8192 bytes). Returns agent_id. Final report wakes you.", schema(map[string]any{"id": text, "message": text})},
 			toolDefinition{centerprotocol.ToolListAgents, "List your direct children, lifecycle and runtime states (omitted if unknown). Use the messaging tool with agent_id for follow-up work.", schema(map[string]any{})},
-			toolDefinition{centerprotocol.ToolSendTo, "Assign follow-up work (up to 8192 bytes) to your own active child by agent ID. Reply to the user with ordinary assistant text.", schema(map[string]any{"id": text, "message": text})})
+			toolDefinition{centerprotocol.ToolSendTo, "Send necessary information (up to 8192 bytes) to a direct child by agent ID or, during delegated work, to id=parent. Continue working after sending. No routine updates, acknowledgements or role-play.", schema(map[string]any{"id": text, "message": text})})
 	}
 	if c.ToolHTTP != nil && c.Jobs != nil {
 		tools = append(tools,

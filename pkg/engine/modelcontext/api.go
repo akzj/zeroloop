@@ -57,7 +57,8 @@ func (s snapshot) ReadAfter(ctx context.Context, after history.Seq) ([]history.E
 }
 
 type Input struct {
-	RecoveryProbe bool // one inference only after a persistent backoff
+	SourceEventID string // Origin of this activation, matching its outbound deliveries.
+	RecoveryProbe bool   // one inference only after a persistent backoff
 	// ManualCompact bypasses the automatic threshold in the context update hook.
 	ManualCompact bool
 	// Turn is the one-based inference number in this activation, for diagnostics only.

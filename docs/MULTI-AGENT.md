@@ -13,8 +13,8 @@
 ## 权限和数据
 
 - 开启协作不自动共享 Executor。可以单独授权子 Agent，或者显式勾选 **Share current and future Executor grants**。共享仅适用于当前选定 Profile 的活跃直属子 Agent，父级也必须处于活跃生命周期。子级单独设置的授权或拒绝优先。用户级授权、有效期与派发前检查仍然生效。
-- 父子之间的任务和报告使用现有的明文 Agent 消息，保存在 Workspace，且会发到相应的模型端点。请勿在其中包含密钥或敏感数据。子 Agent 不会自动获得父级历史、压缩快照或私有推理状态。共享 Executor 会允许访问同一台机器上的文件，独立上下文不能隔离并发写入。
-- 关闭协作时，新的派发、报告和共享授权停止。已入队的消息、现有子 Agent、独立授权及已执行的命令保留。停止或归档父级不会级联停止子级。需要停止子级时请单独操作。
+- 父子之间的任务、中途消息和报告使用现有的明文 Agent 消息，保存在 Workspace，且会发到相应的模型端点。请勿在其中包含密钥或敏感数据。子 Agent 不会自动获得父级历史、压缩快照或私有推理状态。共享 Executor 会允许访问同一台机器上的文件，独立上下文不能隔离并发写入。
+- 关闭协作时，新的派发、中途消息、报告和共享授权停止。已入队的消息、现有子 Agent、独立授权及已执行的命令保留。停止或归档父级不会级联停止子级。需要停止子级时请单独操作。
 - 切换子模型配置只影响之后创建的子 Agent。已有子 Agent 保持原绑定，只有绑定与当前指定的 Profile 一致时才允许继续委派。用户可在编辑窗口单独换绑。不再使用的模型配置需要先解除引用才能删除。
 
 ## 控制与投递
@@ -25,9 +25,15 @@
 | --- | --- |
 | `spawn_agent(id, message, intent)` | id 是短名称，返回系统生成的 agent_id。message 是独立任务说明。 |
 | `list_agents(intent)` | 查询直属子 Agent、是否可派发和当前运行状态。已归档条目省略，状态缺失表示未确认。 |
-| `send_to(id, message, intent)` | 使用 agent_id 继续委派。DeepSeek Messages 使用 `send_message(agent, message, intent)`。 |
+| `send_to(id, message, intent)` | 主 Agent 用直属子级的 agent_id 继续委派或纠偏。受委派的子 Agent 用固定别名 `parent` 联系直属父级。DeepSeek Messages 使用 `send_message(agent, message, intent)`。 |
 
-创建与第一条消息一起写入工作区，重复投递使用相同的 Delivery ID。委派与报告各自投递到持久化收件箱。主 Agent 可以结束当前轮次，等待事件唤醒。子 Agent 处理委派事件时，Worker 将非空最终答复自动回传，进度和普通用户直接发起的对话不主动回传。每条任务最多 8 KiB，超长报告截断后可在子会话查看原文。终止性故障会向父级发送经过筛选的故障通知。多个事件可能由同一轮处理，报告来自子会话，不能作为每条任务均已通过验收的证明。
+创建与第一条消息一起写入工作区，重复投递使用相同的 Delivery ID。委派、中途消息和报告均投递到持久化收件箱。主 Agent 可以结束当前轮次，等待事件唤醒。子 Agent 处理委派事件时，Worker 将非空最终答复自动回传，普通进度文本不自动转发。以用户直聊为来源的推理不开放向父级发消息的工具，也不自动回传答复。每条任务和中途消息最多 8 KiB，超长报告截断后可在子会话查看原文。终止性故障会向父级发送经过筛选的故障通知。多个事件可能由同一轮处理，报告来自子会话，不能作为每条任务均已通过验收的证明。
+
+## 何时沟通
+
+只有新信息会影响决策、范围、依赖或下一步行动时才联系对方。例如，发现约定字段在旧客户端是必填项，直接删除会破坏兼容性，应及时告知父级。能在本地解决且不影响其他工作的细节无需发送。禁止角色扮演、虚构对话、寒暄、确认收到和例行汇报。没有固定格式或频率。System Skills 约束模型行为，服务端检查权限和投递，不做自然语言关键词过滤。
+
+子级发送后继续独立工作，只暂停必须等待决策的部分。Center 根据实际父子关系解析 `parent`，要求当前启用协作且子模型配置匹配。父级收到的 `recv_from` 事件带有 `stage=update`。仅在需要改变子级行动时回复。纠偏进入收件箱，在后续推理时读取，不抢占当前请求或已经派发的命令。WebUI 用 Update 和 Report 区分中途消息和自动报告。
 
 ## System Skills
 
@@ -37,4 +43,4 @@ Center 在模型绑定时按角色提供内置方法论。Worker 仅在普通推
 
 - `go test ./internal/center -run TestChatAPI` 覆盖身份、配置、Worker 工具、重复投递、关闭开关和收件箱。
 - `go test ./internal/store -run TestTeamIsolationAndLeases` 覆盖重启、权限共享、撤销和子级显式拒绝。
-- `go test ./internal/workeragent/... -run 'TestDelegatedRoundTrip|TestDSInjection|TestTailSkill'` 使用模拟模型验证委派、上下文隔离、注入位置和报告唤醒。
+- `go test ./internal/workeragent/... -run 'TestTeamToolScope|TestDelegatedRoundTrip|TestDSInjection|TestTailSkill'` 使用模拟模型验证委派、中途通信、纠偏、工具权限、上下文隔离、注入位置和报告唤醒。

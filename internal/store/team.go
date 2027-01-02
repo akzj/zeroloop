@@ -41,11 +41,17 @@ func (j *JSON) spawnLocked(ctx context.Context, ws workspaceChat, q sp.ChatAgent
 	return a.Agent, err
 }
 
+func canAssign(parent, child agentChat) bool {
+	return parent.ID != "" && parent.ChildProfile != "" && parent.ParentID == "" && child.ParentID == parent.ID && child.ProfileID == parent.ChildProfile
+}
+
 func allowTeamMessage(ws workspaceChat, msg sp.ChatMessage) bool {
 	from, to := ws.Agents[msg.FromAgent], ws.Agents[msg.AgentID]
 	switch {
 	case strings.HasPrefix(msg.ID, "task:"):
-		return from.ChildProfile != "" && from.ParentID == "" && to.ParentID == from.ID && to.ProfileID == from.ChildProfile
+		return canAssign(from, to)
+	case strings.HasPrefix(msg.ID, "update:"):
+		return canAssign(to, from)
 	case strings.HasPrefix(msg.ID, "report:"):
 		return from.ParentID == to.ID && to.ChildProfile != "" && to.ParentID == ""
 	default:

@@ -51,6 +51,9 @@ func (j *JSON) Profiles(ctx context.Context, q sp.ProfileQuery) (out sp.ProfileR
 		out.BindingVersion = a.BindingVersion
 		out.Selected = &p
 		out.Agent = &a.Agent
+		if parent, ok := ws.Agents[a.ParentID]; ok {
+			out.CanMessageParent = parent.Lifecycle == sp.ActiveAgent && canAssign(parent, a)
+		}
 		out.Owner = ws.Owner
 		return out, nil
 	}

@@ -190,6 +190,7 @@ func (v *profileVault) worker(id *centeridentity.Authenticator, st *storeclient.
 			http.Error(w, "LLM profile unavailable", 503)
 			return
 		}
+		b.CanMessageParent = out.CanMessageParent
 		bindSystemSkill(&b, out.Agent)
 		chatWriteJSON(w, b)
 	}

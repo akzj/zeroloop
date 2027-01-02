@@ -253,7 +253,7 @@ func (r *modelRouter) Generate(ctx context.Context, in engine.ModelInput) (engin
 		// continuation, signatures or encrypted reasoning to this endpoint.
 		in.ModelState = nil
 	}
-	ctx = modelinput.WithSkill(ctx, modelinput.Skill{Text: b.SystemSkill, CanDelegate: b.CanDelegate})
+	ctx = modelinput.WithSkill(ctx, inferenceSkill(b, in.SourceEventID))
 	out, err := a.model.Generate(ctx, in)
 	if bound {
 		out.ModelStateVersion = b.BindingVersion
@@ -294,4 +294,13 @@ func (r *modelRouter) update(ctx context.Context, in engine.ModelInput, u *model
 	if a.update != nil {
 		a.update(ctx, in, u, apply)
 	}
+}
+
+func inferenceSkill(b sp.ModelBinding, source string) modelinput.Skill {
+	skill := modelinput.Skill{Text: b.SystemSkill, CanDelegate: b.CanDelegate, CanMessageParent: b.CanMessageParent}
+	if b.CanMessageParent && !strings.HasPrefix(source, "task:") {
+		// Direct user conversations with a child stay separate from delegated work.
+		return modelinput.Skill{}
+	}
+	return skill
 }

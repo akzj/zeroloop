@@ -834,7 +834,7 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	if json.Unmarshal(first, &child) != nil || child.ParentID != "agent" || child.ProfileID != "flash" || !bytes.Equal(first, tool("spawn_agent", "agent", queued.ID, "review", "101", 200)) {
 		t.Fatalf("incorrect spawn %s", first)
 	}
-	if b := bindingFor(child.ID); b.CanDelegate || b.SystemSkill == "" || b.Model != dsBinding.Model {
+	if b := bindingFor(child.ID); !b.CanMessageParent || b.CanDelegate || b.SystemSkill == "" || b.Model != dsBinding.Model {
 		t.Fatal("bad child binding")
 	}
 	receive := func(agent string) string {
@@ -843,6 +843,9 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 		case m := <-inbox:
 			if m.AgentID != agent || m.Event.Kind != protocol.ExternalEvent || !bytes.Contains(m.Event.Payload, []byte("inspect engine")) {
 				t.Fatalf("unexpected task %+v", m)
+			}
+			if strings.HasPrefix(m.Event.OriginID, "update:") != bytes.Contains(m.Event.Payload, []byte(`"stage":"update"`)) {
+				t.Fatal("incorrect update marker")
 			}
 			return m.Event.OriginID
 		case <-time.After(3 * time.Second):
@@ -853,6 +856,14 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	source := receive(child.ID)
 	tool("spawn_agent", child.ID, source, "third", "201", 409)
 	tool("send_to", child.ID, source, "agent", "202", 409)
+	tool("send_to", "agent", queued.ID, "parent", "107", 409)
+	update := tool("send_to", child.ID, source, "parent", "204", 200)
+	if !bytes.Contains(update, []byte(`"id":"agent"`)) || !bytes.Equal(update, tool("send_to", child.ID, source, "parent", "204", 200)) {
+		t.Fatal("invalid or duplicate update")
+	}
+	if id := receive("agent"); !strings.HasPrefix(id, "update:") {
+		t.Fatal(id)
+	}
 	if result := tool("list_agents", "agent", queued.ID, "", "103", 200); !bytes.Contains(result, []byte(child.ID)) || bytes.Contains(result, []byte("api_key")) {
 		t.Fatal("missing child")
 	}
@@ -863,13 +874,17 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	receive("agent")
 	for {
 		id, _ := readSSE("chat-page")
-		if id == "4:4" {
+		if id == "5:5" {
 			break
 		}
 	}
 	doJSON(ownerClient, "PATCH", branchURL+"/agent", `{"name":"bot","previous_name":"bot","llm_profile_id":"mine","binding_version":1,"child_profile_id":""}`, 200)
 	tool("spawn_agent", "agent", queued.ID, "review", "105", 409)
 	tool("send_to", "agent", queued.ID, child.ID, "106", 409)
+	tool("send_to", child.ID, source, "parent", "205", 409)
+	if b := bindingFor(child.ID); b.CanMessageParent || b.CanDelegate {
+		t.Fatal("child tools remained enabled")
+	}
 	if b := bindingFor("agent"); b.CanDelegate || b.SystemSkill != "" {
 		t.Fatal("skill remained enabled")
 	}

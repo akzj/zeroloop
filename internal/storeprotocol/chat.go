@@ -3,6 +3,7 @@ package storeprotocol
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
@@ -89,7 +90,11 @@ func ChatDelivery(msg ChatMessage) InboxDelivery {
 	}
 	if msg.FromAgent != "" {
 		event.Kind = protocol.ExternalEvent
-		event.Payload, _ = json.Marshal(map[string]string{"type": "recv_from", "from": msg.FromAgent, "text": msg.Text})
+		payload := map[string]string{"type": "recv_from", "from": msg.FromAgent, "text": msg.Text}
+		if strings.HasPrefix(msg.ID, "update:") {
+			payload["stage"] = "update"
+		}
+		event.Payload, _ = json.Marshal(payload)
 	}
 	return InboxDelivery{ChatRef: ChatRef{WorkspaceID: msg.WorkspaceID, AgentID: msg.AgentID}, Event: event}
 }

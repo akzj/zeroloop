@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/center/centerworker"
@@ -108,6 +109,18 @@ func agentToolsHandler(identity *centeridentity.Authenticator, st *storeclient.C
 		case centerprotocol.ToolReport:
 			result, err = reportTask(ctx, st, scope, origin.EventID, q.Message, q.DeliveryID)
 		case centerprotocol.ToolSendTo:
+			if q.Recipient == "parent" {
+				if !strings.HasPrefix(origin.EventID, "task:") {
+					err = storeprotocol.ErrFenced
+					break
+				}
+				if q.Ref != nil || len(q.Sealed) != 0 || q.DeliveryID == "" || len(q.DeliveryID) > 512 || strings.TrimSpace(q.Message) == "" || len(q.Message) > 8192 {
+					err = storeprotocol.ErrInvalid
+					break
+				}
+				result, err = deliverParent(ctx, st, scope, q.Message, q.DeliveryID, "update:")
+				break
+			}
 			result, err = sendAgentMessage(ctx, st, scope, q.Recipient, q.Message, q.DeliveryID, q.Ref, q.Sealed)
 		default:
 			http.NotFound(w, r)

@@ -448,6 +448,8 @@ function MessageRow({ message, highlighted, eager, viewer, workspace, agent, nam
       <header className={styles.kind}>
         <span className={styles.avatar} aria-hidden="true">{avatar}</span>
         <strong>{sender}</strong>
+        {message?.from_agent && message.id.startsWith('update:') && <span>Update</span>}
+        {message?.from_agent && message.id.startsWith('report:') && <span>Report</span>}
         {message?.delivery === 'pending' && <span className={styles.queued}>Queued</span>}
         {message ? <time dateTime={message.at} title={new Date(message.at).toLocaleString()}>
           {new Date(message.at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}

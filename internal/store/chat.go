@@ -317,7 +317,7 @@ func (j *JSON) appendMessageLocked(ctx context.Context, ws workspaceChat, a agen
 	var err error
 	// User-facing messages never enter the transcript as plaintext.
 	if msg.FromAgent == "" && (msg.Kind == storeprotocol.ChatUser || msg.Kind == storeprotocol.ChatAssistant) {
-		if strings.HasPrefix(msg.ID, "task:") || strings.HasPrefix(msg.ID, "report:") || msg.ID == "" || msg.Text != "" || msg.Images == nil || !msg.Images.Valid() || msg.Images.Direction != msg.Kind {
+		if strings.HasPrefix(msg.ID, "update:") || strings.HasPrefix(msg.ID, "task:") || strings.HasPrefix(msg.ID, "report:") || msg.ID == "" || msg.Text != "" || msg.Images == nil || !msg.Images.Valid() || msg.Images.Direction != msg.Kind {
 			return storeprotocol.ChatMessage{}, storeprotocol.ErrInvalid
 		}
 		ref := *msg.Images

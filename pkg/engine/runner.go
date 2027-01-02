@@ -449,6 +449,7 @@ func (e *engine) modelInput(ref AgentRef, cp Checkpoint) ModelInput {
 		notes = cp.ContextNotes
 	}
 	return ModelInput{
+		SourceEventID:         cp.SourceEventID,
 		ContextNotes:          notes,
 		Agent:                 ref,
 		History:               modelcontext.Snapshot(e.options.Store, ref, cp.HistoryThrough, cp.SnapshotRef),

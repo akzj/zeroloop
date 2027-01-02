@@ -50,10 +50,11 @@ type ProfileQuery struct {
 	Ref    ChatRef
 }
 type ProfileResult struct {
-	Agent          *Agent       `json:"agent,omitempty"`
-	InUse          *ChatRef     `json:"in_use,omitempty"`
-	BindingVersion uint64       `json:"binding_version,omitempty"`
-	Profiles       []LLMProfile `json:"profiles"`
+	CanMessageParent bool         `json:"can_message_parent,omitempty"`
+	Agent            *Agent       `json:"agent,omitempty"`
+	InUse            *ChatRef     `json:"in_use,omitempty"`
+	BindingVersion   uint64       `json:"binding_version,omitempty"`
+	Profiles         []LLMProfile `json:"profiles"`
 	// Only resolution by the assigned Worker returns the selected record.
 	Selected *StoredProfile       `json:"selected,omitempty"`
 	Owner    centerpolicy.Subject `json:"owner"`
@@ -61,9 +62,10 @@ type ProfileResult struct {
 
 // ModelBinding travels only over the authenticated Center to Worker interface.
 type ModelBinding struct {
-	SystemSkill    string `json:"system_skill,omitempty"`
-	CanDelegate    bool   `json:"can_delegate,omitempty"`
-	BindingVersion uint64 `json:"binding_version,omitempty"`
+	CanMessageParent bool   `json:"can_message_parent,omitempty"`
+	SystemSkill      string `json:"system_skill,omitempty"`
+	CanDelegate      bool   `json:"can_delegate,omitempty"`
+	BindingVersion   uint64 `json:"binding_version,omitempty"`
 	ModelSettings
 	Preset  string `json:"preset,omitempty"`
 	WireAPI string `json:"wire_api,omitempty"`

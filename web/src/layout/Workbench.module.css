@@ -400,3 +400,10 @@
 .agentMenu hr { border: none; border-top: 1px solid #414148; margin: 4px; }
 .agentMenu hr:last-of-type + button, .agentMenu [role=alert] { color: #f0b09e; }
 @media (pointer: coarse) { .agentMenu button { min-height: 44px; } .moreAgent { width: 40px; height: 40px; } }
+
+.team { display: grid; gap: 10px; margin: 0; padding: 12px; min-width: 0; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
+.team input { margin: 0 5px 0 0; vertical-align: middle; accent-color: #91afff; }
+.team small { line-height: 1.5; color: var(--muted); }
+.teamBadge { font-size: 10px; background: #2c3651; color: #b6ccff; border-radius: 4px; padding: 2px 5px; }
+.children summary { cursor: pointer; color: var(--muted); font-size: 12px; padding: 4px 8px 6px 15px; }
+.children summary:hover { color: #fff; }

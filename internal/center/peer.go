@@ -2,14 +2,13 @@ package center
 
 import (
 	"context"
-	"github.com/akzj/zeroloop/internal/centerprotocol"
-
 	"errors"
 	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/akzj/zeroloop/internal/center/centerworker"
+	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/storeclient"
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
@@ -29,10 +28,11 @@ func sendAgentMessage(ctx context.Context, st *storeclient.Client, scope storepr
 		}
 		msg.Images = ref
 	} else {
-		if ref != nil || len(blob) != 0 || scope.PeerDepth >= 8 || strings.TrimSpace(text) == "" || len(text) > 8<<10 {
+		if ref != nil || len(blob) != 0 || strings.TrimSpace(text) == "" || len(text) > 8<<10 {
 			return nil, storeprotocol.ErrInvalid
 		}
-		msg.AgentID, msg.Kind, msg.FromAgent, msg.PeerDepth, msg.Text = recipient, storeprotocol.ChatUser, scope.AgentID, scope.PeerDepth+1, text
+		msg.ID = "task:" + msg.ID
+		msg.AgentID, msg.Kind, msg.FromAgent, msg.PeerDepth, msg.Text = recipient, storeprotocol.ChatUser, scope.AgentID, 1, text
 		status = "queued"
 	}
 	saved, err := st.AppendMessage(ctx, scope.User, msg)

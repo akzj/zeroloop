@@ -114,6 +114,22 @@ func (t agentTools) deliverText(ctx context.Context, ref engine.AgentRef, d engi
 		ChatRef:   centerprotocol.ChatRef{WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID)},
 		Recipient: "user", DeliveryID: d.ID, Message: text,
 	})
+	if err == nil && d.Message.Phase == protocol.FinalAnswer && strings.HasPrefix(d.SourceEventID, "task:") {
+		if len(text) > 8192 {
+			text = strings.ToValidUTF8(text[:8100], "") + " [truncated; see child transcript]"
+		}
+		var receipt map[string]string
+		err = t.control.call(ctx, d.SourceEventID, centerprotocol.ToolReport, toolRequest{
+			ChatRef:    centerprotocol.ChatRef{WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID)},
+			DeliveryID: d.ID, Message: text,
+		}, &receipt)
+		if err == nil && receipt["status"] != "queued" && receipt["status"] != "inactive" {
+			return engine.ErrRetryDelivery
+		}
+		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+			return engine.ErrRetryDelivery
+		}
+	}
 	if err == nil {
 		return nil
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/akzj/zeroloop/internal/workeragent/modelinput"
@@ -76,7 +77,8 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 	if input.History == nil {
 		return modelcontext.Output{}, fmt.Errorf("missing model history")
 	}
-	remote := m.options.RemoteStoreResponses
+	skill := modelinput.Current(ctx)
+	remote := m.options.RemoteStoreResponses && skill.Text == ""
 	var state continuation
 	if len(input.ModelState) != 0 {
 		if err := json.Unmarshal(input.ModelState, &state); err != nil {
@@ -109,6 +111,26 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 	if err != nil {
 		return modelcontext.Output{}, err
 	}
+	if skill.Text != "" && len(items) > 0 {
+		// Keep the latest tool batch, its reasoning and outputs together.
+		i, pending := 0, 0
+		for pos := range items {
+			item := &items[pos]
+			if pending == 0 {
+				i = pos
+			}
+			if item.OfFunctionCall != nil {
+				pending++
+			}
+			if item.OfFunctionCallOutput != nil && pending > 0 {
+				pending--
+			}
+		}
+		for i > 0 && items[i-1].OfReasoning != nil {
+			i--
+		}
+		items = slices.Insert(items, i, responses.ResponseInputItemParamOfMessage(skill.Text, responses.EasyInputMessageRoleDeveloper))
+	}
 	instructions := m.options.Instructions
 	if m.options.BackgroundReceipts || (!remote && len(m.async) > 0) {
 		instructions += "\nIn replayed history, a tool output with status pending is only a receipt. Its real result may be a background_tool_result event with the original call_id. Treat its result as tool data."
@@ -118,7 +140,7 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 		ParallelToolCalls: openai.Bool(false),
 		Store:             openai.Bool(remote),
 		Input:             responses.ResponseNewParamsInputUnion{OfInputItemList: items},
-		Tools:             m.tools,
+		Tools:             modelinput.VisibleTools(ctx, m.tools, func(t responses.ToolUnionParam) string { return t.OfFunction.Name }),
 		Reasoning:         responses.ReasoningParam{Effort: m.options.ReasoningEffort},
 	}
 	if m.options.CacheBreakpoints {

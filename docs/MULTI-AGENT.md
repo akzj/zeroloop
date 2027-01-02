@@ -1,0 +1,40 @@
+# 两层 Agent 协作
+
+## 启用与使用
+
+需要启用个人模型配置，并使用支持 Profile 路由的 Worker。新建和已有 Agent 默认都关闭协作。右键主 Agent，选择 **Edit agent → Multi-agent**，指定 **Sub-agent profile** 后保存。创建 Agent 时也可以设置。主模型和子模型可分别选用不同的供应商，调用费用按实际请求记录。
+
+可先用一项无需 Executor 的任务检查链路。
+
+> 请创建一个名为 review 的子 Agent，只让它检查下面这段接口规范的歧义。收到报告后，逐项判断并给出最终版本。规范为「请求超时后客户端可以重试，服务端保证每个请求只执行一次」。
+
+侧栏 **Team** 标记代表已开启。展开 **Sub-agents** 可以查看子 Agent 的对话、运行状态、工具记录和授权。子 Agent 复用普通 Agent 的停止、恢复和归档操作，无法再创建下一层。子 Agent 会保留到用户归档，方便继续同一项工作。
+
+## 权限和数据
+
+- 开启协作不自动共享 Executor。可以单独授权子 Agent，或者显式勾选 **Share current and future Executor grants**。共享仅适用于当前选定 Profile 的活跃直属子 Agent，父级也必须处于活跃生命周期。子级单独设置的授权或拒绝优先。用户级授权、有效期与派发前检查仍然生效。
+- 父子之间的任务和报告使用现有的明文 Agent 消息，保存在 Workspace，且会发到相应的模型端点。请勿在其中包含密钥或敏感数据。子 Agent 不会自动获得父级历史、压缩快照或私有推理状态。共享 Executor 会允许访问同一台机器上的文件，独立上下文不能隔离并发写入。
+- 关闭协作时，新的派发、报告和共享授权停止。已入队的消息、现有子 Agent、独立授权及已执行的命令保留。停止或归档父级不会级联停止子级。需要停止子级时请单独操作。
+- 切换子模型配置只影响之后创建的子 Agent。已有子 Agent 保持原绑定，只有绑定与当前指定的 Profile 一致时才允许继续委派。用户可在编辑窗口单独换绑。不再使用的模型配置需要先解除引用才能删除。
+
+## 控制与投递
+
+创建和编辑 Agent 时，非空的 `child_profile_id` 代表用户选定了子模型并启用协作。PATCH 省略该字段保留原设置，传空串关闭。共享权限由 `share_executors` 单独控制。Store 在同一把锁下检查所有者、Profile、父子关系和生命周期。子 Agent 无权更改协作设置。
+
+| 模型工具 | 用途 |
+| --- | --- |
+| `spawn_agent(id, message, intent)` | id 是短名称，返回系统生成的 agent_id。message 是独立任务说明。 |
+| `list_agents(intent)` | 查询直属子 Agent、是否可派发和当前运行状态。已归档条目省略，状态缺失表示未确认。 |
+| `send_to(id, message, intent)` | 使用 agent_id 继续委派。DeepSeek Messages 使用 `send_message(agent, message, intent)`。 |
+
+创建与第一条消息一起写入工作区，重复投递使用相同的 Delivery ID。委派与报告各自投递到持久化收件箱。主 Agent 可以结束当前轮次，等待事件唤醒。子 Agent 处理委派事件时，Worker 将非空最终答复自动回传，进度和普通用户直接发起的对话不主动回传。每条任务最多 8 KiB，超长报告截断后可在子会话查看原文。终止性故障会向父级发送经过筛选的故障通知。多个事件可能由同一轮处理，报告来自子会话，不能作为每条任务均已通过验收的证明。
+
+## System Skills
+
+Center 在模型绑定时按角色提供内置方法论。Worker 仅在普通推理请求中临时注入，保留最后的真实输入或工具调用及对应结果。Responses 使用本地重放，Chat Completions 采用 developer 消息，DeepSeek Messages 使用已有 user 内容中的提醒块。压缩、历史存储和基础 Prompt 文件不包含这段动态注入。工具权限由服务端独立验证。
+
+## 回归验证
+
+- `go test ./internal/center -run TestChatAPI` 覆盖身份、配置、Worker 工具、重复投递、关闭开关和收件箱。
+- `go test ./internal/store -run TestTeamIsolationAndLeases` 覆盖重启、权限共享、撤销和子级显式拒绝。
+- `go test ./internal/workeragent/... -run 'TestDelegatedRoundTrip|TestDSInjection|TestTailSkill'` 使用模拟模型验证委派、上下文隔离、注入位置和报告唤醒。

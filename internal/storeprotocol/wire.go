@@ -87,7 +87,14 @@ type ChatWorkspaceCreateRequest struct {
 	Owner centerpolicy.Subject
 	ID    string
 }
+type SpawnRequest struct {
+	Origin           ChatOrigin
+	DeliveryID, Task string
+}
 type ChatAgentCreateRequest struct {
+	Spawn                      *SpawnRequest
+	ChildProfile               string
+	ShareExecutors             bool
 	Branch                     *BranchPoint `json:"branch,omitempty"`
 	ProfileID                  string
 	Owner                      centerpolicy.Subject

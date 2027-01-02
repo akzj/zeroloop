@@ -260,7 +260,7 @@ func run(ctx context.Context, c config, idpClient *http.Client, webDir string) e
 	workers.ConnectionsChanged = stateBroker.invalidate
 	workers.Preview = hub.previews.receiver(st)
 	workers.State = stateBroker.receiver(st)
-	workerRoutes := newWorkerRouter(workerIdentity, issuer, st, scheduler, workers, hub, c.profiles)
+	workerRoutes := newWorkerRouter(workerIdentity, issuer, st, scheduler, workers, hub, c.profiles, stateBroker)
 	executorRoutes := newExecutorRouter(identity, issuer, st, executor)
 	stateDir := c.StateDirectory
 	if stateDir == "" {

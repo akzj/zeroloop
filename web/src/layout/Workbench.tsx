@@ -1,5 +1,5 @@
 import { ArchiveButton } from '../pages/Archive'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Link, Outlet, useMatch, useNavigate } from 'react-router-dom'
 import { type Agent, type AgentSnapshot, type ToolCall } from '../api'
 import { toolCallProgress } from './toolCallProgress'
@@ -192,25 +192,46 @@ function WorkspaceAgents({ workspace, agents, open, states, snapshots, selectCha
   })
   const usage = useWorkspaceContext(workspace, open && agents.length > 0, activity.join(','), activity.includes('active') || activity.includes('compacting'))
   if (!open) return null
+  const ids = new Set(agents.map(a => a.agent_id))
+  const groups = new Map<string, Agent[]>()
+  const roots = agents.filter(a => {
+    if (!a.parent_agent_id || !ids.has(a.parent_agent_id)) return true
+    const children = groups.get(a.parent_agent_id) ?? []
+    children.push(a)
+    groups.set(a.parent_agent_id, children)
+    return false
+  })
+  function renderAgent(agent: Agent) {
+    const state = states[agentStateKey(workspace, agent.agent_id)]
+    return (
+      <AgentTreeItem key={agent.agent_id} workspace={workspace} agent={agent.agent_id}>
+        <AgentMenu agent={agent} snapshot={snapshots[agentStateKey(workspace, agent.agent_id)]}>
+          <AgentContextLink to={agentPath(workspace, agent.agent_id)}
+            title={agent.parent_agent_id ? "Sub-agent of " + agent.parent_agent_id : agent.agent_id} selectChat={selectChat} usage={usage.get(agent.agent_id)}
+            className={active => `${styles.agent} ${active ? styles.selected : ''}`}>
+            <span aria-hidden="true" className={styles.agentIcon} />
+            <span className={styles.ellipsis}>{agent.name}</span>
+            {agent.child_profile_id && <small className={styles.teamBadge} title={"Sub-agent profile: " + agent.child_profile_id}>Team</small>}
+            {state ? <AgentStateBadge state={state} /> :
+              agent.name !== agent.agent_id && <span className={styles.agentId}>{agent.agent_id}</span>}
+          </AgentContextLink>
+        </AgentMenu>
+      </AgentTreeItem>
+    )
+  }
   return (
     <ul className={styles.agents}>
       {agents.length === 0 && <li className={styles.noAgents}>No agents</li>}
-      {agents.map(agent => {
-        const state = states[agentStateKey(workspace, agent.agent_id)]
-        return (
-          <AgentTreeItem key={agent.agent_id} workspace={workspace} agent={agent.agent_id}>
-            <AgentMenu agent={agent} snapshot={snapshots[agentStateKey(workspace, agent.agent_id)]}>
-              <AgentContextLink to={agentPath(workspace, agent.agent_id)}
-                title={agent.agent_id} selectChat={selectChat} usage={usage.get(agent.agent_id)}
-                className={active => `${styles.agent} ${active ? styles.selected : ''}`}>
-                <span aria-hidden="true" className={styles.agentIcon} />
-                <span className={styles.ellipsis}>{agent.name}</span>
-                {state ? <AgentStateBadge state={state} /> :
-                  agent.name !== agent.agent_id && <span className={styles.agentId}>{agent.agent_id}</span>}
-              </AgentContextLink>
-            </AgentMenu>
-          </AgentTreeItem>
-        )
+      {roots.map(agent => {
+        const children = groups.get(agent.agent_id)
+        if (!children) return renderAgent(agent)
+        return <Fragment key={agent.agent_id}>
+          {renderAgent(agent)}
+          <li><details className={styles.children} open>
+            <summary>Sub-agents · {children.length}</summary>
+            <ul className={styles.agents}>{children.map(renderAgent)}</ul>
+          </details></li>
+        </Fragment>
       })}
     </ul>
   )

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/akzj/zeroloop/internal/centerpolicy"
 
@@ -212,6 +213,16 @@ func (j *JSON) CreateAgentWithProfile(ctx context.Context, q storeprotocol.ChatA
 	if ws.Owner != owner {
 		return storeprotocol.Agent{}, storeprotocol.ErrNotFound
 	}
+	if q.Spawn != nil {
+		return j.spawnLocked(ctx, ws, q)
+	}
+	if q.ChildProfile != "" {
+		if _, ok := j.state.LLMProfiles[emailKey(owner)][q.ChildProfile]; !ok || q.ProfileID == "" || agentID == "user" {
+			return storeprotocol.Agent{}, storeprotocol.ErrInvalid
+		}
+	} else if q.ShareExecutors {
+		return storeprotocol.Agent{}, storeprotocol.ErrInvalid
+	}
 	if agentID == "" {
 		agentID, err = newAgentID(name, ws.Agents)
 		if err != nil {
@@ -221,7 +232,7 @@ func (j *JSON) CreateAgentWithProfile(ctx context.Context, q storeprotocol.ChatA
 	if _, exists := ws.Agents[agentID]; exists {
 		return storeprotocol.Agent{}, storeprotocol.ErrConflict
 	}
-	a := storeprotocol.Agent{Lifecycle: storeprotocol.ActiveAgent, WorkspaceID: workspaceID, ID: agentID, Name: name, CreatedAt: j.now().UTC()}
+	a := storeprotocol.Agent{ChildProfile: q.ChildProfile, ShareExecutors: q.ShareExecutors, Lifecycle: storeprotocol.ActiveAgent, WorkspaceID: workspaceID, ID: agentID, Name: name, CreatedAt: j.now().UTC()}
 	if q.ProfileID != "" {
 		p, ok := j.state.LLMProfiles[emailKey(owner)][q.ProfileID]
 		if !ok {
@@ -298,9 +309,15 @@ func (j *JSON) AppendMessage(ctx context.Context, owner centerpolicy.Subject, ms
 	if err != nil {
 		return storeprotocol.ChatMessage{}, err
 	}
+	return j.appendMessageLocked(ctx, ws, a, msg)
+}
+
+func (j *JSON) appendMessageLocked(ctx context.Context, ws workspaceChat, a agentChat, msg storeprotocol.ChatMessage) (storeprotocol.ChatMessage, error) {
+	owner := ws.Owner
+	var err error
 	// User-facing messages never enter the transcript as plaintext.
 	if msg.FromAgent == "" && (msg.Kind == storeprotocol.ChatUser || msg.Kind == storeprotocol.ChatAssistant) {
-		if msg.ID == "" || msg.Text != "" || msg.Images == nil || !msg.Images.Valid() || msg.Images.Direction != msg.Kind {
+		if strings.HasPrefix(msg.ID, "task:") || strings.HasPrefix(msg.ID, "report:") || msg.ID == "" || msg.Text != "" || msg.Images == nil || !msg.Images.Valid() || msg.Images.Direction != msg.Kind {
 			return storeprotocol.ChatMessage{}, storeprotocol.ErrInvalid
 		}
 		ref := *msg.Images
@@ -336,6 +353,9 @@ func (j *JSON) AppendMessage(ctx context.Context, owner centerpolicy.Subject, ms
 	}
 	if a.Lifecycle != storeprotocol.ActiveAgent || (msg.FromAgent != "" && ws.Agents[msg.FromAgent].Lifecycle != storeprotocol.ActiveAgent) {
 		return storeprotocol.ChatMessage{}, storeprotocol.ErrConflict
+	}
+	if msg.FromAgent != "" && !allowTeamMessage(ws, msg) {
+		return storeprotocol.ChatMessage{}, storeprotocol.ErrFenced
 	}
 	msg.At = j.now().UTC()
 	if msg.Kind == storeprotocol.ChatUser {

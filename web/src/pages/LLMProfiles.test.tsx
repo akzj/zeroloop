@@ -110,3 +110,16 @@ it('changes bindings by reference and deletes only the requested profile', async
     ['/v1/llm-profiles/mine%3A2', 'DELETE', {}],
   ])
 })
+
+it('only opts into collaboration explicitly and can revoke without changing model', async () => {
+  const send = vi.fn(async (_url: string, _init: RequestInit) => Response.json({}))
+  vi.stubGlobal('fetch', send)
+  await createAgent('ws', 'solo', 'main')
+  await createAgent('ws', 'lead', 'main', undefined, { child_profile_id: 'flash', share_executors: false })
+  await editAgent({ workspace_id: 'ws', agent_id: 'lead', name: 'lead', created_at: '', binding_version: 2, child_profile_id: 'flash' },
+    'lead', 'main', 'model', undefined, { child_profile_id: '', share_executors: false })
+  const [solo, lead, revoked] = send.mock.calls.map(([, init]) => JSON.parse(String(init.body)))
+  expect(solo).not.toHaveProperty('child_profile_id')
+  expect(lead).toMatchObject({ child_profile_id: 'flash', share_executors: false })
+  expect(revoked).toMatchObject({ child_profile_id: '', share_executors: false, binding_version: 2 })
+})

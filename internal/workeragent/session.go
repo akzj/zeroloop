@@ -129,7 +129,7 @@ func (s *Session) Post(ctx context.Context, msg centerprotocol.InboxDelivery) er
 		return s.eng.SetArchived(ctx, ref, msg.Lifecycle == "archive", msg.WorkspaceSeq)
 	}
 	if !idPattern.MatchString(msg.WorkspaceID) || !idPattern.MatchString(msg.AgentID) ||
-		msg.WorkspaceSeq == 0 || msg.AgentSeq == 0 || msg.Event.ID == "" || len(msg.Event.ID) > 140 || len(msg.Event.Payload) > 48<<10 ||
+		msg.WorkspaceSeq == 0 || msg.AgentSeq == 0 || msg.Event.ID == "" || len(msg.Event.ID) > 140 || len(msg.Event.Payload) > 64<<10 || (msg.Event.Kind != engine.ExternalEvent && len(msg.Event.Payload) > 48<<10) ||
 		(msg.Event.Kind != engine.UserMessage && msg.Event.Kind != engine.ExternalEvent) {
 		return engine.ErrInvalid
 	}

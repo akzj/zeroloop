@@ -190,6 +190,7 @@ func (v *profileVault) worker(id *centeridentity.Authenticator, st *storeclient.
 			http.Error(w, "LLM profile unavailable", 503)
 			return
 		}
+		bindSystemSkill(&b, out.Agent)
 		chatWriteJSON(w, b)
 	}
 }
@@ -210,6 +211,8 @@ func (v *profileVault) editAgent(web *centeroidc.Web, st *storeclient.Client, br
 		}
 		ref := sp.ChatRef{WorkspaceID: r.PathValue("ws"), AgentID: r.PathValue("agent")}
 		var in struct {
+			ChildProfile     *string `json:"child_profile_id"`
+			ShareExecutors   bool    `json:"share_executors"`
 			Name             string  `json:"name"`
 			PreviousName     string  `json:"previous_name"`
 			Version          *uint64 `json:"binding_version"`
@@ -226,6 +229,10 @@ func (v *profileVault) editAgent(web *centeroidc.Web, st *storeclient.Client, br
 			chatWriteStoreErr(w, err)
 			return
 		}
+		if in.ChildProfile != nil && !v.childAvailable(list.Profiles, *in.ChildProfile) {
+			http.Error(w, "Invalid child profile", 400)
+			return
+		}
 		for _, p := range list.Profiles {
 			if p.ID != in.ProfileID {
 				continue
@@ -239,7 +246,7 @@ func (v *profileVault) editAgent(web *centeroidc.Web, st *storeclient.Client, br
 				http.Error(w, "Profile unavailable. Choose another profile.", 409)
 				return
 			}
-			edit := sp.AgentEdit{Name: in.Name, PreviousName: in.PreviousName, BindingVersion: *in.Version, Target: p}
+			edit := sp.AgentEdit{ChildProfile: in.ChildProfile, ShareExecutors: in.ShareExecutors, Name: in.Name, PreviousName: in.PreviousName, BindingVersion: *in.Version, Target: p}
 			out, err := st.Profiles(r.Context(), sp.ProfileQuery{Owner: owner, Ref: ref, Edit: &edit})
 			if errors.Is(err, sp.ErrConflict) {
 				http.Error(w, "Agent or profile changed. Reload and try again.", 409)

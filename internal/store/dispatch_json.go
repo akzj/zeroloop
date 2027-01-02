@@ -122,7 +122,7 @@ func (j *JSON) Expire(ctx context.Context) (int, error) {
 	for _, ids := range j.active {
 		for id := range ids {
 			job := j.state.Jobs[id]
-			if job.State == storeprotocol.Pending && (expiredAccess(j.state, job.Spec.Authorization, now) || j.signatureExpired(id, now)) {
+			if job.State == storeprotocol.Pending && (j.expiredAccess(job.Spec.Authorization, now) || j.signatureExpired(id, now)) {
 				changes = cancelQueued(&next, job, changes)
 				continue
 			}

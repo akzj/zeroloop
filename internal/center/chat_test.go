@@ -793,6 +793,86 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	}
 	doJSON(ownerClient, "DELETE", profiles+"/proxy", "{}", 404)
 	doJSON(ownerClient, "DELETE", profiles+"/flash", "{}", 409)
+	// Exercise real browser and authenticated worker routes against the same store.
+	tool := func(action, agent, source, target, delivery string, want int) []byte {
+		t.Helper()
+		body, _ := json.Marshal(map[string]string{"workspace_id": "ws1", "agent_id": agent, "id": target, "message": "inspect engine", "delivery_id": delivery})
+		req, e := http.NewRequestWithContext(ctx, "POST", "https://"+cfg.Worker.Address+"/v1/agent-tools/"+action, bytes.NewReader(body))
+		if e != nil {
+			t.Fatal(e)
+		}
+		req.Header.Set("X-Zeroloop-Source-Event", source)
+		res, e := workerHTTP.Do(req)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer res.Body.Close()
+		data, _ := io.ReadAll(res.Body)
+		if res.StatusCode != want {
+			t.Fatalf("%s: %d %s", action, res.StatusCode, data)
+		}
+		return data
+	}
+	tool("spawn_agent", "agent", queued.ID, "review", "101", 409)
+	tool("send_to", "agent", queued.ID, "flash", "102", 409)
+	settings := `{"name":"bot","previous_name":"bot","llm_profile_id":"mine","binding_version":0,"child_profile_id":"flash"}`
+	doJSON(otherClient, "PATCH", branchURL+"/agent", strings.Replace(settings, "flash", "mine", 1), 404)
+	doJSON(ownerClient, "PATCH", branchURL+"/agent", settings, 200)
+	bindingFor := func(agent string) storeprotocol.ModelBinding {
+		body := fmt.Sprintf(`{"workspace_id":"ws1","agent_id":%q}`, agent)
+		var b storeprotocol.ModelBinding
+		if json.Unmarshal(doJSON(workerHTTP, "POST", "https://"+cfg.Worker.Address+"/v1/llm-binding", body, 200), &b) != nil {
+			t.Fatal("binding")
+		}
+		return b
+	}
+	if b := bindingFor("agent"); !b.CanDelegate || b.SystemSkill == "" {
+		t.Fatal("missing parent skill")
+	}
+	var child storeprotocol.Agent
+	first := tool("spawn_agent", "agent", queued.ID, "review", "101", 200)
+	if json.Unmarshal(first, &child) != nil || child.ParentID != "agent" || child.ProfileID != "flash" || !bytes.Equal(first, tool("spawn_agent", "agent", queued.ID, "review", "101", 200)) {
+		t.Fatalf("incorrect spawn %s", first)
+	}
+	if b := bindingFor(child.ID); b.CanDelegate || b.SystemSkill == "" || b.Model != dsBinding.Model {
+		t.Fatal("bad child binding")
+	}
+	receive := func(agent string) string {
+		t.Helper()
+		select {
+		case m := <-inbox:
+			if m.AgentID != agent || m.Event.Kind != protocol.ExternalEvent || !bytes.Contains(m.Event.Payload, []byte("inspect engine")) {
+				t.Fatalf("unexpected task %+v", m)
+			}
+			return m.Event.OriginID
+		case <-time.After(3 * time.Second):
+			t.Fatal("missing task")
+			return ""
+		}
+	}
+	source := receive(child.ID)
+	tool("spawn_agent", child.ID, source, "third", "201", 409)
+	tool("send_to", child.ID, source, "agent", "202", 409)
+	if result := tool("list_agents", "agent", queued.ID, "", "103", 200); !bytes.Contains(result, []byte(child.ID)) || bytes.Contains(result, []byte("api_key")) {
+		t.Fatal("missing child")
+	}
+	tool("send_to", "agent", queued.ID, child.ID, "104", 200)
+	source = receive(child.ID)
+	tool("report_task", child.ID, source, "", "203", 200)
+	tool("report_task", child.ID, source, "", "203", 200)
+	receive("agent")
+	for {
+		id, _ := readSSE("chat-page")
+		if id == "4:4" {
+			break
+		}
+	}
+	doJSON(ownerClient, "PATCH", branchURL+"/agent", `{"name":"bot","previous_name":"bot","llm_profile_id":"mine","binding_version":1,"child_profile_id":""}`, 200)
+	tool("spawn_agent", "agent", queued.ID, "review", "105", 409)
+	tool("send_to", "agent", queued.ID, child.ID, "106", 409)
+	if b := bindingFor("agent"); b.CanDelegate || b.SystemSkill != "" {
+		t.Fatal("skill remained enabled")
+	}
 	if err := sessions.Revoke(ctx, sha256.Sum256([]byte(secret))); err != nil {
 		t.Fatal(err)
 	}

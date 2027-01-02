@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/akzj/zeroloop/internal/workeragent/modelinput"
 	"github.com/akzj/zeroloop/internal/workeragent/openairesponses"
 	"github.com/akzj/zeroloop/pkg/engine/history"
 	"github.com/akzj/zeroloop/pkg/engine/modelcontext"
@@ -267,4 +268,42 @@ func unmarshalOutput(t *testing.T, raw string) (*responses.Response, error) {
 		t.Fatal(err)
 	}
 	return &response, nil
+}
+
+func TestTailSkillDoesNotAccumulateOrSplitCalls(t *testing.T) {
+	log := &testHistory{messages: []protocol.Message{
+		{Kind: protocol.UserMessage, Payload: json.RawMessage(`"request"`)},
+		{Kind: protocol.ToolCall, CallID: "a", ToolName: "read", Payload: json.RawMessage("{}")},
+		{Kind: protocol.ToolResult, CallID: "a", Payload: json.RawMessage("{}")},
+		{Kind: protocol.ToolCall, CallID: "b", ToolName: "read", Payload: json.RawMessage("{}")},
+		{Kind: protocol.ToolCall, CallID: "c", ToolName: "read", Payload: json.RawMessage("{}")},
+		{Kind: protocol.ToolResult, CallID: "c", Payload: json.RawMessage("{}")},
+		{Kind: protocol.ToolResult, CallID: "b", Payload: json.RawMessage("{}")},
+	}}
+	active := true
+	client := stubClient(func(params responses.ResponseNewParams) (*responses.Response, error) {
+		raw, _ := json.Marshal(params.Input)
+		if active {
+			if len(params.Tools) != 2 || len(params.Input.OfInputItemList) != 8 || params.Input.OfInputItemList[3].OfMessage == nil || strings.Count(string(raw), "skill-test") != 1 {
+				t.Fatalf("missing or misplaced skill: %s", raw)
+			}
+		} else if len(params.Tools) != 1 || strings.Contains(string(raw), "skill-test") {
+			t.Fatal("leaked team context")
+		}
+		return &responses.Response{ID: "r", Status: "completed"}, nil
+	})
+	m, err := openairesponses.New(client, openairesponses.Options{Model: "test", ContinuationInstruction: "continue", Tools: []openairesponses.Tool{{Name: "read"}, {Name: "spawn_agent"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, on := range []bool{true, false, true} {
+		active = on
+		ctx := t.Context()
+		if on {
+			ctx = modelinput.WithSkill(ctx, modelinput.Skill{Text: "skill-test", CanDelegate: true})
+		}
+		if _, err = m.Generate(ctx, modelcontext.Input{History: log}); err != nil {
+			t.Fatal(err)
+		}
+	}
 }

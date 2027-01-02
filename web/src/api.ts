@@ -11,7 +11,12 @@ export type Workspace = {
   created_at: string
 }
 
+export type TeamSettings = { child_profile_id: string; share_executors: boolean }
+
 export type Agent = {
+  parent_agent_id?: string
+  child_profile_id?: string
+  share_executors?: boolean
   binding_version?: number
   lifecycle?: 'active' | 'archiving' | 'archived' | 'restoring'
   lifecycle_version?: number
@@ -132,19 +137,19 @@ export function listWorkspaceContext(workspaceId: string, signal?: AbortSignal, 
   return api(`/v1/workspaces/${encodeURIComponent(workspaceId)}/context-usage${agent ? '?agent=' + encodeURIComponent(agent) : ''}`, { signal })
 }
 
-export function editAgent(agent: Agent, name: string, profile: string, model: string, endpoint?: string): Promise<Agent> {
+export function editAgent(agent: Agent, name: string, profile: string, model: string, endpoint?: string, team?: TeamSettings): Promise<Agent> {
   return api(`/v1/workspaces/${encodeURIComponent(agent.workspace_id)}/agents/${encodeURIComponent(agent.agent_id)}`, {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ name, previous_name: agent.name, binding_version: agent.binding_version ?? 0,
-      llm_profile_id: profile, expected_model: model, expected_endpoint: endpoint }),
+      llm_profile_id: profile, expected_model: model, expected_endpoint: endpoint, ...team }),
   })
 }
 
-export function createAgent(workspaceId: string, name: string, profile?: string, branch?: { agent_id: string; message_id: string }): Promise<Agent> {
+export function createAgent(workspaceId: string, name: string, profile?: string, branch?: { agent_id: string; message_id: string }, team?: TeamSettings): Promise<Agent> {
   return api(`/v1/workspaces/${encodeURIComponent(workspaceId)}/agents`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ name, llm_profile_id: profile || undefined, branch }),
+    body: JSON.stringify({ name, llm_profile_id: profile || undefined, branch, ...team }),
   })
 }
 

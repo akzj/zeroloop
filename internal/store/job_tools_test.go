@@ -106,8 +106,20 @@ func TestChatDeliveryIsDurableOrderedAndBoundToWorker(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Model a previously provisioned parent and its direct child.
+	ws, err := store.readWorkspace("ws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, child := ws.Agents["a"], ws.Agents["b"]
+	parent.ChildProfile = "flash"
+	child.ParentID, child.ProfileID = "a", "flash"
+	ws.Agents["a"], ws.Agents["b"] = parent, child
+	if err = store.saveWorkspace(ws); err != nil {
+		t.Fatal(err)
+	}
 	ref := storeprotocol.ChatRef{WorkspaceID: "ws", AgentID: "b"}
-	msg := storeprotocol.ChatMessage{ID: "first", WorkspaceID: "ws", AgentID: "b", Kind: storeprotocol.ChatUser, Text: "hello", FromAgent: "a", PeerDepth: 1}
+	msg := storeprotocol.ChatMessage{ID: "task:first", WorkspaceID: "ws", AgentID: "b", Kind: storeprotocol.ChatUser, Text: "hello", FromAgent: "a", PeerDepth: 1}
 	for range 2 {
 		if _, err := store.AppendMessage(ctx, user, msg); err != nil {
 			t.Fatal(err)
@@ -117,7 +129,7 @@ func TestChatDeliveryIsDurableOrderedAndBoundToWorker(t *testing.T) {
 	if _, err := store.AppendMessage(ctx, user, other); err != nil {
 		t.Fatal(err)
 	}
-	msg.ID = "second"
+	msg.ID = "task:second"
 	if _, err := store.AppendMessage(ctx, user, msg); err != nil {
 		t.Fatal(err)
 	}
@@ -133,16 +145,16 @@ func TestChatDeliveryIsDurableOrderedAndBoundToWorker(t *testing.T) {
 		for i, want := range []struct {
 			id    string
 			agent uint64
-		}{{"chat:first", 1}, {"chat:between", 1}, {"chat:second", 2}} {
+		}{{"chat:task:first", 1}, {"chat:between", 1}, {"chat:task:second", 2}} {
 			if got[i].WorkspaceSeq != uint64(i+1) || got[i].AgentSeq != want.agent || got[i].Event.ID != want.id {
 				t.Fatalf("delivery %d: %+v", i, got[i])
 			}
 		}
 	}
-	if _, err := store.ResolveAgentScope(ctx, storeprotocol.ChatOrigin{ChatRef: ref, WorkerID: "b", EventID: "first"}); !errors.Is(err, storeprotocol.ErrFenced) {
+	if _, err := store.ResolveAgentScope(ctx, storeprotocol.ChatOrigin{ChatRef: ref, WorkerID: "b", EventID: "task:first"}); !errors.Is(err, storeprotocol.ErrFenced) {
 		t.Fatalf("wrong worker scope: %v", err)
 	}
-	scope, err := store.ResolveAgentScope(ctx, storeprotocol.ChatOrigin{ChatRef: ref, WorkerID: "a", EventID: "first"})
+	scope, err := store.ResolveAgentScope(ctx, storeprotocol.ChatOrigin{ChatRef: ref, WorkerID: "a", EventID: "task:first"})
 	if err != nil || scope.User != user || scope.PeerDepth != 1 {
 		t.Fatalf("scope: %+v %v", scope, err)
 	}
@@ -163,7 +175,7 @@ func TestChatDeliveryIsDurableOrderedAndBoundToWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := store.NextInbox(ctx, storeprotocol.InboxRequest{WorkerID: "a"})
-	if err != nil || len(got) != 1 || got[0].Event.ID != "chat:second" || got[0].WorkspaceSeq != 3 || got[0].AgentSeq != 2 {
+	if err != nil || len(got) != 1 || got[0].Event.ID != "chat:task:second" || got[0].WorkspaceSeq != 3 || got[0].AgentSeq != 2 {
 		t.Fatalf("remaining event: %+v %v", got, err)
 	}
 	messages, err := store.ListMessages(ctx, user, "ws", "b", 10)

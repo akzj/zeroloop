@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/akzj/zeroloop/internal/workeragent/modelinput"
 	"github.com/akzj/zeroloop/pkg/engine"
 	"github.com/akzj/zeroloop/pkg/engine/history"
 	"github.com/akzj/zeroloop/pkg/engine/modelcontext"
@@ -303,6 +304,26 @@ func (m *dsModel) replay(ctx context.Context, in engine.ModelInput, private bool
 	}
 	return messages, state, nil
 }
+
+// Preserve alternating roles and never insert between tool_use and its results.
+func injectDS(messages []dsMessage, text string) []dsMessage {
+	if text == "" || len(messages) == 0 {
+		return messages
+	}
+	i := len(messages) - 1
+	block := dsText("<system-reminder>\n" + text + "\n</system-reminder>")
+	last := messages[i].Content
+	if len(last) > 0 && last[0].Type == "tool_result" {
+		if i < 2 {
+			return append([]dsMessage{{Role: "user", Content: []dsBlock{block}}}, messages...)
+		}
+		i -= 2
+		messages[i].Content = append(messages[i].Content, block)
+	} else {
+		messages[i].Content = append([]dsBlock{block}, last...)
+	}
+	return messages
+}
 func (m *dsModel) Generate(ctx context.Context, in engine.ModelInput) (engine.ModelOutput, error) {
 	var out engine.ModelOutput
 	if in.History == nil {
@@ -313,7 +334,8 @@ func (m *dsModel) Generate(ctx context.Context, in engine.ModelInput) (engine.Mo
 	if err != nil {
 		return out, err
 	}
-	p.Messages = messages
+	p.Tools = modelinput.VisibleTools(ctx, p.Tools, func(t dsTool) string { return t.Name })
+	p.Messages = injectDS(messages, modelinput.Current(ctx).Text)
 	// The retry layer needs a sent marker, never a copy of private replay data.
 	out.Exchange.Request = json.RawMessage(`{"api":"messages"}`)
 	r, err := m.call(ctx, in.Agent, p)

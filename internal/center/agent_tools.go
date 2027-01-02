@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/akzj/zeroloop/internal/center/centerworker"
 	"github.com/akzj/zeroloop/internal/centeridentity"
 	"github.com/akzj/zeroloop/internal/centerprotocol"
 	"github.com/akzj/zeroloop/internal/servicehttp"
@@ -13,7 +14,7 @@ import (
 	"github.com/akzj/zeroloop/internal/storeprotocol"
 )
 
-func agentToolsHandler(identity *centeridentity.Authenticator, st *storeclient.Client, hub *eventHub) http.Handler {
+func agentToolsHandler(identity *centeridentity.Authenticator, st *storeclient.Client, hub *eventHub, broker *agentStateBroker, workers *centerworker.Hub) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.TLS == nil || r.URL.RawQuery != "" || r.URL.ForceQuery {
@@ -95,6 +96,17 @@ func agentToolsHandler(identity *centeridentity.Authenticator, st *storeclient.C
 				scope.ExecutorID = q.ExecutorID
 				result, err = st.ReadAgentJob(ctx, storeprotocol.JobReadRequest{Scope: scope, ID: q.JobID})
 			}
+		case centerprotocol.ToolSpawnAgent:
+			var a storeprotocol.Agent
+			a, err = st.CreateAgentWithProfile(ctx, storeprotocol.ChatAgentCreateRequest{Owner: scope.User, WorkspaceID: scope.WorkspaceID, Name: q.Recipient, Spawn: &storeprotocol.SpawnRequest{Origin: origin, DeliveryID: q.DeliveryID, Task: q.Message}})
+			if err == nil {
+				broker.catalog(scope.User, scope.WorkspaceID)
+				result = a
+			}
+		case centerprotocol.ToolListAgents:
+			result, err = listTeam(ctx, st, scope, workers, origin.WorkerID)
+		case centerprotocol.ToolReport:
+			result, err = reportTask(ctx, st, scope, origin.EventID, q.Message, q.DeliveryID)
 		case centerprotocol.ToolSendTo:
 			result, err = sendAgentMessage(ctx, st, scope, q.Recipient, q.Message, q.DeliveryID, q.Ref, q.Sealed)
 		default:

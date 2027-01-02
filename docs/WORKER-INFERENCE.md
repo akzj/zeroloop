@@ -1,5 +1,7 @@
 # Worker 直连模型
 
+[两层 Agent 协作](MULTI-AGENT.md) 介绍按 Agent 开启协作、选择子模型、管理授权与自动回传结果。
+
 [个人 LLM 配置和多租户 Worker](LLM-PROFILES.md) 介绍模型目录、用户密钥、创建 Agent 时选型及分层 Token 统计。
 
 `zeroloop-worker` 接入 Center Worker 口，在本进程内跑 Agent 推理并直连指定的 HTTPS 模型 API；不经推理网关。Center 不跑模型。
@@ -237,7 +239,7 @@ mTLS 凭据走 CLI（或 Admin 下发的 PEM）；`worker.json` 的 `base_url` /
 
 - `base_url` 和 `model` 必填。`provider` 默认 `chat`，可选 `responses` 或配合 DeepSeek 使用 `messages`。Responses 不启用远端响应存储。模型必须支持对应 API 和函数工具调用。
 - 每个工具调用都必须提供 `intent`。用用户的语言写一句不超过 160 个字符的单行说明，说明本次操作的目的。说明会显示在工具历史中，不要包含凭据、私有笔记或内部推理。这个字段不受 `intent_enabled` 开关影响。DeepSeek 的 `bash` 也使用 `intent`，仍可读取旧的 `description`。任务卡片保留创建任务时的说明，查询、取消操作单独显示。
-- Center 对话提供 `send_to(id, message, intent)`。模型用普通文本向用户说话，`send_to` 用于同一 Workspace 内的 Agent 通信。旧版 `send_to(id="user")` 仍可交付。发给 Agent 的消息进入 Workspace 的持久入站队列。
+- 开启协作的主 Agent 通过 `send_to(id, message, intent)` 向直属子 Agent 派发后续任务。模型用普通文本向用户说话。旧版 `send_to(id="user")` 仍可交付。发给 Agent 的消息进入 Workspace 的持久入站队列。
 - 启用 `-sign-key` 后，模型可调用 `list_executors`、`read_file`、`edit_file`、`exec_command`、`jobs`、`read_job`、`query_job_output` 和 `cancel_job`。Executor 列表按当前用户和 Agent 的授权过滤，任务查询与取消按用户、Workspace、Agent 和 Executor 匹配。
 - Agent 自行安排命令。只有 `exec_command` 占用 8 个命令槽。新版连接上 `read_file` 和 `edit_file` 共享独立的 8 个文件槽。查询和取消各自独立，命令满载时仍可操作。对同一文件的多次编辑应分轮执行，每次使用最新版本。发消息和意图更新保留顺序。需要前一步结果时应分轮调用，先确认前置 Job 成功。工具返回只代表调用已结束，实际执行进度由 Job 单独报告。
 - `exec_command(executor_id, shell, intent, timeout_sec, preview_bytes, yield_ms)` 要求用一句不超过 160 字符的话描述命令的目的。工具历史从调用开始显示这句话。提交后默认最多等 2 秒，`yield_ms` 可选 0–15000 毫秒。设为 0 时读取一次当前状态后返回 `job_id`，不改变执行超时。Agent 可继续其他工作，或结束本轮，随后由 `job_finished` 唤醒。仅在需要实时输出时查询。`read_job(executor_id, job_id, offset, size, timeout_sec, intent)` 按字节读取 stdout 和 stderr 的合并输出，返回 `next_offset`；`timeout_sec` 留空或传 `null` 时默认五秒，最大单次读取 8 KiB，保留前 64 KiB 输出。`cancel_job` 取消排队任务或请求 Executor 停止正在运行的任务。

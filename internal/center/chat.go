@@ -112,10 +112,12 @@ func chatCreateAgent(web *centeroidc.Web, st *storeclient.Client, vault *profile
 		}
 		wsID := r.PathValue("ws")
 		var body struct {
-			Branch    *storeprotocol.BranchPoint `json:"branch,omitempty"`
-			ProfileID string                     `json:"llm_profile_id"`
-			ID        string                     `json:"id"`
-			Name      string                     `json:"name"`
+			ChildProfile   string                     `json:"child_profile_id"`
+			ShareExecutors bool                       `json:"share_executors"`
+			Branch         *storeprotocol.BranchPoint `json:"branch,omitempty"`
+			ProfileID      string                     `json:"llm_profile_id"`
+			ID             string                     `json:"id"`
+			Name           string                     `json:"name"`
 		}
 		dec := json.NewDecoder(io.LimitReader(r.Body, 2048))
 		dec.DisallowUnknownFields()
@@ -127,6 +129,10 @@ func chatCreateAgent(web *centeroidc.Web, st *storeclient.Client, vault *profile
 			profiles, err := st.Profiles(r.Context(), storeprotocol.ProfileQuery{Owner: sub})
 			if err != nil {
 				chatWriteStoreErr(out, err)
+				return
+			}
+			if !vault.childAvailable(profiles.Profiles, body.ChildProfile) {
+				http.Error(out, "Invalid child profile", 400)
 				return
 			}
 			available := false
@@ -141,7 +147,7 @@ func chatCreateAgent(web *centeroidc.Web, st *storeclient.Client, vault *profile
 				return
 			}
 		}
-		agent, err := st.CreateAgentWithProfile(r.Context(), storeprotocol.ChatAgentCreateRequest{Owner: sub, WorkspaceID: wsID, AgentID: body.ID, Name: body.Name, ProfileID: body.ProfileID, Branch: body.Branch})
+		agent, err := st.CreateAgentWithProfile(r.Context(), storeprotocol.ChatAgentCreateRequest{ChildProfile: body.ChildProfile, ShareExecutors: body.ShareExecutors, Owner: sub, WorkspaceID: wsID, AgentID: body.ID, Name: body.Name, ProfileID: body.ProfileID, Branch: body.Branch})
 		if err != nil {
 			chatWriteStoreErr(out, err)
 			return

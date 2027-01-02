@@ -34,6 +34,8 @@ type StoredProfile struct {
 	Sealed []byte `json:"sealed,omitempty"`
 }
 type AgentEdit struct {
+	ChildProfile   *string
+	ShareExecutors bool
 	Name           string
 	PreviousName   string
 	BindingVersion uint64
@@ -59,6 +61,8 @@ type ProfileResult struct {
 
 // ModelBinding travels only over the authenticated Center to Worker interface.
 type ModelBinding struct {
+	SystemSkill    string `json:"system_skill,omitempty"`
+	CanDelegate    bool   `json:"can_delegate,omitempty"`
 	BindingVersion uint64 `json:"binding_version,omitempty"`
 	ModelSettings
 	Preset  string `json:"preset,omitempty"`

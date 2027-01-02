@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -75,6 +76,13 @@ func receiveAgentFailure(identity *centeridentity.Authenticator, store *storecli
 		if err != nil {
 			writeAgentToolError(w, err)
 			return
+		}
+		if report.Code != "model_recovering" && report.Code != "model_recovered" && strings.HasPrefix(report.AgentID, "sub-") {
+			_, err = notifyParent(r.Context(), store, storeprotocol.JobScope{User: owner, WorkspaceID: report.WorkspaceID, AgentID: report.AgentID}, "Child system failure: "+failureMessage(report.Code), "failure:"+report.NoticeID)
+			if err != nil {
+				writeAgentToolError(w, err)
+				return
+			}
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}

@@ -1,5 +1,7 @@
 # ZeroLoop
 
+[两层 Agent 协作](docs/MULTI-AGENT.md) 介绍按 Agent 开启协作、选择子模型、管理授权与自动回传结果。
+
 [个人 LLM 配置和多租户 Worker](docs/LLM-PROFILES.md) 介绍模型目录、用户密钥、创建 Agent 时选型及分层 Token 统计。
 
 ZeroLoop 提供事件驱动的 Go Agent Engine，以及由 Center、Worker 和 Executor 组成的运行环境。

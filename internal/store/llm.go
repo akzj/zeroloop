@@ -50,6 +50,7 @@ func (j *JSON) Profiles(ctx context.Context, q sp.ProfileQuery) (out sp.ProfileR
 		p.Sealed = slices.Clone(p.Sealed)
 		out.BindingVersion = a.BindingVersion
 		out.Selected = &p
+		out.Agent = &a.Agent
 		out.Owner = ws.Owner
 		return out, nil
 	}
@@ -72,7 +73,7 @@ func (j *JSON) Profiles(ctx context.Context, q sp.ProfileQuery) (out sp.ProfileR
 		// when creation or reassignment races a delete from another tab.
 		err = j.walkWorkspacesLocked(ctx, q.Owner, func(ws workspaceChat) {
 			for _, a := range ws.Agents {
-				if a.ProfileID == q.Delete && out.InUse == nil {
+				if (a.ProfileID == q.Delete || a.ChildProfile == q.Delete) && out.InUse == nil {
 					out.InUse = &sp.ChatRef{WorkspaceID: ws.ID, AgentID: a.ID}
 				}
 			}
@@ -146,6 +147,22 @@ func (j *JSON) editAgentLocked(q sp.ProfileQuery, profiles map[string]sp.StoredP
 	}
 	if a.Lifecycle != sp.ActiveAgent || edit.BindingVersion != a.BindingVersion || edit.PreviousName != a.Name || !reflect.DeepEqual(target.LLMProfile, edit.Target) {
 		return out, sp.ErrConflict
+	}
+	if edit.ChildProfile != nil {
+		child := *edit.ChildProfile
+		if child != "" {
+			if _, ok := profiles[child]; !ok || a.ParentID != "" || a.ID == "user" {
+				return out, sp.ErrInvalid
+			}
+		} else if edit.ShareExecutors {
+			return out, sp.ErrInvalid
+		}
+		if a.ChildProfile != child || a.ShareExecutors != edit.ShareExecutors {
+			a.ChildProfile, a.ShareExecutors = child, edit.ShareExecutors
+			if a.ProfileID == target.ID {
+				a.BindingVersion++
+			}
+		}
 	}
 	if a.ProfileID != target.ID {
 		a.ProfileID, a.Model = target.ID, target.Model

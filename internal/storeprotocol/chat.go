@@ -42,6 +42,9 @@ type LifecycleRequest struct {
 	Expected    *uint64
 }
 type Agent struct {
+	ParentID         string       `json:"parent_agent_id,omitempty"`
+	ChildProfile     string       `json:"child_profile_id,omitempty"`
+	ShareExecutors   bool         `json:"share_executors,omitempty"`
 	BindingVersion   uint64       `json:"binding_version"`
 	Lifecycle        string       `json:"lifecycle"`
 	LifecycleVersion uint64       `json:"lifecycle_version"`

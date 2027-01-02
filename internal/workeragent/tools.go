@@ -185,8 +185,8 @@ func (t agentTools) handleTool(ctx context.Context, ref engine.AgentRef, deliver
 	slog.Info("tool.executed", "code", reason, "http_status", int(code), "tool", call.Name, "workspace_id", ref.WorkspaceID, "agent_id", ref.AgentID, "source_event_id", delivery.SourceEventID, "tool_call_id", call.ID, "job_id", call.JobID, "duration_ms", time.Since(start).Milliseconds(), "success", err == nil)
 	call.State = centerprotocol.ToolCompleted
 	if err != nil {
-		effect := delivery.Message.ToolName == centerprotocol.ToolSendTo || centerprotocol.IsJobTool(delivery.Message.ToolName)
-		if effect && (errors.As(err, &network) || (errors.As(err, &code) && code >= 500)) {
+		effect := call.Name == centerprotocol.ToolSpawnAgent || delivery.Message.ToolName == centerprotocol.ToolSendTo || centerprotocol.IsJobTool(delivery.Message.ToolName)
+		if effect && (errors.As(err, &network) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || (errors.As(err, &code) && code >= 500)) {
 			return engine.ErrRetryDelivery
 		}
 		call.State = centerprotocol.ToolFailed
@@ -248,7 +248,7 @@ func summarizeToolCall(d engine.Delivery) centerprotocol.ToolCallUpdate {
 		if idPattern.MatchString(args.JobID) {
 			update.JobID = args.JobID
 		}
-		if update.Name == centerprotocol.ToolSendTo && idPattern.MatchString(args.Recipient) {
+		if (update.Name == centerprotocol.ToolSendTo || update.Name == centerprotocol.ToolSpawnAgent) && idPattern.MatchString(args.Recipient) {
 			update.Recipient = args.Recipient
 		}
 	}
@@ -303,6 +303,19 @@ func (t agentTools) runTool(ctx context.Context, ref engine.AgentRef, d engine.D
 	q := toolRequest{Cursor: args.Cursor, ChatRef: centerprotocol.ChatRef{WorkspaceID: string(ref.WorkspaceID), AgentID: string(ref.AgentID)}, ExecutorID: args.ExecutorID, JobID: args.JobID, Recipient: args.Recipient, Message: args.Message, DeliveryID: d.ID}
 	if t.control == nil {
 		return nil, errors.New("Center tools unavailable")
+	}
+	if action == centerprotocol.ToolSpawnAgent || action == centerprotocol.ToolListAgents {
+		var result json.RawMessage
+		err := t.control.call(ctx, source, action, q, &result)
+		if err == nil && action == centerprotocol.ToolSpawnAgent {
+			var receipt struct {
+				AgentID string `json:"agent_id"`
+			}
+			if json.Unmarshal(result, &receipt) != nil || receipt.AgentID == "" {
+				return nil, toolHTTPError(503)
+			}
+		}
+		return result, err
 	}
 	if action == centerprotocol.ToolSendTo {
 		if q.Recipient == "user" {
@@ -573,7 +586,10 @@ func agentToolDefinitions(c Config) []toolDefinition {
 			toolDefinition{intent.Clear, "Remove a completed or superseded leaf by id. Keep blocked work. History is retained. Clearing the focus returns focus to its parent. Returns the remaining focused path.", schema(map[string]any{"id": text})})
 	}
 	if c.ToolHTTP != nil {
-		tools = append(tools, toolDefinition{centerprotocol.ToolSendTo, "Send an authorized message to another agent in this workspace by agent ID. Reply to the user with ordinary assistant text.", schema(map[string]any{"id": text, "message": text})})
+		tools = append(tools,
+			toolDefinition{centerprotocol.ToolSpawnAgent, "Start an independent child on the user-selected profile. id is a short lowercase name (letters, digits, hyphen, starts with a letter), message is the self-contained task (up to 8192 bytes). Returns agent_id. Final report wakes you.", schema(map[string]any{"id": text, "message": text})},
+			toolDefinition{centerprotocol.ToolListAgents, "List your direct children, lifecycle and runtime states (omitted if unknown). Use the messaging tool with agent_id for follow-up work.", schema(map[string]any{})},
+			toolDefinition{centerprotocol.ToolSendTo, "Assign follow-up work (up to 8192 bytes) to your own active child by agent ID. Reply to the user with ordinary assistant text.", schema(map[string]any{"id": text, "message": text})})
 	}
 	if c.ToolHTTP != nil && c.Jobs != nil {
 		tools = append(tools,

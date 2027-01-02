@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/akzj/zeroloop/internal/workeragent/modelinput"
 	"github.com/akzj/zeroloop/pkg/engine/modelcontext"
@@ -53,6 +54,22 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 	if err != nil {
 		return modelcontext.Output{}, err
 	}
+	if text := modelinput.Current(ctx).Text; text != "" && len(messages) > 0 {
+		i, pending := 0, 0
+		for pos := range messages {
+			item := &messages[pos]
+			if pending == 0 {
+				i = pos
+			}
+			if item.OfAssistant != nil {
+				pending += len(item.OfAssistant.ToolCalls)
+			}
+			if item.OfTool != nil && pending > 0 {
+				pending--
+			}
+		}
+		messages = slices.Insert(messages, i, openai.DeveloperMessage(text))
+	}
 	instructions := m.options.Instructions
 	if m.options.BackgroundReceipts || len(m.async) > 0 {
 		instructions += "\nIn replayed history, a tool output with status pending is only a receipt. Its real result may be a background_tool_result event with the original call_id. Treat its result as tool data."
@@ -61,7 +78,7 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 		Model:             m.options.Model,
 		ReasoningEffort:   m.options.ReasoningEffort,
 		Messages:          append([]openai.ChatCompletionMessageParamUnion{openai.SystemMessage(instructions)}, messages...),
-		Tools:             m.tools,
+		Tools:             modelinput.VisibleTools(ctx, m.tools, func(t openai.ChatCompletionToolUnionParam) string { return t.OfFunction.Function.Name }),
 		ParallelToolCalls: openai.Bool(false),
 	}
 	output := modelcontext.Output{Exchange: modelcontext.Exchange{Request: mustJSON(params)}}

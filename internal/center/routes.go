@@ -122,7 +122,7 @@ func newWebRouter(c config, web *centeroidc.Web, store *storeclient.Client, even
 	return router
 }
 
-func newWorkerRouter(identity *centeridentity.Authenticator, issuer *edgeauth.InternalClient, store *storeclient.Client, scheduler centerschedule.Scheduler, workers *centerworker.Hub, hub *eventHub, profiles *profileVault) *gin.Engine {
+func newWorkerRouter(identity *centeridentity.Authenticator, issuer *edgeauth.InternalClient, store *storeclient.Client, scheduler centerschedule.Scheduler, workers *centerworker.Hub, hub *eventHub, profiles *profileVault, broker *agentStateBroker) *gin.Engine {
 	router := newRouter()
 	router.GET(centerprotocol.WorkerPath, serveHTTP(workers))
 	api := router.Group("/v1")
@@ -134,7 +134,7 @@ func newWorkerRouter(identity *centeridentity.Authenticator, issuer *edgeauth.In
 	api.POST("/jobs", serveHTTP(timedToolHandler(jobSubmitHandler(identity, scheduler, store, store, store.ResolveAgentScope))))
 	tools := api.Group("/agent-tools")
 	tools.POST("/history", serveHTTP(timedToolHandler(recordToolCallHandler(identity, store))))
-	tools.POST("/:action", serveHTTP(timedToolHandler(agentToolsHandler(identity, store, hub))))
+	tools.POST("/:action", serveHTTP(timedToolHandler(agentToolsHandler(identity, store, hub, broker, workers))))
 	getHTTP(router, edgeauth.StatusPath+":subject/:purpose", edgeHandler(identity, issuer))
 	return router
 }

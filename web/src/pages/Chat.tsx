@@ -1,3 +1,4 @@
+import { SkillDetails } from './SkillDetails'
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ArchiveButton } from './Archive'
@@ -215,6 +216,7 @@ function Conversation({ selected, workspace, agent, name, model, profile, state,
           <span>Read-only · Dispatched commands may still be running.</span>
           {navigation}
           <button aria-expanded={details} onClick={() => setDetails(!details)}>Details</button>
+          {details && selected && <SkillDetails agent={selected} snapshot={snapshot} />}
           {details && <Usage workspace={workspace} agent={agent} readOnly />}
           {details && <AgentJobs workspace={workspace} agent={agent} calls={events.calls} />}
         </div> : <>
@@ -300,6 +302,7 @@ function Conversation({ selected, workspace, agent, name, model, profile, state,
           {files.map((file, index) => <LocalImage key={index} file={file} disabled={busy}
             remove={() => setFiles(files.filter((_, i) => i !== index))} />)}
           <small>🔒 Encrypted chat · Your Worker and model can read messages.{' '}
+            {selected?.parent_agent_id && 'Direct replies stay here. This agent may send necessary updates to its parent in plaintext. '}
             {viewer && <a href={`${viewer}/auth/login`} target="_blank" rel="noopener noreferrer">Sign in to Viewer</a>}
           </small>
         </div>

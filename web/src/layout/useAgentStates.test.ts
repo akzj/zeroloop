@@ -7,6 +7,8 @@ it('requires snapshots to change instances and ignores out-of-order observations
   expect(newer(current, { instance: 'old', sequence: 20 }, false)).toBe(false)
   expect(newer(current, { instance: 'new', sequence: 5 }, true)).toBe(false)
   expect(newer(current, { instance: 'new', sequence: 8 }, false)).toBe(true)
+  expect(newer(current, { instance: 'new', sequence: 7, last_skill: 'implementation v3' }, true)).toBe(true)
+  expect(newer(current, { instance: 'new', sequence: 7 }, false)).toBe(false)
   expect(newer(current, { instance: 'restart', sequence: 1 }, true)).toBe(true)
 })
 

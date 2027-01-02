@@ -14,6 +14,7 @@ export type Workspace = {
 export type TeamSettings = { child_profile_id: string; share_executors: boolean }
 
 export type Agent = {
+  system_skill?: { name: string; version: string; changes: string; text: string }
   parent_agent_id?: string
   child_profile_id?: string
   share_executors?: boolean
@@ -406,6 +407,7 @@ export function changeEnrollment(action: EnrollmentAction, body: URLSearchParams
 }
 
 export type AgentSnapshot = {
+  last_skill?: string
   workspace_id: string; agent_id: string; state: import('./layout/useAgentStates').AgentState
   instance?: string; sequence?: number; revision: number; pending: number; deliveries: number
   total_tokens?: number; auto_compact_limit?: number; stop_reason?: string; failure_code?: string; retry_at?: string

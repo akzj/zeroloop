@@ -62,6 +62,7 @@ type ProfileResult struct {
 
 // ModelBinding travels only over the authenticated Center to Worker interface.
 type ModelBinding struct {
+	SkillRelease     string `json:"skill_release,omitempty"`
 	CanMessageParent bool   `json:"can_message_parent,omitempty"`
 	SystemSkill      string `json:"system_skill,omitempty"`
 	CanDelegate      bool   `json:"can_delegate,omitempty"`

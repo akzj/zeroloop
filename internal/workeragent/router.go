@@ -60,14 +60,15 @@ type customRouteKey struct {
 const maxCustomRoutes = 32
 
 type modelRouter struct {
-	config    Config
-	catalog   llmcatalog.Catalog
-	meter     *usageMeter
-	adapters  map[string]adapter
-	minAuto   int64
-	mu        sync.Mutex
-	custom    map[customRouteKey]adapter
-	customSeq []customRouteKey
+	lastSkills sync.Map // engine.AgentRef -> release used by last successful inference
+	config     Config
+	catalog    llmcatalog.Catalog
+	meter      *usageMeter
+	adapters   map[string]adapter
+	minAuto    int64
+	mu         sync.Mutex
+	custom     map[customRouteKey]adapter
+	customSeq  []customRouteKey
 }
 
 func (r *modelRouter) close() {
@@ -255,6 +256,13 @@ func (r *modelRouter) Generate(ctx context.Context, in engine.ModelInput) (engin
 	}
 	ctx = modelinput.WithSkill(ctx, inferenceSkill(b, in.SourceEventID))
 	out, err := a.model.Generate(ctx, in)
+	if err == nil {
+		if b.SkillRelease != "" && b.SystemSkill != "" {
+			r.lastSkills.Store(in.Agent, b.SkillRelease)
+		} else {
+			r.lastSkills.Delete(in.Agent)
+		}
+	}
 	if bound {
 		out.ModelStateVersion = b.BindingVersion
 	}
@@ -298,9 +306,13 @@ func (r *modelRouter) update(ctx context.Context, in engine.ModelInput, u *model
 
 func inferenceSkill(b sp.ModelBinding, source string) modelinput.Skill {
 	skill := modelinput.Skill{Text: b.SystemSkill, CanDelegate: b.CanDelegate, CanMessageParent: b.CanMessageParent}
-	if b.CanMessageParent && !strings.HasPrefix(source, "task:") {
-		// Direct user conversations with a child stay separate from delegated work.
-		return modelinput.Skill{}
+	if skill.Text != "" && !b.CanDelegate {
+		// Routing is per activation. The underlying skill and permissions are stable.
+		if strings.HasPrefix(source, "task:") {
+			skill.Text += "\n<reply-routing>Delegated work. The final answer is submitted for automatic delivery to the parent. Exclude private user information.</reply-routing>"
+		} else {
+			skill.Text += "\n<reply-routing>Respond directly to the user. No automatic forwarding. Send only a necessary coordination update if authorized and consistent with the user's privacy instructions.</reply-routing>"
+		}
 	}
 	return skill
 }

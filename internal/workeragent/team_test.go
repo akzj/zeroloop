@@ -19,6 +19,7 @@ import (
 	"github.com/akzj/zeroloop/internal/llmcatalog"
 	sp "github.com/akzj/zeroloop/internal/storeprotocol"
 	"github.com/akzj/zeroloop/internal/workeragent/modelinput"
+	"github.com/akzj/zeroloop/protocol"
 )
 
 func TestDelegatedRoundTrip(t *testing.T) {
@@ -36,7 +37,16 @@ func TestDelegatedRoundTrip(t *testing.T) {
 				t.Error("child input or tools")
 			}
 			switch childTurns.Add(1) {
+			case 4:
+				if !strings.Contains(body, "Changes since v2") || strings.Contains(body, "previous-release") || !strings.Contains(body, "Respond directly") || !strings.Contains(body, "private-question") || strings.Contains(body, "automatic delivery to the parent") {
+					t.Error("wrong direct routing")
+				}
+				fmt.Fprint(w, `{"id":"direct","type":"message","role":"assistant","content":[{"type":"text","text":"private-answer"}],"stop_reason":"end_turn","usage":{"input_tokens":4,"output_tokens":3}}`)
+				return
 			case 1:
+				if !strings.Contains(body, "automatic delivery to the parent") {
+					t.Error("missing delegated routing")
+				}
 				if strings.Index(body, "child-skill") > strings.Index(body, "assigned-work") {
 					t.Error("lost last delegated input position")
 				}
@@ -116,6 +126,13 @@ func TestDelegatedRoundTrip(t *testing.T) {
 			if ref.AgentID == "sub-review" {
 				b.Model = sp.DeepSeekFlashModel
 				b.SystemSkill = "child-skill"
+				if childTurns.Load() < 3 {
+					b.SystemSkill += " previous-release"
+					b.SkillRelease = "implementation v2"
+				} else {
+					b.SystemSkill += " Changes since v2"
+					b.SkillRelease = "implementation v3"
+				}
 				b.CanDelegate = false
 				b.CanMessageParent = true
 			}
@@ -154,7 +171,11 @@ func TestDelegatedRoundTrip(t *testing.T) {
 				checkTextReply(t, w, r, "turn5")
 				done <- true
 			default:
-				checkTextReply(t, w, r, "turn2")
+				if childTurns.Load() == 4 {
+					checkTextReply(t, w, r, "private-answer")
+				} else {
+					checkTextReply(t, w, r, "turn2")
+				}
 			}
 		case "/v1/usage", "/v1/budget", "/v1/agent-tools/history":
 			fmt.Fprint(w, "{}")
@@ -213,6 +234,16 @@ func TestDelegatedRoundTrip(t *testing.T) {
 	case <-time.After(4 * time.Second):
 		t.Fatal("parent did not wake")
 	}
+	ref := protocol.AgentRef{WorkspaceID: "ws", AgentID: "sub-review"}
+	if snap := session.Control(ctx, ref, "status"); snap.LastSkill != "implementation v2" {
+		t.Fatalf("unexpected previous skill %q", snap.LastSkill)
+	}
+	if answer, err := session.testMessage(ctx, "ws", "sub-review", "private-question", centerpolicy.Subject{}); err != nil || answer != "private-answer" || len(reports) != 0 {
+		t.Fatalf("direct answer %q, err=%v, reports=%d", answer, err, len(reports))
+	}
+	if snap := session.Control(ctx, ref, "status"); snap.LastSkill != "implementation v3" {
+		t.Fatalf("unexpected worker skill %q", snap.LastSkill)
+	}
 }
 
 func TestDSInjectionKeepsToolPair(t *testing.T) {
@@ -232,13 +263,13 @@ func TestTeamToolScope(t *testing.T) {
 	}{
 		{sp.ModelBinding{}, "task:1", "", 1},
 		{child, "task:1", "child", 3},
-		{child, "user:1", "", 1},
-		{child, "", "", 1},
+		{child, "user:1", "child", 3},
+		{sp.ModelBinding{SystemSkill: "child"}, "user:1", "child", 1},
 		{sp.ModelBinding{CanDelegate: true, SystemSkill: "parent"}, "update:1", "parent", 5},
 	} {
 		skill := inferenceSkill(c.binding, c.source)
 		got := modelinput.VisibleTools(modelinput.WithSkill(t.Context(), skill), all, func(name string) string { return name })
-		if skill.Text != c.text || !slices.Equal(got, all[:c.n]) {
+		if strings.Split(skill.Text, "\n")[0] != c.text || !slices.Equal(got, all[:c.n]) {
 			t.Errorf("%s: skill=%+v tools=%v", c.source, skill, got)
 		}
 	}

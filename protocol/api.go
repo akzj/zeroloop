@@ -98,6 +98,7 @@ type AgentStateChange struct {
 
 // AgentSnapshot deliberately excludes raw failures, messages and model state.
 type AgentSnapshot struct {
+	LastSkill string `json:"last_skill,omitempty"`
 	AgentStateChange
 	Revision    Revision  `json:"revision"`
 	Pending     int       `json:"pending"`

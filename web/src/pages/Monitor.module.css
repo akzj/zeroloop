@@ -1,0 +1,39 @@
+.filters, .actions, .row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.filters button, .actions button, .actions a {
+  border: 1px solid #464955;
+  border-radius: 7px;
+  background: #2c2e36;
+  padding: 6px 10px;
+  color: #e5e8f1;
+  text-decoration: none;
+  cursor: pointer;
+}
+.filters button[aria-pressed="true"], .actions a { background: #26384e; border-color: #5877a0; color: #c5dfff; }
+.filters button:hover, .actions :is(button,a):hover { border-color: #89b4eb; }
+.filters b { margin-left: 4px; font-variant-numeric: tabular-nums; }
+.actions button:disabled { opacity: .5; cursor: wait; }
+.identity { display: grid; min-width: 0; gap: 2px; }
+.identity a { color: #eef4ff; font-size: 16px; text-decoration: none; font-weight: 550; }
+.identity a:hover { text-decoration: underline; }
+.meta { margin-top: 10px; color: #bdc6d5; }
+.warning { color: #ffc18e; }
+.skill, .activity { flex-basis: 100%; min-width: 0; margin-top: 9px; font-size: 13px; color: #c1cbdc; overflow-wrap: anywhere; }
+.skill summary, .activity summary { cursor: pointer; color: #aecfff; }
+.skill pre, .activity ol {
+  margin: 8px 0 0;
+  background: #191a20;
+  border-radius: 6px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  max-height: 17rem;
+  overflow: auto;
+  padding: 12px;
+  list-style: none;
+}
+.activity p, .skill p { margin: 6px 0; }
+.activity li + li { border-top: 1px solid #41424b; padding-top: 9px; }
+@container (max-width: 480px) {
+  .actions { width: 100%; }
+  .actions a { margin-left: auto; }
+  .identity { max-width: 65%; }
+}

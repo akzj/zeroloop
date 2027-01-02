@@ -110,10 +110,8 @@ func agentToolsHandler(identity *centeridentity.Authenticator, st *storeclient.C
 			result, err = reportTask(ctx, st, scope, origin.EventID, q.Message, q.DeliveryID)
 		case centerprotocol.ToolSendTo:
 			if q.Recipient == "parent" {
-				if !strings.HasPrefix(origin.EventID, "task:") {
-					err = storeprotocol.ErrFenced
-					break
-				}
+				// ResolveAgentScope validates both direct and delegated origins.
+				// Store rechecks authorization on append.
 				if q.Ref != nil || len(q.Sealed) != 0 || q.DeliveryID == "" || len(q.DeliveryID) > 512 || strings.TrimSpace(q.Message) == "" || len(q.Message) > 8192 {
 					err = storeprotocol.ErrInvalid
 					break

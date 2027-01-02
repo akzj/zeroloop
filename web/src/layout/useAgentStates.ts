@@ -17,7 +17,8 @@ export function agentStateKey(workspace: string, agent: string) {
 // Only an authenticated snapshot may establish a new Worker instance.
 export function newer(current: AgentSnapshot | undefined, update: Partial<AgentSnapshot>, snapshot: boolean) {
   if (!current?.instance || current.instance !== update.instance) return snapshot
-  return (update.sequence ?? 0) > (current.sequence ?? 0)
+  // SSE only carries the state. A matching snapshot fills in the other fields.
+  return (update.sequence ?? 0) > (current.sequence ?? 0) || (snapshot && update.sequence === current.sequence)
 }
 
 export function useAgentStates(rows: WorkspaceRow[], collapsed: Set<string>, active?: string) {

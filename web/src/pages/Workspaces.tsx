@@ -1,3 +1,4 @@
+import { Monitor } from './Monitor'
 import { useProfiles } from './useProfiles'
 import { ProfileSelect } from './LLMProfiles'
 import { useState, type FormEvent } from 'react'
@@ -13,15 +14,17 @@ export function Workspaces() {
   const [params] = useSearchParams()
   const { hash } = useLocation()
   if (hash === '#llm-profiles') return <Navigate to="/app/profile" replace />
+  const monitor = params.get('tab') === 'monitor'
   const usage = params.get('tab') === 'usage'
   return (
     <section data-view="workspaces" className={`${styles.page} ${chatStyles.management}`}>
       <h1 className={styles.title}>Workspaces</h1>
       <nav className={dashboard.tabs} aria-label="Workspace views">
-        <Link to="." aria-current={!usage ? 'page' : undefined}><Icon name="grid" />Manage</Link>
+        <Link to="." aria-current={!usage && !monitor ? 'page' : undefined}><Icon name="grid" />Manage</Link>
+        <Link to="?tab=monitor" aria-current={monitor ? 'page' : undefined}><Icon name="calls" />Monitor</Link>
         <Link to="?tab=usage" aria-current={usage ? 'page' : undefined}><Icon name="chart" />Usage</Link>
       </nav>
-      {usage ? <UsageDashboard /> : <Management />}
+      {monitor ? <Monitor /> : usage ? <UsageDashboard /> : <Management />}
     </section>
   )
 }

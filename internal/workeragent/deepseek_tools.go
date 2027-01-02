@@ -36,7 +36,7 @@ func dsTools(c Config) []dsTool {
 		case "read_job":
 			add("job_output", "Read a known job by ID after checking access. offset starts at byte 0. Continue with next_offset until eof. Set wait only when blocked.", map[string]string{"executor_id": "string", "job_id": "string", "offset": "integer", "wait": "boolean"}, "executor_id", "job_id")
 		case "send_to":
-			add("send_message", "Send necessary information (up to 8192 bytes) to a direct child by agent_id or, during delegated work, to agent=parent. Continue working after sending. No routine updates, acknowledgements or role-play.", map[string]string{"agent": "string", "message": "string"}, "agent", "message")
+			add("send_message", "Send necessary information (up to 8192 bytes) to a direct child by agent_id or, when authorized, to agent=parent. Continue working after sending. No routine updates, acknowledgements or role-play.", map[string]string{"agent": "string", "message": "string"}, "agent", "message")
 		case "jobs":
 			add("job_list", "List jobs on one Executor. Continue using next_cursor.", map[string]string{"executor_id": "string", "cursor": "string"}, "executor_id")
 		case "cancel_job":

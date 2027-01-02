@@ -853,6 +853,23 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 			return ""
 		}
 	}
+	var catalog []struct {
+		storeprotocol.Agent
+		Skill *systemSkill `json:"system_skill"`
+	}
+	if err := json.Unmarshal(doJSON(ownerClient, "GET", branchURL, "", 200), &catalog); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, item := range catalog {
+		if item.ID == child.ID {
+			b := bindingFor(child.ID)
+			found = item.Skill != nil && item.Skill.Text == b.SystemSkill && item.Skill.Changes != "" && b.SkillRelease == "implementation v3"
+		}
+	}
+	if !found {
+		t.Fatal("catalog differs from worker binding")
+	}
 	source := receive(child.ID)
 	tool("spawn_agent", child.ID, source, "third", "201", 409)
 	tool("send_to", child.ID, source, "agent", "202", 409)
@@ -872,9 +889,22 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	tool("report_task", child.ID, source, "", "203", 200)
 	tool("report_task", child.ID, source, "", "203", 200)
 	receive("agent")
+	directData, _ := json.Marshal(map[string]any{"id": "direct-supervision", "ref": testChatRef(storeprotocol.ChatUser), "sealed": make([]byte, 48)})
+	doJSON(ownerClient, "POST", branchURL+"/"+child.ID+"/messages", string(directData), 202)
+	select {
+	case m := <-inbox:
+		if m.Event.OriginID != "direct-supervision" {
+			t.Fatal(m.Event.OriginID)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("missing direct event")
+	}
+	tool("report_task", child.ID, "direct-supervision", "", "208", 400)
+	tool("send_to", child.ID, "direct-supervision", "parent", "209", 200)
+	receive("agent")
 	for {
 		id, _ := readSSE("chat-page")
-		if id == "5:5" {
+		if id == "6:7" {
 			break
 		}
 	}
@@ -882,8 +912,8 @@ func TestChatAPIRequiresLoginAndOwnsTranscript(t *testing.T) {
 	tool("spawn_agent", "agent", queued.ID, "review", "105", 409)
 	tool("send_to", "agent", queued.ID, child.ID, "106", 409)
 	tool("send_to", child.ID, source, "parent", "205", 409)
-	if b := bindingFor(child.ID); b.CanMessageParent || b.CanDelegate {
-		t.Fatal("child tools remained enabled")
+	if b := bindingFor(child.ID); b.CanMessageParent || b.CanDelegate || b.SystemSkill == "" {
+		t.Fatal("incorrect disabled child skill or tools")
 	}
 	if b := bindingFor("agent"); b.CanDelegate || b.SystemSkill != "" {
 		t.Fatal("skill remained enabled")

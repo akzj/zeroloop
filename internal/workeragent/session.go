@@ -23,6 +23,7 @@ import (
 var idPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$`)
 
 type Session struct {
+	router           *modelRouter
 	catalog          llmcatalog.Catalog
 	meter            *usageMeter
 	sealedInbox      bool
@@ -53,6 +54,7 @@ func Open(ctx context.Context, c Config) (*Session, error) {
 		c.meter.start(ctx)
 	}
 	s := &Session{catalog: c.Catalog, meter: c.meter, sealedInbox: c.Images != nil, closeModel: closeModel, tempDir: tempDir, st: st, contextWindow: c.ContextWindow, autoCompactLimit: c.AutoCompactLimit}
+	s.router, _ = model.(*modelRouter)
 	guard := &guardedModel{intentEnabled: c.IntentEnabled, Model: model, images: c.Images, allowed: make(map[string]bool)}
 	for _, tool := range agentToolDefinitions(c) {
 		guard.allowed[tool.name] = true
@@ -366,6 +368,10 @@ func (s *Session) Control(ctx context.Context, ref protocol.AgentRef, action str
 	}
 	st, err := s.eng.Status(ctx, ref)
 	out.Instance, out.Sequence = st.Instance, st.Sequence
+	if s.router != nil && err == nil {
+		release, _ := s.router.lastSkills.Load(ref)
+		out.LastSkill, _ = release.(string)
+	}
 	if errors.Is(err, engine.ErrNotFound) {
 		out.State = protocol.AgentIdle
 		out.CanStop = true

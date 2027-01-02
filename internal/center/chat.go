@@ -187,10 +187,19 @@ func chatListAgents(web *centeroidc.Web, st *storeclient.Client) http.HandlerFun
 			}
 			list = filtered
 		}
-		if list == nil {
-			list = []storeprotocol.Agent{}
+		type entry struct {
+			storeprotocol.Agent
+			Skill *systemSkill `json:"system_skill,omitempty"`
 		}
-		chatWriteJSON(out, list)
+		result := make([]entry, 0, len(list))
+		for _, a := range list {
+			item := entry{Agent: a}
+			if a.Lifecycle == storeprotocol.ActiveAgent {
+				item.Skill = skillFor(a)
+			}
+			result = append(result, item)
+		}
+		chatWriteJSON(out, result)
 	}
 }
 

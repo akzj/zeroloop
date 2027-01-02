@@ -49,6 +49,21 @@ func TestSkillCacheRollingPrefix(t *testing.T) {
 		}
 		var prefix []any
 		for i, item := range req.Input {
+			var msg struct {
+				Role    string
+				Content json.RawMessage
+			}
+			if err := json.Unmarshal(item, &msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg.Role == "assistant" {
+				var blocks []struct{ Type, Text string }
+				if err := json.Unmarshal(msg.Content, &blocks); err != nil || len(blocks) != 1 || blocks[0].Type != "output_text" || blocks[0].Text != "done" {
+					t.Fatalf("invalid cached assistant block: %s", item)
+				}
+			} else if strings.Contains(string(item), `"type":"output_text"`) {
+				t.Fatalf("unexpected output block: %s", item)
+			}
 			want := 0
 			if i == 0 || i == 1 || i == boundary {
 				want = 1
@@ -96,5 +111,56 @@ func TestSkillCacheRollingPrefix(t *testing.T) {
 	}
 	if _, err := m.Generate(modelinput.WithSkill(t.Context(), modelinput.Skill{Text: "skill-off"}), input); err != nil || strings.Contains(string(wire), "prompt_cache_") || !strings.Contains(string(wire), "skill-off") {
 		t.Fatal("explicit opt-out ignored", err)
+	}
+}
+
+// A second user turn is the first time an ordinary conversation moves a
+// previous assistant reply into the explicitly cached prefix.
+func TestSkillCacheAssistantReplay(t *testing.T) {
+	for _, phase := range []string{"commentary", "final_answer"} {
+		t.Run(phase, func(t *testing.T) {
+			h := &testHistory{messages: []protocol.Message{
+				{Kind: protocol.UserMessage, Payload: json.RawMessage(`"First test"`)},
+				{Kind: protocol.AssistantMessage, Phase: protocol.FinalAnswer, Payload: json.RawMessage(`"OK"`)},
+				{Kind: protocol.UserMessage, Payload: json.RawMessage(`"Reply OK."`)},
+			}}
+			if phase == "commentary" {
+				h.messages[1].Phase = protocol.Commentary
+			}
+			client := stubClient(func(p responses.ResponseNewParams) (*responses.Response, error) {
+				raw, err := json.Marshal(p)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var req struct {
+					Input []struct {
+						Role, Phase string
+						Content     json.RawMessage
+					}
+				}
+				if err = json.Unmarshal(raw, &req); err != nil {
+					t.Fatal(err)
+				}
+				if len(req.Input) != 5 || req.Input[2].Role != "assistant" || req.Input[2].Phase != phase || req.Input[3].Role != "developer" || req.Input[4].Role != "user" {
+					t.Fatalf("unexpected layout: %s", raw)
+				}
+				var blocks []struct {
+					Type, Text string
+					Cache      struct{ Mode string } `json:"prompt_cache_breakpoint"`
+				}
+				if err = json.Unmarshal(req.Input[2].Content, &blocks); err != nil || len(blocks) != 1 || blocks[0].Type != "output_text" || blocks[0].Text != "OK" || blocks[0].Cache.Mode != "explicit" {
+					t.Fatalf("invalid replay: %s", raw)
+				}
+				return &responses.Response{ID: "r", Status: "completed"}, nil
+			})
+			m, err := openairesponses.New(client, openairesponses.Options{Model: "test", ContinuationInstruction: "continue", Instructions: "Answer briefly.", CacheBreakpoints: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := modelinput.WithSkill(t.Context(), modelinput.Skill{Text: "Be concise."})
+			if _, err = m.Generate(ctx, modelcontext.Input{History: h}); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

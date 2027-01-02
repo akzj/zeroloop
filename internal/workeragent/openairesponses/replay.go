@@ -144,6 +144,11 @@ func markHistoryPrefix(prefix responses.ResponseInputParam) {
 		item := &prefix[i]
 		if m := item.OfMessage; m != nil && m.Content.OfString.Valid() {
 			parts := responses.ResponseInputMessageContentListParam{responses.ResponseInputContentParamOfInputText(m.Content.OfString.Value)}
+			// The SDK's easy-message union only exposes input_text with a
+			// breakpoint. Responses requires output_text for assistant history.
+			if m.Role == responses.EasyInputMessageRoleAssistant {
+				parts[0].OfInputText.SetExtraFields(map[string]any{"type": "output_text"})
+			}
 			m.Content = responses.EasyInputMessageContentUnionParam{OfInputItemContentList: parts}
 		}
 		if out := item.OfFunctionCallOutput; out != nil && out.Output.OfString.Valid() {

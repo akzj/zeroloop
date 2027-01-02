@@ -128,10 +128,54 @@ func reasoningInput(raw json.RawMessage) (responses.ResponseInputItemUnionParam,
 	return responses.ResponseInputItemUnionParam{OfReasoning: &reasoning}, nil
 }
 
-// Only stable prefix blocks get explicit markers. Implicit caching remains
-// available for the growing conversation after the last frozen snapshot.
+// Stable instructions and working memory use the first two explicit slots.
 func cacheMessage(text string, role responses.EasyInputMessageRole) responses.ResponseInputItemUnionParam {
 	return responses.ResponseInputItemParamOfMessage(responses.ResponseInputMessageContentListParam{
 		{OfInputText: &responses.ResponseInputTextParam{Text: text, PromptCacheBreakpoint: responses.ResponseInputTextPromptCacheBreakpointParam{Mode: "explicit"}}},
 	}, role)
+}
+
+// markHistoryPrefix uses the remaining explicit slot before a moving skill.
+// Keep earlier text in the same block representation as the boundary moves:
+// changing a previous breakpoint from a content array back to a string would
+// make the serialized prefix unstable. Only request-local replay items change.
+func markHistoryPrefix(prefix responses.ResponseInputParam) {
+	for i := range prefix {
+		item := &prefix[i]
+		if m := item.OfMessage; m != nil && m.Content.OfString.Valid() {
+			parts := responses.ResponseInputMessageContentListParam{responses.ResponseInputContentParamOfInputText(m.Content.OfString.Value)}
+			m.Content = responses.EasyInputMessageContentUnionParam{OfInputItemContentList: parts}
+		}
+		if out := item.OfFunctionCallOutput; out != nil && out.Output.OfString.Valid() {
+			parts := responses.ResponseFunctionCallOutputItemListParam{responses.ResponseFunctionCallOutputItemParamOfInputText(out.Output.OfString.Value)}
+			out.Output = responses.ResponseInputItemFunctionCallOutputOutputUnionParam{OfResponseFunctionCallOutputItemArray: parts}
+		}
+	}
+
+	// Never add a synthetic message or mark private reasoning / call arguments.
+	for i := len(prefix) - 1; i >= 0; i-- {
+		item := &prefix[i]
+		if m := item.OfMessage; m != nil {
+			parts := m.Content.OfInputItemContentList
+			if len(parts) == 0 {
+				continue
+			}
+			last := parts[len(parts)-1]
+			if last.OfInputText != nil {
+				last.OfInputText.PromptCacheBreakpoint = responses.ResponseInputTextPromptCacheBreakpointParam{Mode: "explicit"}
+				return
+			}
+			if last.OfInputImage != nil {
+				last.OfInputImage.PromptCacheBreakpoint = responses.ResponseInputImagePromptCacheBreakpointParam{Mode: "explicit"}
+				return
+			}
+		}
+		if out := item.OfFunctionCallOutput; out != nil {
+			parts := out.Output.OfResponseFunctionCallOutputItemArray
+			if n := len(parts); n > 0 && parts[n-1].OfInputText != nil {
+				parts[n-1].OfInputText.PromptCacheBreakpoint = responses.ResponseInputTextContentPromptCacheBreakpointParam{Mode: "explicit"}
+				return
+			}
+		}
+	}
 }

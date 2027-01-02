@@ -129,6 +129,9 @@ func (m *Model) Generate(ctx context.Context, input modelcontext.Input) (modelco
 		for i > 0 && items[i-1].OfReasoning != nil {
 			i--
 		}
+		if m.options.CacheBreakpoints {
+			markHistoryPrefix(items[:i])
+		}
 		items = slices.Insert(items, i, responses.ResponseInputItemParamOfMessage(skill.Text, responses.EasyInputMessageRoleDeveloper))
 	}
 	instructions := m.options.Instructions

@@ -41,6 +41,8 @@ prompt_cache_breakpoints = true
 
 `prompt_cache_breakpoints` 在 Responses 下默认开启。如果网关不支持显式缓存打点，请设为 `false`。普通推理会将稳定指令放在 input 开头的 developer 消息，在该消息及存在的工作记忆块末尾设置显式断点，同时保留隐式缓存。断点覆盖完整前缀，实际命中取决于模型、长度及上游缓存状态。Chat Completions 默认关闭，显式设为 `true` 时启动报错。
 
+启用 System Skill 且开启 Responses 显式打点时，Worker 在 Skill 前最后一个可缓存的历史内容块末尾追加滚动断点。它支持文本、图片与文本工具结果。若前面只有已打点的工作记忆，则复用已有断点。Skill 和最新交互不单独打点。请求保留 `prompt_cache_options.mode=implicit`，最多写入三个显式断点和一个隐式断点。模型返回的 `usage.input_tokens_details.cached_tokens` 记录实际命中。修改工具定义、压缩后更换工作记忆等操作仍会改变前缀，断点不支持跨越变更复用后缀。
+
 ## 模型配置
 
 ### 按模型选择行为
